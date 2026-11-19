@@ -2,6 +2,20 @@
 
 Format: date, 3-5 lines (did / output links / tomorrow). Written by `/eod`.
 
+## 2026-11-19 (Thu)
+- Pushed 9c9f346..19b4f28. The gate-4 scorer passed its review after two fix rounds (357 tests) and is committed and pushed as 4cd6449. Packet: `.scratch_local/review_packets/20261119_wy_rotation_scorer/`.
+- The reference panel passed its review; 12 Ref basins are provisional, not frozen. Decided C1, C3, C4, Q1-Q3 and A-D. Event threshold decided: E5 primary, E2 and L_train secondary, nine counting parameters confirmed. Event-count job 46791118 completed. Both entries are in the decision log.
+- Running: score-blind eligibility table, job 46799971 (Moriah, 4cd6449). Config-lineage table drafted: `.scratch_local/config_lineage_v001/CONFIG_LINEAGE.md`.
+- Waiting: C5 (needs the table), the panel D1 text fix, the scorer's decision-C flag.
+- Next work day (Sun 22 Nov): check 46799971, reconcile it, decide C5, then commit and freeze the panel. Then the arm-2 loss code. Scheduled: nothing blocked (Fri/Sat off).
+
+## 2026-11-18 (Wed)
+- Meeting with Efrat held: [meetings/2026-11-18.md](meetings/2026-11-18.md) (outcome and a two-week plan; meetings are now every two weeks, next Wed 2 Dec). Recording transcribed locally.
+- Baseline cycles 2-5 (job 46774453, commit 9c9f346) all COMPLETED with 12 epochs; with cycle 1, all 5 baseline runs are trained. No scores or picks yet. Slurm re-queue switched off.
+- Decided and added to the decision log: no re-queue / resume across a code change / W&B metadata; rotation reporting (descriptive, no pass/fail verdict), WY2026 opened once after both arms, rule-based non-regulated panel, event threshold without our own return periods.
+- Runner fixes F1-F7 committed as d8dfa5c after an independent delta review ("ready with minor fixes", nothing blocking; 227 tests pass); decision log committed as 19b4f28. Not pushed. Small follow-up before any resume is used: say which archive to restore in the refusal hint (S1), make lock release robust to a malformed owner file (N3); open questions: carry the training commit forward in resume chains, treat PermissionError as an environment fault. Tuesday brief now skips weeks with no meeting.
+- Tomorrow (Thu 11-19): morning busy, INCA meeting with Liron; then freeze the hydrograph panel and start the scoring step.
+
 ## 2026-11-17 (Tue)
 - Brief for Wed 11-18 drafted (scheduled run): [meetings/2026-11-18.md](meetings/2026-11-18.md); cycle-1 and talk markers filled in the evening, the other [edit] markers need Omri.
 - Committed and pushed the G1 erratum + W&B stage A (ec16ec4), the WY2026 legacy clip (5db8e38) and the W&B config-upload fix (3b5fc61). Lab talk given ([meetings/2026-11-17_lab_meeting_talk.md](meetings/2026-11-17_lab_meeting_talk.md)).

@@ -1,6 +1,6 @@
 # Flash-NH Current State
 
-## Water-year rotation: specs frozen, W&B stage A live, baseline cycle 1 trained and passed its score-blind checks; no rotation score exists yet; the scorer seam (gate 4) is next (2026-11-17)
+## Water-year rotation: all five baseline cycles trained score-blind; scorer (gate 4) passed review and is pushed (4cd6449); eligibility table running; event threshold decided; no rotation score exists yet (2026-11-19)
 
 **User decision (2026-11-11).** The water-year rotation PROPOSED on 2026-10-22 (below) is adopted: five cycles over WY2021-WY2025 with the P19 120 h baseline, checkpoint choice on all 2,307 development basins, a flood-aware checkpoint pick reported for every arm, the unchanged 12-epoch / 50k-update budget, WY2026 as the protected test year, and a second magnitude-weighted-loss arm whose specification must be approved before any rotation score is seen. Full entry, cycle table and gates: `docs/decision_log.md` (2026-11-11).
 
@@ -18,14 +18,36 @@
 
 **WY2026 (a17002e, 5db8e38).** Refetch and structural QC done; legacy USGS audit statistics clip at 2025-09-30 23:00 UTC. No WY2026 flow value has been looked at.
 
-**Baseline cycle 1 trained and verified (job 46762920_0, 2026-11-17).** Commit 3b5fc61, catfish-01, 4 h 40 min (12 epochs × ~10 min training, ~2 h checkpoint-year evaluation). 2,289 basins evaluated plus 18 explained missing (WY2022); score-blind verifier passed; `config.yaml` sha matches the manifest; W&B `train/avg_loss` equals the log for all 12 epochs; no score was computed or sent. **No NSE or flood pick exists yet**: picks need the scorer seam. Evidence: `.scratch_local/wy_rotation_runs_v001/cycle1_evidence_46762920/`.
+**Baseline cycle 1 trained and verified (job 46762920_0, 2026-11-17).** Commit 3b5fc61, catfish-01, 4 h 40 min (12 epochs × ~10 min training, ~2 h checkpoint-year evaluation). 2,289 basins evaluated plus 18 explained missing (WY2022); score-blind verifier passed; `config.yaml` sha matches the manifest; W&B `train/avg_loss` equals the log for all 12 epochs; no score was computed or sent. **No NSE or flood pick exists yet.** Evidence: `.scratch_local/wy_rotation_runs_v001/cycle1_evidence_46762920/`.
 
-**Pushed.** All code commits through 3b5fc61 are on origin/master (Moriah runs only pushed master commits).
+**Baseline cycles 2-5 trained (job 46774453, 2026-11-18).** All five baseline cycles are now trained under the score-blind runner. No score has been computed.
+
+**Runner fixes (9c9f346, d8dfa5c; decision-log 2026-11-18).** Repeated runs are refused; a narrow `--resume-from-job`; resuming across a code change re-evaluates all epochs; W&B is closed in `finally`; the run lock and receipts are hardened. Pushed through 19b4f28.
+
+**Gate 4 scorer PASSED and pushed (4cd6449, 2026-11-19).** Module: `src/baseline/wy_rotation_scoring.py`. Review: first review, then two delta re-reviews, the last with no required fix; 357 tests pass. Packet: `.scratch_local/review_packets/20261119_wy_rotation_scorer/`.
+- Scoring refuses to run without the score-blind eligibility table.
+- Picks and the stage B/C unlocks refuse a missing or stale round-E reconciliation.
+- Score files record every training commit in the run's resume chain.
+- A `PermissionError` stops a run as a defect.
+
+Decisions Q1-Q3 and A-D: decision-log 2026-11-19. Still open in the scorer: an explicit acknowledgement flag to resume a run stopped as a defect (decision C), plus optional hardenings E1 and E2.
+
+**Score-blind eligibility table: job 46799971 RUNNING (Moriah glacier, at 4cd6449, started 2026-11-19 20:10 UTC).** It reads observations only. Output: `.scratch_local/wy_rotation_eligibility_v001/out/`.
+
+**Hydrograph reference panel: review PASS, not frozen.** Code in `src/baseline/wy_rotation_reference_panel.py`, untracked. The provisional list is 12 GAGES-II Ref basins, with no fallback used. C1, C3 and C4 are decided (decision-log 2026-11-19). Before the freeze:
+- C5 (which eligibility reading excludes basins) waits on the eligibility table.
+- The D1 rule-text fix has not landed.
+- The panel code must be committed.
+
+**Event threshold decided (decision-log 2026-11-19).** E5 (5% of the Saharia 2017 envelope) is primary and the only line used in decisions. E2 (2%) and L_train (Q98 over the cycle's training years) are secondary. All nine counting parameters are confirmed. Evidence: observed-only count job 46791118 (COMPLETED); `.scratch_local/event_threshold_design_20261119/`.
+
+**Pushed.** Code through 4cd6449 is on origin/master. Moriah is at 4cd6449.
 
 **Next.**
-1. Runner fixes deferred from the cycle-1 launch, through a review gate: retrain-vs-refuse when a run is repeated, W&B `finish()` in `finally`, a smoke test of `x_disable_meta`.
-2. Gate 4: arm-2 loss implementation and the scorer seam (W&B stages B/C), reviewed before any rotation score is seen. The hydrograph reference panel is frozen as a file before any score.
-3. Then cycles 2-5 and the arm-2 runs; their launch is a user decision.
+1. Eligibility table (46799971), then per-cycle reconciliation and the C5 decision, then the D1 fix, panel commit and freeze, before any score.
+2. Scorer follow-up: decision C acknowledgement flag (E1 and E2 optional).
+3. Arm-2 loss implementation and the weight-vs-flow figure, through a gate review; arm-2 launch is a user decision.
+4. Then score checkpoint years (stage B) under the frozen spec.
 
 The spatial holdout, California and WY2026 stay sealed, and job 45625077's test outputs stay unopened.
 

@@ -2,6 +2,96 @@
 
 # Decision Log
 
+## 2026-11-19 — Reference panel and rotation scorer: choices left open by the gate reviews — record only
+
+**Decision (Omri, 2026-11-19).** Taken after the independent gate reviews of the reference-panel packet and the gate-4 scorer packet, and before any rotation score was opened.
+
+**Reference panel** (`.scratch_local/review_packets/20261119_wy_rotation_reference_panel/REVIEW.md`):
+- **C1 — flashiness index.** The area × flashiness strata use the WY2024 Richards-Baker index (observed flow only, inside the allowed window) for all five rotation years.
+- **C3 — region spread.** The greedy most-constrained-first order for "regions do not repeat where possible" is accepted. A region that ends up absent (currently New England) is accepted and recorded in the frozen file. No global matching search.
+- **C3 — fallback tier.** In a cell without a GAGES-II reference basin, choose by **least disturbance first, then a fresh region** among the equally least-disturbed. The point of the fallback is low regulation; region spread comes second.
+- **C4 — regulation flag.** `rule_D` (CANALS_PCT or dor_pc_pva at or above the population 95th percentile) is the "regulation flag". It applies to reference-class basins too.
+- **C5 is still open**: panel exclusion uses either `eligible` alone, or `eligible` AND `flood_eligible`, in all five years. It is decided once the score-blind eligibility table exists and the count of basins each reading removes (per cell and HUC02) has been seen.
+
+**Rotation scorer** (`.scratch_local/review_packets/20261119_wy_rotation_scorer/REVIEW.md`):
+- **Q1 — resume chains.** A score file records the training commit of **every** job in the run's resume chain, in order, not only the last one.
+- **Q2 — PermissionError.** It is **not** treated as a retriable environment fault. It stops the run as a defect for inspection, because it can mean another job owns the run directory.
+- **Q3 — round-E published count.** The **score-blind eligibility table**, reconciled with the facts file as in review item R5, is the formally published eligible-basin count. It is produced and recorded before any score file exists. The facts file's `n_eligible` / `eligible_fraction` must agree with it.
+
+**Rotation scorer, delta re-review questions A–D** (decided by Omri on 2026-11-19, accepting the control-session recommendations):
+- **A — round-E agreement.** Agreement means equal counts (`n_eligible` / `eligible_fraction`), not equal basin sets. Basins that flip between the table and the facts stay recorded (`flood_eligible_table_only` / `_facts_only`) but do not stop the cycle.
+- **B — write-once.** Yes: the facts and the reconciliation are write-once. If they disagree, that cycle stops until a new decision is made.
+- **C — defect resume.** Resuming a run marked `stopped_as_defect` needs its own explicit acknowledgement flag; `--resume-from-job` alone is not enough. This needs a code change that is not yet made (it is not in commit 4cd6449).
+- **D — Windows retry.** The bounded, Windows-only `PermissionError` retry on file replace is kept as a recorded exception to Q2.
+
+**Gate outcome.** Scorer gate 4 passed after two delta re-reviews with no required fix open (357 tests). Committed and pushed as 4cd6449 on 2026-11-19. Optional hardenings E1 and E2 (bind the reconciliation by content; have stage C recompute the picks) and recommended D2, D4, D5b, D6 and D7 remain open, to be done together with C.
+
+**Why.** A single year's flashiness is enough to spread the panel and is already a qualified, observation-only input. Low regulation is the main requirement of the 11-18 panel rule, so it ranks above region spread. Recording every commit costs nothing and closes a provenance gap. A permission failure is ambiguous and could hide two jobs sharing one run, so stopping is the safe reading. A count published by a step that never reads predictions is a stronger "published before scoring" guarantee than one written in the scoring pass.
+
+**Strongest argument against (recorded).** A single flashiness year can misplace basins whose flashiness varies between years, most of all near a quartile edge. The greedy region order can leave a region out where a global search would include it. Treating PermissionError as a defect can stop a run for a transient file-system problem and cost a manual restart. Making the eligibility table the published count adds one more step, a Moriah CPU job with its own go, before the first score.
+
+## 2026-11-19 — Event definition for event precision and recall: E5 primary, E2 and L_train secondary — record only
+
+**Decision (Omri, 2026-11-19), following the design note `.scratch_local/event_threshold_design_20261119/EVENT_THRESHOLD_DESIGN_NOTE.md`.** This carries out the 2026-11-18 entry ("Event threshold … The choice is made in a short design note before any event metric is computed"). Event metrics were deferred in `docs/wy_rotation_metric_spec_v001.md`. This entry adds them and does not change the spec's flood-hour mask (D4 T1, the scored year's own Q98). The spec file is not edited.
+
+**Thresholds.** Observed events are defined by three thresholds per basin *b* (A_b = drainage area in km²). All three use one counting rule.
+- **E5 (primary):** T_b = 0.05 · q_env(A_b) · A_b (m³/s), with q_env(A) = 108 · A^−0.47 m³/s/km², the CONUS envelope curve of Saharia et al. (2017, J. Hydrology 548:524–535, doi:10.1016/j.jhydrol.2017.03.010, Table 3; coefficients checked against the article on 2026-11-19). It is about a 2–3-year flood on development data: 41% of development basins reached it in WY2024. **Any decision rule that uses event metrics uses E5 only.** No current rule uses them; adding one is a separate decision.
+- **E2 (secondary):** T_b = 0.02 · q_env(A_b) · A_b. It is about an annual event: 68% reached it in WY2024.
+- **L_train (secondary, basin line):** for each rotation cycle, T_b = the Q98 of the basin's admitted observed hourly discharge (`qobs_m3s`, m³/s) over **that cycle's three training water years**, read through the sealed reader. That is option T2 of spec §2c, which the spec lists as readable under the sealing.
+  - The Q98 is `np.quantile(x, 0.98, method="linear")` on finite values, compared inclusively (Q ≥ T_b).
+  - The same value is used for the cycle's checkpoint year and its assessment year.
+  - It is frozen as a per-basin, per-cycle table (STAID, cycle, admitted hours, Q98, floor flag) with a manifest, before any model output is opened.
+  - If the Q98 is 0, the Q98 of the hours with Q > 0 is used and the basin is flagged. This never happened on development data.
+  - Not used: the scored year's own Q98 (L_own, D4 T1), which gives events in 99.9% of basin-years by construction, and a five-year WY2021–WY2025 Q98, which spec D4 T3 rules out.
+- No WY2026, spatial-holdout or California data are used to set any threshold.
+
+**Event rule (all three lines).**
+- An observed event is a run of hours with Q_obs ≥ T_b, merged with the next run if fewer than MIT hours lie between them. Its peak is the largest observed value in the merged run.
+- Observed event lists come from observed flow only and are frozen before any model output is opened.
+- Predicted events use the same T_b and rule on the simulated series at the target-valid time (lead already aligned; no extra shift).
+- An observed and a predicted event match if their above-threshold intervals, each widened by ±τ, overlap. Matching is one-to-one, greedy by smallest peak-time difference. Hits H are matched observed events, misses M are unmatched observed events, and false alarms F are unmatched predicted events.
+- Recall = H/(H+M), precision = H/(H+F), CSI = H/(H+M+F). For hits only, the relative peak error and the peak-time error are also reported.
+- Each line is scored against its own observed events only. Events are counted within each scored water year, so an event crossing 1 October is split.
+
+**Reporting.**
+- E5 and E2 results come from H, M and F pooled over the basins of a region and cycle. Two thirds of development basin-years have no E5 event, so a median over basin-years is not usable. L_train may also be shown as a median over basin-years with the per-cycle spread.
+- Regions: arid/snowmelt West (HUC 10U, 13–16), Pacific Northwest (HUC 17), rest. Snow-affected basins (`frac_snow ≥ 0.3`; 175 development basins) are shown separately.
+- Wherever E5 and L_train order the candidates differently in a region, the report says so. L_train never overrides E5.
+
+**Counting parameters (confirmed by Omri, 2026-11-19, as proposed in the design note; the same values were used for the 2026-11-19 counts):**
+1. **MIT = 24 h**: runs less than 24 h apart are one event.
+2. **τ = ±6 h** (one lead time) for matching.
+3. **Minimum event duration: 1 h**, i.e. no minimum beyond one hour.
+4. **Gap rule:** an event whose span, widened by 1 h on each side, touches ≥ 3 consecutive missing observed hours is dropped from both lists. This removed about 1% of observed events at every line.
+5. **Pooled aggregation** for E5 and E2 (H, M and F summed over the basins of a region and cycle), as above, instead of the spec's usual median over basin-years.
+6. **Minimum count:** a region-cycle with fewer than **30** pooled observed events reports counts, not rates. In practice this applies to E5 in the West in every cycle, and to E5 in snow basins.
+7. **Minimum record for L_train:** ≥ 2 years (17,520 h) of admitted hours in the cycle's three training years. Otherwise the basin has no L for that cycle and is counted, not scored.
+8. **Snow rule and regions** as listed above (`frac_snow ≥ 0.3`; HUC 10U/13–16, HUC 17, rest).
+9. **"E5 only" for decisions**, as stated above.
+
+**Not adopted.**
+- A single blended threshold max(envelope, Q98): it hides which rule produced each basin's events.
+- Saharia's regional (Köppen) curves: 129 of the 206 arid/snowmelt basins (HUC 10U, 13–16) fall in classes with no curve, and the curves add our own Köppen and split-line choices.
+- NWS flood stages as the main definition: they are stages, they cover 51% of development basins (35–39% of those below 100 km²), and they need a stage-to-flow conversion. They may be added later as a labelled diagnostic.
+- hydroEvents separation: built and tested on daily data, with no published hourly parameters. It may be ported later for event volumes or rainfall attribution.
+- The flat "0.1" rule of thumb: 0.1 m³/s/km² = 0.36 mm/h, an arbitrary unit-discharge value, confirmed by Omri on 2026-11-19. It uses one value for all areas, so it is a low bar for small basins and a higher one for large basins. It sits near 1–2% of the Saharia curve. It left 77% of West basin-years with no event.
+- Return periods of our own (2026-11-18).
+
+**Strongest argument against.**
+- *L_train adds a second "Q98 of the basin".* The flood-hour metrics use the scored year's own Q98 (spec D4 T1). Event metrics at L_train use the Q98 of the training years. A reader will see two different numbers called Q98 for the same basin-year and has to be told which is which. Using L_own would keep one definition and one table, and its weakness (events every year) matters less because L only describes and never decides.
+- *The three lines balance the number of events across regions, not their meaning.* L lies below E2 in most basins: over WY2021–WY2025, the basin Q98 is above the E2 line in only 10% of basins. So in the West L counts frequent high flows, while E5 in the East counts 2–3-year floods.
+- *The West still has no flood-level evidence.* E5 gave 0–19 observed West events per year, about 30 in five years, so the only decision line is in practice an eastern and Pacific-NW line.
+- *The fractions have no precedent.* No published 5% or 2% rule exists; they were chosen because on development data they behave like a 2–3-year flood and an annual event.
+- *Three lines widen the room for quoting the convenient one.* Only the "E5 decides" rule holds that in check.
+
+**Evidence.** Observed event counts for the 2,307 development basins, WY2021–WY2025 (11,535 basin-years, 0 read errors), from Moriah CPU job 46791118 (2026-11-19, approved by Omri):
+- what the job read: observations only (`qobs_m3s`), through the committed sealed reader, in each year's own window, never past 2025-09-30 23:00 UTC; repo 9c9f346; split contract `125b071b…2983`; output sha256 `33dbc97f…9740`;
+- median events per basin-year: E5 0, E2 2, L_train 6;
+- basin-years with no event: E5 66%, E2 36%, L_train 8%;
+- West (HUC 10U, 13–16) events per year: E5 0–19, E2 13–84, L_train 249–984.
+
+Also in `.scratch_local/event_threshold_design_20261119/`: the design note (§5b holds the count tables), the WY2024 feasibility tables, the Saharia regional-curve check, the NWS coverage count and the illustrated explainer.
+
 ## 2026-11-18 — Rotation results: reported over the five cycles, WY2026 as a consistency check; event threshold without our own return periods — record only
 
 **Decision (Omri with Efrat, supervisor meeting 2026-11-18).**
