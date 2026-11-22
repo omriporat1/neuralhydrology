@@ -141,11 +141,33 @@ def test_loss_equals_the_spec_formula(strength):
     yy = y[:, -4:].double().numpy()  # predict_last_n = 4
     yh = y_hat[:, -4:].double().numpy()
     ratio = a.double().numpy() * yy + b.double().numpy()  # q / Q98 from the scaled target
-    w = (1 + strength * np.minimum(ratio, 5.0)) * inv_m.double().numpy()
+    w = (1 + strength * np.clip(ratio, 0.0, 5.0)) * inv_m.double().numpy()
     terms = w * (yh - yy) ** 2 / (std.double().numpy() + 0.1) ** 2
     expected = np.nanmean(terms)
     assert np.isfinite(expected) and (ratio[np.isfinite(ratio)] > 5.0).any()  # the cap is exercised
     assert float(loss) == pytest.approx(expected, rel=1e-5)
+
+
+def test_float32_ratio_below_zero_is_clamped_so_no_weight_drops_below_inverse_mean():
+    """A q_t = 0 hour can give a*y + b of about -1e-7 in float32; the ratio is
+    clamped at 0, so w_t = 1/M_b exactly there (never 1/M_b - lambda*1e-7)."""
+    n, t = 4, 10
+    y = torch.zeros((n, t, 1), dtype=torch.float32)
+    y_hat = torch.ones((n, t, 1), dtype=torch.float32)
+    std = torch.full((n, 1, 1), 0.9, dtype=torch.float32)
+    a = torch.full((n, 1, 1), 1.0, dtype=torch.float32)
+    b = torch.full((n, 1, 1), -1e-7, dtype=torch.float32)  # ratio = -1e-7 at every hour
+    inv_m = torch.full((n, 1, 1), 0.5, dtype=torch.float32)
+    extra = {mwl.RATIO_SCALE_KEY: a, mwl.RATIO_OFFSET_KEY: b, mwl.INV_MEAN_KEY: inv_m}
+    loss = _run(mwl.MagnitudeWeightedNSELoss(_cfg(), strength=8.0), y, y_hat, std, extra)
+    reference = _run(MaskedNSELoss(_cfg()), y, y_hat, std)
+    assert torch.equal(loss, reference * 0.5)  # every weight is exactly 1/M_b = 0.5
+
+
+def test_sample_tensors_refuse_a_constant_that_overflows_float32():
+    entry = {"status": "weighted", "q98": 1e-300, "mean_weight": 1.5}
+    with pytest.raises(mwl.MagnitudeWeightError, match="not finite in float32"):
+        mwl.sample_tensors(entry, center=0.0, scale=1.0)  # scale / q98 = 1e300: finite float64, inf float32
 
 
 def test_loss_reads_lambda_from_the_config():

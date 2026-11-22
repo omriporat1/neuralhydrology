@@ -58,7 +58,7 @@ WEIGHT_CAP = 5.0
 QUANTILE_METHOD = "linear"
 CONSTANTS_FILE_NAME = "flashnh_magnitude_weights.json"
 CONSTANTS_SCHEMA = "flashnh_magnitude_weight_constants"
-CONSTANTS_SCHEMA_VERSION = 1
+CONSTANTS_SCHEMA_VERSION = 2  # 2: bound to experiment_name + package manifest sha256
 # Per-sample tensors, each (1, n_targets) like per_basin_target_stds, so
 # MaskedNSELoss._subset_additional_data slices them per target unchanged.
 RATIO_SCALE_KEY = "flashnh_mw_ratio_scale"     # a_b = scale / Q98_b   (0 for a dry / no-target basin)
@@ -127,12 +127,16 @@ def sample_tensors(entry: Mapping, *, center: float, scale: float) -> Dict[str, 
         a, b, inv_m = scale / q98, center / q98, 1.0 / float(entry["mean_weight"])
     else:
         a, b, inv_m = 0.0, 0.0, 1.0
-    for name, value in (("ratio scale", a), ("ratio offset", b), ("inverse mean weight", inv_m)):
+    tensors = {}
+    for key, name, value in ((RATIO_SCALE_KEY, "ratio scale", a), (RATIO_OFFSET_KEY, "ratio offset", b),
+                             (INV_MEAN_KEY, "inverse mean weight", inv_m)):
         if not math.isfinite(value):
             raise MagnitudeWeightError(f"non-finite {name} {value!r}")
-    return {RATIO_SCALE_KEY: torch.tensor([[a]], dtype=torch.float32),
-            RATIO_OFFSET_KEY: torch.tensor([[b]], dtype=torch.float32),
-            INV_MEAN_KEY: torch.tensor([[inv_m]], dtype=torch.float32)}
+        tensor = torch.tensor([[value]], dtype=torch.float32)
+        if not bool(torch.isfinite(tensor).all()):  # a finite float64 can overflow float32
+            raise MagnitudeWeightError(f"{name} {value!r} is not finite in float32")
+        tensors[key] = tensor
+    return tensors
 
 
 class MagnitudeWeightedNSELoss(MaskedNSELoss):
@@ -161,7 +165,9 @@ class MagnitudeWeightedNSELoss(MaskedNSELoss):
 
         per_basin_target_stds = per_sample('per_basin_target_stds')
         ratio = per_sample(RATIO_SCALE_KEY) * y + per_sample(RATIO_OFFSET_KEY)
-        magnitude = (1 + self.strength * torch.clamp(ratio, max=self.cap)) * per_sample(INV_MEAN_KEY)
+        # q_t >= 0, so q_t/Q98_b >= 0; float32 a*y + b can land a hair below 0
+        # for q_t = 0 (e.g. -1e-7), so clamp to [0, cap] to keep w_t >= 1/M_b.
+        magnitude = (1 + self.strength * torch.clamp(ratio, min=0.0, max=self.cap)) * per_sample(INV_MEAN_KEY)
 
         squared_error = (y_hat - y)**2
         weights = magnitude * (1 / (per_basin_target_stds + self.eps)**2)

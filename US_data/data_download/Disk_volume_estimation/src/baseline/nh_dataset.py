@@ -192,7 +192,7 @@ The training dataset computes the per-basin weight constants (Q98_b, M_b) from
 its blanked training targets and writes them, with the dry-basin list and the
 capped-hour fractions, to ``<train_dir>/flashnh_magnitude_weights.json``;
 evaluation datasets load that file (fail closed if missing or of another
-lambda/cap/target/contract cycle) and never compute a weight constant from
+lambda/cap/target/contract cycle/experiment/data package manifest) and never compute a weight constant from
 their own period. Each sample carries three ``(1, 1)`` per-basin tensors.
 """
 from __future__ import annotations
@@ -827,14 +827,31 @@ class FlashNHDataset(GenericDataset):
             self._flashnh_magnitude_constants_path = None
 
     def _magnitude_identity(self, sealing, strength: float) -> dict:
+        """What the saved constants must match at evaluation: loss settings,
+        target, split contract cycle, the run (``experiment_name``) and the
+        data (sha256 of the package's ``manifests/package_manifest.json``,
+        which lists a sha256 for every basin time-series file)."""
         receipt = sealing.receipt()
+        experiment_name = getattr(self.cfg, "experiment_name", None)
+        if not experiment_name:
+            raise FlashNHDatasetError(f"loss {self.cfg.loss!r}: cfg.experiment_name is unset, so the weight "
+                                      "constants cannot be bound to a run")
         return {
             "schema": mwl.CONSTANTS_SCHEMA, "schema_version": mwl.CONSTANTS_SCHEMA_VERSION,
             "loss": mwl.LOSS_NAME, "strength_lambda": strength, "cap": mwl.WEIGHT_CAP,
             "quantile": mwl.HIGH_FLOW_QUANTILE, "quantile_method": mwl.QUANTILE_METHOD,
             "target_variable": str(self.cfg.target_variables[0]),
             **{k: receipt[k] for k in ("contract_id", "contract_checksum_sha256", "rotation_cycle", "lead_hours")},
+            "experiment_name": str(experiment_name),
+            "data_package_manifest_sha256": self._package_manifest_sha256(),
         }
+
+    def _package_manifest_sha256(self) -> str:
+        path = Path(self.cfg.data_dir) / "manifests" / "package_manifest.json"
+        if not path.is_file():
+            raise FlashNHDatasetError(f"loss {self.cfg.loss!r}: data package manifest {path} not found; the weight "
+                                      "constants are bound to it (fail closed)")
+        return hashlib.sha256(path.read_bytes()).hexdigest()
 
     def _compute_magnitude_constants(self, xr: xarray.Dataset, sealing, strength: float, identity: dict) -> dict:
         target = self.cfg.target_variables[0]
@@ -874,7 +891,8 @@ class FlashNHDataset(GenericDataset):
 
     def _load_magnitude_constants(self, path: Path, identity: dict) -> dict:
         """The training run's saved constants, after checking that they belong
-        to this run's loss, lambda, cap, target and split contract cycle and
+        to this run's loss, lambda, cap, target, split contract cycle,
+        experiment and data package manifest and
         cover every basin of this dataset (fail closed: never recomputed)."""
         if not path.is_file():
             raise FlashNHDatasetError(f"{self.period}: training magnitude-weight constants {path} not found; "

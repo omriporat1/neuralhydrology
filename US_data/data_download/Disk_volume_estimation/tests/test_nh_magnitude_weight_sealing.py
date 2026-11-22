@@ -11,11 +11,13 @@ than the contract's upper bound hold 1e6). Basin ``01019000`` has a skewed flow
 series with rare spikes (so the cap c = 5 binds); basin ``01022500`` is dry
 (all observations 0, so Q98 = 0). The sealing proof: a second package in which
 every observation outside the cycle's **training** readable windows is changed
-(x1000 + 3) gives a byte-identical constants file, while the checkpoint- and
+(x1000 + 3) gives the same constants (identical except the package manifest
+sha256 the file is bound to, which must differ), while the checkpoint- and
 assessment-year datasets of that package do see the changed values.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
@@ -68,6 +70,20 @@ def _write_basin_file(path: Path, basin: str, perturb_outside=None) -> None:
     xr.Dataset({k: ("time", v) for k, v in data.items()}, coords={"time": DATES}).to_netcdf(path)
 
 
+def _write_package_manifest(base: Path) -> None:
+    """A package manifest like package_builder's: a sha256 per basin file."""
+    entries = [{"basin_id": b, "relative_path": f"time_series/{b}.nc",
+                "sha256": hashlib.sha256((base / "time_series" / f"{b}.nc").read_bytes()).hexdigest()}
+               for b in BASINS]
+    (base / "manifests").mkdir(exist_ok=True)
+    (base / "manifests" / "package_manifest.json").write_text(
+        json.dumps({"per_basin_time_series": entries}, indent=2, sort_keys=True), encoding="utf-8")
+
+
+def _manifest_sha(root: Path) -> str:
+    return hashlib.sha256((Path(root) / "manifests" / "package_manifest.json").read_bytes()).hexdigest()
+
+
 def _package(base: Path, perturb_outside=None) -> dict:
     cfg_path = build_synthetic_package(
         base, basins=list(BASINS), seq_length=SEQ, lead_hours=LEAD, coordinate_name="time",
@@ -75,6 +91,7 @@ def _package(base: Path, perturb_outside=None) -> dict:
         research_start=str(PKG_START), n_hours=len(DATES))
     for b in BASINS:
         _write_basin_file(base / "time_series" / f"{b}.nc", b, perturb_outside)
+    _write_package_manifest(base)
     text = cfg_path.read_text()
     text, n = re.subn(rf"qobs_lead{LEAD}\b", TARGET, text)
     assert n == 1
@@ -197,6 +214,8 @@ def test_training_writes_constants_with_the_receipt_fields(built, cycle):
     for key in ("contract_id", "contract_checksum_sha256", "rotation_cycle", "lead_hours"):
         assert receipt[key] == saved[key], key
     assert saved["train_readable_observation_windows"] == receipt["readable_observation_windows"]["train"]
+    assert saved["experiment_name"] == entry["cfg"].experiment_name
+    assert saved["data_package_manifest_sha256"] == _manifest_sha(entry["cfg"].data_dir)
 
 
 @pytest.mark.parametrize("cycle", TEST_CYCLES)
@@ -219,7 +238,11 @@ def test_mean_weight_is_one_over_the_finite_blanked_training_targets(built, cycl
 def test_no_checkpoint_or_assessment_observation_enters_a_weight(built, cycle):
     clean = built("clean", cycle, "train")
     perturbed = built(("perturbed", cycle), cycle, "train")
-    assert _constants_path(clean).read_bytes() == _constants_path(perturbed).read_bytes()
+    a, b = _saved(clean), _saved(perturbed)
+    # the files are bound to their own (different) package manifests ...
+    assert a.pop("data_package_manifest_sha256") != b.pop("data_package_manifest_sha256")
+    # ... and are otherwise identical: no non-training observation enters a constant
+    assert json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
     # not vacuous: the evaluation periods of the perturbed package read the changed observations
     for period in ("validation", "test"):
         a = built("clean", cycle, period)["raw"][TARGET].sel(basin=WET).values.astype(np.float64)
@@ -289,6 +312,42 @@ def test_evaluation_fails_closed_without_matching_training_constants(built, pack
     (Path(not_train.train_dir) / mwl.CONSTANTS_FILE_NAME).write_text(json.dumps(saved))
     with pytest.raises(FlashNHDatasetError, match="not a training"):
         FlashNHDataset(cfg=not_train, is_train=False, period="validation", scaler=scaler)
+
+
+def test_evaluation_fails_closed_for_another_run_or_data_package(built, packages, contract_path, tmp_path):
+    """The constants are bound to the run (experiment_name) and the data (package
+    manifest sha256): a copied constants file is refused for another experiment
+    or a package whose manifest differs."""
+    from src.baseline.nh_dataset import FlashNHDataset, FlashNHDatasetError
+
+    cycle = TEST_CYCLES[0]
+    train = built("clean", cycle, "train")
+    scaler = train["dataset"].scaler
+    clean = packages["clean"]
+
+    other_run = dict(clean, cfg_text=clean["cfg_text"].replace("experiment_name: flashnh_test_seq",
+                                                                 "experiment_name: another_run_seq", 1))
+    assert other_run["cfg_text"] != clean["cfg_text"]
+    cfg = _config(other_run, contract_path, tmp_path, "other_run", cycle=cycle)
+    shutil.copy(_constants_path(train), Path(cfg.train_dir) / mwl.CONSTANTS_FILE_NAME)
+    with pytest.raises(FlashNHDatasetError, match=r"experiment_name"):
+        FlashNHDataset(cfg=cfg, is_train=False, period="validation", scaler=scaler)
+
+    copy_root = tmp_path / "pkg_copy"
+    shutil.copytree(clean["root"], copy_root, ignore=shutil.ignore_patterns("runs"))
+    manifest = copy_root / "manifests" / "package_manifest.json"
+    manifest.write_text(manifest.read_text(encoding="utf-8") + "\n", encoding="utf-8")  # another package
+    root_text = str(clean["root"])
+    assert root_text in clean["cfg_text"]
+    other_pkg = {"root": copy_root, "cfg_text": clean["cfg_text"].replace(root_text, str(copy_root))}
+    cfg = _config(other_pkg, contract_path, tmp_path, "other_pkg", cycle=cycle)
+    shutil.copy(_constants_path(train), Path(cfg.train_dir) / mwl.CONSTANTS_FILE_NAME)
+    with pytest.raises(FlashNHDatasetError, match=r"data_package_manifest_sha256"):
+        FlashNHDataset(cfg=cfg, is_train=False, period="test", scaler=scaler)
+
+    manifest.unlink()
+    with pytest.raises(FlashNHDatasetError, match="package manifest .* not found"):
+        FlashNHDataset(cfg=cfg, is_train=False, period="test", scaler=scaler)
 
 
 def test_training_refuses_to_overwrite_different_constants(packages, contract_path, tmp_path):

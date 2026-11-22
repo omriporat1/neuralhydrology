@@ -548,12 +548,17 @@ def verify_arm2_campaign_row(manifest: Mapping[str, Any], index: int) -> dict[st
     base = verify_campaign_row(baseline, row["baseline_index"])
     if base["row"]["config_sha256"] != row["baseline_config_sha256"]:
         raise WyRotationRunsError("baseline config sha256 differs from the one this arm-2 config was derived from")
-    config_path = Path(row["config_dir"]) / "config.yaml"
+    config_dir = Path(row["config_dir"])
+    if config_dir.name != row["run_id"]:
+        raise WyRotationRunsError(f"arm-2 config_dir {config_dir} is not named after its run id {row['run_id']}")
+    config_path = config_dir / "config.yaml"
     if not config_path.is_file() or sha256_file(config_path) != row["config_sha256"]:
         raise WyRotationRunsError(f"frozen launch inputs changed or missing: ['arm-2 config'] ({config_path})")
     config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     changed = set(config_differences(base["config"], config))
-    expected = {"loss": ARM2_LOSS_NAME, ARM2_STRENGTH_CONFIG_KEY: row["strength"], "experiment_name": row["run_id"]}
+    # Values, not only the allowed key set: the identity keys must be this row's (as prepare_arm2_campaign wrote them).
+    expected = {"loss": ARM2_LOSS_NAME, ARM2_STRENGTH_CONFIG_KEY: row["strength"], "experiment_name": row["run_id"],
+                "run_dir": (config_dir / "runs").as_posix()}
     wrong = {k: (config.get(k), v) for k, v in expected.items() if config.get(k) != v}
     if wrong or not changed <= ARM2_CHANGED_KEYS:
         raise WyRotationRunsError(f"arm-2 config {config_path} does not match its row: {wrong}; non-arm changes "
@@ -564,7 +569,8 @@ def verify_arm2_campaign_row(manifest: Mapping[str, Any], index: int) -> dict[st
 def admitted_observation_fingerprint(path, *, target: str = "qobs_mm_per_h_lead06") -> dict[str, Any]:
     """Per basin and frequency: the sha256 of the result dates and of the
     observed ``{target}_obs`` array (its exact bytes and dtype), and their
-    counts. The simulation is never read (score-blind). Used by the G4 check
+    counts. No simulation is used (score-blind): the pickle is loaded whole,
+    but only the dates and the ``*_obs`` array enter the fingerprint. Used by the G4 check
     (spec §6): both arms must admit the same dates with bit-identical
     observations."""
     import hashlib as _hashlib

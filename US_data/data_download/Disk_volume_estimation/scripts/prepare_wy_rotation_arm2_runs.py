@@ -17,7 +17,7 @@ Subcommands:
              ``validation_results.p`` and the baseline run's of the same cycle
              must hold the same basins, dates and bit-identical observations
              at every epoch (``wy_rotation_runs.compare_admitted_observations``).
-             Reads only the date and ``*_obs`` arrays; never a simulation.
+             Uses only the date and ``*_obs`` arrays; no simulation is used.
 
 The launcher is the unchanged ``scripts/run_wy_rotation_cycle.py``: it
 dispatches an arm-2 manifest through ``verify_campaign_row`` /

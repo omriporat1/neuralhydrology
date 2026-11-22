@@ -192,7 +192,8 @@ def test_prepare_arm2_campaign_refuses_a_non_baseline_manifest(campaigns, tmp_pa
 
 @needs_p19
 @pytest.mark.parametrize("target", ["arm_config", "arm_config_resigned", "baseline_manifest", "row_strength",
-                                    "contract_copy"])
+                                    "contract_copy", "run_dir_resigned", "experiment_name_resigned",
+                                    "config_dir_moved"])
 def test_verify_arm2_campaign_row_detects_tampering(tmp_path, target):
     base_root, arm_root = tmp_path / "b", tmp_path / "a"
     rot.prepare_campaign(base_config_path=P19_CONFIG, base_manifest_path=P19_MANIFEST, output_root=base_root,
@@ -210,6 +211,22 @@ def test_verify_arm2_campaign_row_detects_tampering(tmp_path, target):
         config_path.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
         manifest["runs"][index]["config_sha256"] = rot.sha256_file(config_path)
         match = "non-arm changes"
+    elif target in ("run_dir_resigned", "experiment_name_resigned"):
+        # an identity key points at another row, inside the allowed key set, AND the manifest sha updated to hide it
+        other = manifest["runs"][index + 1]
+        config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        if target == "run_dir_resigned":
+            config["run_dir"] = (Path(other["config_dir"]) / "runs").as_posix()
+        else:
+            config["experiment_name"] = other["run_id"]
+        config_path.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
+        manifest["runs"][index]["config_sha256"] = rot.sha256_file(config_path)
+        match = "does not match its row"
+    elif target == "config_dir_moved":  # the row points at another run's directory (its bytes and sha unchanged)
+        other_dir = Path(manifest["runs"][index]["config_dir"]).with_name("renamed_run")
+        Path(manifest["runs"][index]["config_dir"]).rename(other_dir)
+        manifest["runs"][index]["config_dir"] = other_dir.as_posix()
+        match = "not named after its run id"
     elif target == "baseline_manifest":
         path = base_root / "campaign_manifest.json"
         path.write_text(path.read_text(encoding="utf-8") + " ", encoding="utf-8")
@@ -295,7 +312,7 @@ DATES = pd.date_range("2019-10-01 06:00", periods=48, freq="h")
 def test_g4_passes_when_dates_and_observations_are_bit_identical_whatever_the_simulation(tmp_path):
     for epoch in (1, 2):
         _write_results(tmp_path / "base", epoch, ["01", "02"], DATES, sim=0.5)
-        _write_results(tmp_path / "arm", epoch, ["01", "02"], DATES, sim=9.0)  # sim differs: never read
+        _write_results(tmp_path / "arm", epoch, ["01", "02"], DATES, sim=9.0)  # sim differs: not used
     result = rot.compare_admitted_observations(tmp_path / "base", tmp_path / "arm", [1, 2])
     assert result["passed"] and not result["problems"]
     assert result["per_epoch"][1]["n_basins_baseline"] == 2
@@ -326,8 +343,8 @@ def test_g4_fails_on_any_admitted_date_or_observation_difference(tmp_path, case)
     assert not result["passed"] and result["problems"]
 
 
-def test_g4_reads_no_simulation(tmp_path, monkeypatch):
-    """The fingerprint touches only the date and *_obs arrays."""
+def test_g4_uses_no_simulation(tmp_path, monkeypatch):
+    """The fingerprint uses only the date and *_obs arrays."""
     _write_results(tmp_path / "base", 1, ["01"], DATES)
     fp = rot.admitted_observation_fingerprint(rot.results_pickle_path(tmp_path / "base", 1))
     assert set(fp["01"]["1h"]) == {"dates_sha256", "obs_sha256", "obs_dtype", "obs_shape", "n_dates",
