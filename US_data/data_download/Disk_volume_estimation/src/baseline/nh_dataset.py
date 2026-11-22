@@ -184,6 +184,16 @@ sealing identity plus ``period``; counts on the train receipt only; identical
 rewrites skipped); the raw-space scorer requires matching train and
 scored-period receipts. Contract + population verification is memoised per
 process, keyed on the config values and the two files' (path, mtime, size).
+
+Water-year rotation arm 2 (``loss: flashnh_magnitude_weighted_nse``; see
+``src/baseline/nh_magnitude_weighted_loss.py``): allowed only under a split
+contract. The dataset computes NH's per-basin target std for that loss too.
+The training dataset computes the per-basin weight constants (Q98_b, M_b) from
+its blanked training targets and writes them, with the dry-basin list and the
+capped-hour fractions, to ``<train_dir>/flashnh_magnitude_weights.json``;
+evaluation datasets load that file (fail closed if missing or of another
+lambda/cap/target/contract cycle) and never compute a weight constant from
+their own period. Each sample carries three ``(1, 1)`` per-basin tensors.
 """
 from __future__ import annotations
 
@@ -201,6 +211,8 @@ import xarray
 from neuralhydrology.datasetzoo.genericdataset import GenericDataset
 from neuralhydrology.utils.errors import NoEvaluationDataError, NoTrainDataError
 
+from src.baseline import nh_magnitude_weighted_loss as mwl
+from src.baseline.nh_magnitude_weighted_loss import is_magnitude_weighted_loss
 from src.baseline.nh_raw_space_evaluation import SPLIT_SEALING_RECEIPT_TEMPLATE
 from src.baseline.validity_mask import bad_hour_mask_from_timestamps, compute_history_valid
 
@@ -748,6 +760,8 @@ class FlashNHDataset(GenericDataset):
             xr = self._mask_train_targets_outside_period(xr)
         if sealing is not None:
             self._write_sealing_receipt(sealing, self._flashnh_n_train_targets_masked)
+        if is_magnitude_weighted_loss(self.cfg.loss):
+            self._prepare_magnitude_weights(xr, sealing)
         return xr
 
     def _mask_train_targets_outside_period(self, xr: xarray.Dataset) -> xarray.Dataset:
@@ -774,6 +788,182 @@ class FlashNHDataset(GenericDataset):
     def _create_lookup_table(self, xr: xarray.Dataset):
         super()._create_lookup_table(xr)
         self.flashnh_filter_stats = self._apply_flashnh_filters()
+        if getattr(self, "_flashnh_magnitude_constants", None) is not None:
+            self._finalise_magnitude_weights()
+
+    # -- water-year rotation arm 2: magnitude-weighted NSE loss ------------
+    # Spec: docs/wy_rotation_metric_spec_v001.md §3a-3d, route (i). The
+    # training dataset computes Q98_b and M_b from the blanked training
+    # targets (the series NH's per-basin std is computed on) and writes them to
+    # <train_dir>/flashnh_magnitude_weights.json; every evaluation dataset
+    # loads that file and computes no weight constant from its own period.
+
+    def _prepare_magnitude_weights(self, xr: xarray.Dataset, sealing) -> None:
+        """Per-basin std (NH computes it only for 'nse'/'weightednse') and the
+        raw weight constants: computed from ``xr`` for training, loaded from
+        the training run for evaluation. Fails closed outside a split contract."""
+        if sealing is None:
+            raise FlashNHDatasetError(f"loss {self.cfg.loss!r} requires a water-year rotation split contract "
+                                      "(flashnh_split_contract + flashnh_rotation_cycle)")
+        if len(self.cfg.target_variables) != 1:
+            raise FlashNHDatasetError(f"loss {self.cfg.loss!r} supports exactly one target variable, got "
+                                      f"{list(self.cfg.target_variables)}")
+        try:
+            strength = mwl.check_strength(self.cfg.as_dict().get(mwl.STRENGTH_CONFIG_KEY))
+        except mwl.MagnitudeWeightError as exc:
+            raise FlashNHDatasetError(str(exc)) from exc
+        self._calculate_per_basin_std(xr)
+        train_dir = getattr(self.cfg, "train_dir", None)
+        if train_dir is None:
+            raise FlashNHDatasetError(f"loss {self.cfg.loss!r}: cfg.train_dir is unset, so the training weight "
+                                      "constants have no home")
+        path = Path(train_dir) / mwl.CONSTANTS_FILE_NAME
+        identity = self._magnitude_identity(sealing, strength)
+        if self.is_train:
+            self._flashnh_magnitude_constants = self._compute_magnitude_constants(xr, sealing, strength, identity)
+            self._flashnh_magnitude_constants_path = path
+        else:
+            self._flashnh_magnitude_constants = self._load_magnitude_constants(path, identity)
+            self._flashnh_magnitude_constants_path = None
+
+    def _magnitude_identity(self, sealing, strength: float) -> dict:
+        receipt = sealing.receipt()
+        return {
+            "schema": mwl.CONSTANTS_SCHEMA, "schema_version": mwl.CONSTANTS_SCHEMA_VERSION,
+            "loss": mwl.LOSS_NAME, "strength_lambda": strength, "cap": mwl.WEIGHT_CAP,
+            "quantile": mwl.HIGH_FLOW_QUANTILE, "quantile_method": mwl.QUANTILE_METHOD,
+            "target_variable": str(self.cfg.target_variables[0]),
+            **{k: receipt[k] for k in ("contract_id", "contract_checksum_sha256", "rotation_cycle", "lead_hours")},
+        }
+
+    def _compute_magnitude_constants(self, xr: xarray.Dataset, sealing, strength: float, identity: dict) -> dict:
+        target = self.cfg.target_variables[0]
+        values = xr[target].transpose("basin", "date")
+        basins = {}
+        for basin in self.basins:
+            series = values.sel(basin=basin).values
+            try:
+                basins[str(basin)] = mwl.basin_weight_constants(series, strength)
+            except mwl.MagnitudeWeightError as exc:
+                raise FlashNHDatasetError(f"basin {basin}: {exc}") from exc
+        by_status = {s: sorted(b for b, e in basins.items() if e["status"] == s)
+                     for s in ("weighted", "dry", "no_finite_target")}
+        fractions = np.array([e["capped_fraction"] for e in basins.values() if e["status"] == "weighted"], dtype=float)
+        n_finite = sum(e["n_finite"] for e in basins.values())
+        n_capped = sum(e["n_capped"] for e in basins.values())
+        return {
+            **identity,
+            "period": "train",
+            "train_readable_observation_windows": sealing.receipt()["readable_observation_windows"].get("train"),
+            "q98_and_mean_weight_series": "finite training targets after the leak-fix blanking "
+                                          "(the values NH's per-basin std is computed on)",
+            "n_basins": len(basins),
+            "n_weighted_basins": len(by_status["weighted"]),
+            "n_dry_basins": len(by_status["dry"]),
+            "dry_basins": by_status["dry"],
+            "n_no_finite_target_basins": len(by_status["no_finite_target"]),
+            "no_finite_target_basins": by_status["no_finite_target"],
+            "n_finite_training_targets": int(n_finite),
+            "n_capped_training_targets": int(n_capped),
+            "pooled_capped_fraction": (n_capped / n_finite) if n_finite else None,
+            "per_basin_capped_fraction_quantiles": (
+                {str(p): float(np.quantile(fractions, p)) for p in (0.0, 0.25, 0.5, 0.75, 0.95, 1.0)}
+                if fractions.size else None),
+            "basins": basins,
+        }
+
+    def _load_magnitude_constants(self, path: Path, identity: dict) -> dict:
+        """The training run's saved constants, after checking that they belong
+        to this run's loss, lambda, cap, target and split contract cycle and
+        cover every basin of this dataset (fail closed: never recomputed)."""
+        if not path.is_file():
+            raise FlashNHDatasetError(f"{self.period}: training magnitude-weight constants {path} not found; "
+                                      "evaluation never recomputes them (cfg.train_dir may be stale for a moved run)")
+        try:
+            saved = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise FlashNHDatasetError(f"{self.period}: unreadable magnitude-weight constants {path}: {exc}") from exc
+        if not isinstance(saved, dict) or saved.get("period") != "train":
+            raise FlashNHDatasetError(f"{self.period}: {path} is not a training magnitude-weight constants file")
+        differs = sorted(k for k, v in identity.items() if saved.get(k) != v)
+        if differs:
+            raise FlashNHDatasetError(f"{self.period}: magnitude-weight constants {path} differ from this run in "
+                                      f"{differs}")
+        missing = sorted(str(b) for b in self.basins if str(b) not in saved.get("basins", {}))
+        if missing:
+            raise FlashNHDatasetError(f"{self.period}: no training magnitude-weight constants for basin(s) "
+                                      f"{missing[:10]}")
+        return saved
+
+    def _finalise_magnitude_weights(self) -> None:
+        """Per-basin sample tensors under the target scaler (known only now);
+        for training, the realised mean weight over the sampled hours is added
+        to the constants (reported, not tested) and the file is written."""
+        target = self.cfg.target_variables[0]
+        center = float(self.scaler["xarray_feature_center"][target])
+        scale = float(self.scaler["xarray_feature_scale"][target])
+        constants = self._flashnh_magnitude_constants
+        try:
+            self._flashnh_magnitude_tensors = {
+                b: mwl.sample_tensors(constants["basins"][str(b)], center=center, scale=scale) for b in self.basins}
+        except mwl.MagnitudeWeightError as exc:
+            raise FlashNHDatasetError(f"magnitude weight: {exc}") from exc
+        if self._flashnh_magnitude_constants_path is None:
+            return
+        constants.update(self._realised_sampled_weights(constants["strength_lambda"]))
+        self._write_magnitude_constants(self._flashnh_magnitude_constants_path, constants)
+
+    def _realised_sampled_weights(self, strength: float) -> dict:
+        """Mean of w_t over the loss hours of the training lookup table (the
+        last ``predict_last_n`` steps of every admitted sample), per basin and
+        pooled, computed as the loss computes it. Approximately 1; reported only."""
+        freq = self.frequencies[0]
+        n_last = int(self._predict_last_n[0])
+        issue_idx = {}
+        for basin, indices in self.lookup_table.values():
+            issue_idx.setdefault(basin, []).append(indices[0])
+        per_basin, total_w, total_n = {}, 0.0, 0
+        for basin, idx in issue_idx.items():
+            idx = np.asarray(idx, dtype=np.int64)
+            hours = (idx[:, None] - np.arange(n_last)[None, :]).ravel()
+            y = self._y[basin][freq][hours, 0].numpy().astype(np.float64)
+            y = y[np.isfinite(y)]
+            t = self._flashnh_magnitude_tensors[basin]
+            a, b, inv_m = (float(t[k].reshape(-1)[0]) for k in mwl.SAMPLE_KEYS)
+            w = (1 + strength * np.minimum(a * y + b, mwl.WEIGHT_CAP)) * inv_m
+            if w.size:
+                per_basin[str(basin)] = float(w.mean())
+                total_w += float(w.sum())
+                total_n += int(w.size)
+        values = np.array(list(per_basin.values()), dtype=float)
+        return {
+            "realised_mean_weight_over_sampled_hours": {
+                "note": "reported, not tested: lookup-table sampling drops hours, so this is approximately 1",
+                "predict_last_n": n_last,
+                "n_sampled_loss_hours": total_n,
+                "pooled": (total_w / total_n) if total_n else None,
+                "per_basin_quantiles": ({str(p): float(np.quantile(values, p)) for p in (0.0, 0.05, 0.5, 0.95, 1.0)}
+                                        if values.size else None),
+                "per_basin": per_basin,
+            }}
+
+    @staticmethod
+    def _write_magnitude_constants(path: Path, constants: dict) -> None:
+        text = json.dumps(constants, indent=1, sort_keys=True, allow_nan=False)
+        if path.is_file():
+            if path.read_text(encoding="utf-8") == text:
+                return
+            raise FlashNHDatasetError(f"{path} exists with different magnitude-weight constants; refusing to "
+                                      "overwrite the constants the run's evaluations rely on")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def __getitem__(self, item: int):
+        sample = super().__getitem__(item)
+        tensors = getattr(self, "_flashnh_magnitude_tensors", None)
+        if tensors is not None:
+            sample.update(tensors[self.lookup_table[item][0]])
+        return sample
 
     def _apply_flashnh_filters(self) -> FlashNHFilterStats:
         cfg = self.cfg

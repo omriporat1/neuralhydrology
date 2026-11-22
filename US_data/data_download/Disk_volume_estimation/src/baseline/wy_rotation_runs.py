@@ -80,6 +80,9 @@ __all__ = [
     "sha256_file", "evaluate_all_epochs", "results_pickle_problem", "delete_results_pickles",
     "verify_score_blind_run", "describe_results_pickle",
     "log_epoch_timestamps", "SCORE_LINE_PATTERN",
+    "ARM2_CAMPAIGN_ID", "ARM2_STRENGTHS", "ARM2_LOSS_NAME", "ARM2_STRENGTH_CONFIG_KEY", "ARM2_WEIGHT_CAP",
+    "ARM2_CHANGED_KEYS", "arm2_run_identity", "arm2_campaign_rows", "derive_arm2_config", "prepare_arm2_campaign",
+    "verify_arm2_campaign_row", "admitted_observation_fingerprint", "compare_admitted_observations",
 ]
 
 CAMPAIGN_ID = "flashnh_wy_rotation_baseline_v001"
@@ -296,7 +299,10 @@ def prepare_campaign(*, base_config_path, base_manifest_path, output_root, runti
 
 def verify_campaign_row(manifest: Mapping[str, Any], index: int) -> dict[str, Any]:
     """Re-verify, at launch time, every frozen byte one run depends on;
-    returns the row and its parsed config."""
+    returns the row and its parsed config. An arm-2 manifest
+    (:data:`ARM2_CAMPAIGN_ID`) is verified by :func:`verify_arm2_campaign_row`."""
+    if manifest.get("campaign_id") == ARM2_CAMPAIGN_ID:
+        return verify_arm2_campaign_row(manifest, index)
     if (manifest.get("schema_name") != CAMPAIGN_MANIFEST_SCHEMA_NAME or manifest.get("campaign_id") != CAMPAIGN_ID
             or manifest.get("schema_version") != CAMPAIGN_MANIFEST_SCHEMA_VERSION):
         raise WyRotationRunsError("not a wy_rotation campaign manifest (v1)")
@@ -327,22 +333,33 @@ def verify_campaign_row(manifest: Mapping[str, Any], index: int) -> dict[str, An
 
 
 def prepare_canary(*, campaign_manifest_path, cycle: int, epochs: int, max_updates_per_epoch: int,
-                   output_root, write: bool = True) -> dict[str, Any]:
+                   output_root, write: bool = True, strength: Optional[float] = None) -> dict[str, Any]:
     """Derive one canary config from a verified campaign row (budget and
-    identity changes only), plus ``canary_manifest.json``."""
+    identity changes only), plus ``canary_manifest.json``. For an arm-2
+    campaign manifest, ``strength`` (one of :data:`ARM2_STRENGTHS`) picks the
+    row together with ``cycle``; for the baseline it must stay ``None``."""
     manifest = json.loads(Path(campaign_manifest_path).read_text(encoding="utf-8"))
-    index = next((r["index"] for r in manifest["runs"] if r["cycle"] == cycle), None)
+    campaign_id = manifest.get("campaign_id")
+    if campaign_id not in (CAMPAIGN_ID, ARM2_CAMPAIGN_ID):
+        raise WyRotationRunsError(f"{campaign_manifest_path} is not a wy_rotation campaign manifest")
+    is_arm2 = campaign_id == ARM2_CAMPAIGN_ID
+    if is_arm2 != (strength is not None):
+        raise WyRotationRunsError("strength is required for an arm-2 canary and refused for a baseline canary")
+    index = next((r["index"] for r in manifest["runs"] if r["cycle"] == cycle
+                  and (not is_arm2 or r["strength"] == _arm2_strength(strength))), None)
     if index is None:
-        raise WyRotationRunsError(f"no cycle {cycle} in {campaign_manifest_path}")
+        raise WyRotationRunsError(f"no cycle {cycle}{'' if strength is None else f' / lambda {strength:g}'} in "
+                                  f"{campaign_manifest_path}")
     checked = verify_campaign_row(manifest, index)
     output_root = Path(output_root).resolve()
-    run_id = f"{CAMPAIGN_ID}__canary__cycle{cycle}__e{int(epochs)}x{int(max_updates_per_epoch)}"
+    arm_tag = f"__{_arm2_tag(strength)}" if is_arm2 else ""
+    run_id = f"{campaign_id}__canary__cycle{cycle}{arm_tag}__e{int(epochs)}x{int(max_updates_per_epoch)}"
     config_dir = output_root / run_id
     derived = derive_canary_config(checked["config"], epochs=epochs, max_updates_per_epoch=max_updates_per_epoch,
                                    experiment_name=run_id, run_dir=(config_dir / "runs").as_posix())
     text = yaml.safe_dump(derived, sort_keys=False, default_flow_style=False)
     result = {
-        "schema_name": "flashnh_wy_rotation_canary_manifest", "schema_version": 1, "campaign_id": CAMPAIGN_ID,
+        "schema_name": "flashnh_wy_rotation_canary_manifest", "schema_version": 1, "campaign_id": campaign_id,
         "is_canary": True, "run_id": run_id, "cycle": cycle, "epochs": int(epochs),
         "max_updates_per_epoch": int(max_updates_per_epoch),
         "campaign_manifest": {"path": Path(campaign_manifest_path).resolve().as_posix(),
@@ -351,6 +368,8 @@ def prepare_canary(*, campaign_manifest_path, cycle: int, epochs: int, max_updat
         "config_differences_vs_campaign_row": config_differences(checked["config"], derived),
         "split_contract": manifest["split_contract"], "basin_population": manifest["basin_population"],
     }
+    if is_arm2:  # baseline canary manifests keep their exact earlier bytes
+        result["strength"] = _arm2_strength(strength)
     if write:
         _write_exact(config_dir / "config.yaml", text, "canary config")
         _write_exact(output_root / "canary_manifest.json", json.dumps(result, indent=2, sort_keys=True) + "\n",
@@ -363,12 +382,15 @@ def verify_canary_manifest(canary_manifest: Mapping[str, Any]) -> dict[str, Any]
     its own config bytes, and that it differs from the row only in budget and
     identity. Returns the same shape as :func:`verify_campaign_row`."""
     if (canary_manifest.get("schema_name") != "flashnh_wy_rotation_canary_manifest"
-            or canary_manifest.get("campaign_id") != CAMPAIGN_ID or canary_manifest.get("is_canary") is not True):
+            or canary_manifest.get("campaign_id") not in (CAMPAIGN_ID, ARM2_CAMPAIGN_ID)
+            or canary_manifest.get("is_canary") is not True):
         raise WyRotationRunsError("not a wy_rotation canary manifest")
     campaign_path = Path(canary_manifest["campaign_manifest"]["path"])
     if not campaign_path.is_file() or sha256_file(campaign_path) != canary_manifest["campaign_manifest"]["sha256"]:
         raise WyRotationRunsError(f"campaign manifest {campaign_path} changed or missing")
     campaign = json.loads(campaign_path.read_text(encoding="utf-8"))
+    if campaign.get("campaign_id") != canary_manifest["campaign_id"]:
+        raise WyRotationRunsError("canary manifest and its campaign manifest name different campaigns")
     checked = verify_campaign_row(campaign, canary_manifest["campaign_row"]["index"])
     config_path = Path(canary_manifest["config_dir"]) / "config.yaml"
     if not config_path.is_file() or sha256_file(config_path) != canary_manifest["config_sha256"]:
@@ -380,6 +402,221 @@ def verify_canary_manifest(canary_manifest: Mapping[str, Any]) -> dict[str, Any]
     row = {"run_id": canary_manifest["run_id"], "cycle": canary_manifest["cycle"],
            "config_dir": canary_manifest["config_dir"], "is_canary": True}
     return {"row": row, "config": config, "config_path": config_path, "campaign": campaign}
+
+
+# --------------------------------------------------------------------------- #
+# Arm 2: magnitude-weighted NSE loss (docs/wy_rotation_metric_spec_v001.md §3, §6)
+# --------------------------------------------------------------------------- #
+#
+# Fifteen runs = five cycles x three lambdas. Each arm-2 config is derived from
+# the VERIFIED baseline config of the same cycle by changing only the keys in
+# :data:`ARM2_CHANGED_KEYS` (the loss name, lambda and the run identity), so
+# inputs, scaler, sequence length, budget, seed, dates, basins and the split
+# contract are the baseline's bytes. The names below are kept equal to
+# ``nh_magnitude_weighted_loss`` (a test pins that) without importing torch/NH.
+
+ARM2_CAMPAIGN_ID = "flashnh_wy_rotation_arm2_v001"
+ARM2_STRENGTHS = (0.5, 2.0, 8.0)  # spec §3c, decision D11 (option S3)
+ARM2_LOSS_NAME = "flashnh_magnitude_weighted_nse"
+ARM2_STRENGTH_CONFIG_KEY = "flashnh_magnitude_weight_lambda"
+ARM2_WEIGHT_CAP = 5.0
+ARM2_CHANGED_KEYS = frozenset({"loss", ARM2_STRENGTH_CONFIG_KEY, "experiment_name", "run_dir"})
+
+
+def _arm2_strength(strength) -> float:
+    if isinstance(strength, bool) or not isinstance(strength, (int, float)) or float(strength) not in ARM2_STRENGTHS:
+        raise WyRotationRunsError(f"lambda {strength!r} is not one of the frozen arm-2 strengths {ARM2_STRENGTHS}")
+    return float(strength)
+
+
+def _arm2_tag(strength) -> str:
+    return "lam" + f"{_arm2_strength(strength):g}".replace(".", "p")
+
+
+def arm2_run_identity(cycle: int, strength) -> str:
+    if cycle not in {c.cycle for c in ROTATION_TABLE_V001}:
+        raise WyRotationRunsError(f"cycle {cycle!r} is not in the frozen rotation table")
+    return f"{ARM2_CAMPAIGN_ID}__cycle{cycle}__{_arm2_tag(strength)}__L120__seedA{SEED_A}__{FIDELITY_TAG}__attempt001"
+
+
+def arm2_campaign_rows() -> list[dict[str, Any]]:
+    """Cycle-major rows: array index = (cycle - 1) * 3 + position of lambda in
+    :data:`ARM2_STRENGTHS`; ``baseline_index`` is the baseline row of the cycle."""
+    rows = []
+    for base_row in campaign_rows():
+        for strength in ARM2_STRENGTHS:
+            rows.append({"index": len(rows), "cycle": base_row["cycle"], "strength": strength,
+                         "baseline_index": base_row["index"], "baseline_run_id": base_row["run_id"],
+                         "train_wys": base_row["train_wys"], "checkpoint_wy": base_row["checkpoint_wy"],
+                         "assessment_wy": base_row["assessment_wy"],
+                         "run_id": arm2_run_identity(base_row["cycle"], strength)})
+    return rows
+
+
+def derive_arm2_config(baseline_config: Mapping[str, Any], *, strength, experiment_name: str,
+                       run_dir: str) -> dict[str, Any]:
+    """The arm-2 config of one (cycle, lambda): the baseline cycle config with
+    the loss replaced and lambda set, plus its own identity; nothing else."""
+    if baseline_config.get("loss") != "NSE" or ARM2_STRENGTH_CONFIG_KEY in baseline_config:
+        raise WyRotationRunsError("arm 2 derives only from a baseline config (loss NSE, no lambda key)")
+    if baseline_config.get(SPLIT_CONTRACT_CONFIG_KEY) is None or baseline_config.get(ROTATION_CYCLE_CONFIG_KEY) is None:
+        raise WyRotationRunsError("arm 2 derives only from a split-contract (rotation cycle) config")
+    _check_forbidden(baseline_config, "baseline config")
+    derived = copy.deepcopy(dict(baseline_config))
+    derived.update({"loss": ARM2_LOSS_NAME, ARM2_STRENGTH_CONFIG_KEY: _arm2_strength(strength),
+                    "experiment_name": experiment_name, "run_dir": str(run_dir)})
+    changed = set(config_differences(baseline_config, derived))
+    if not changed <= ARM2_CHANGED_KEYS:
+        raise WyRotationRunsError(f"arm-2 config changes non-arm keys: {sorted(changed - ARM2_CHANGED_KEYS)}")
+    return derived
+
+
+def prepare_arm2_campaign(*, baseline_manifest_path, output_root, write: bool = True) -> dict[str, Any]:
+    """Derive the 15 arm-2 configs from the baseline campaign manifest. Every
+    baseline row is re-verified first (:func:`verify_campaign_row`: its config,
+    the split-contract copy and the basin population, byte for byte), and the
+    arm-2 manifest records the baseline manifest's sha256. Writes
+    ``<output_root>/<run_id>/config.yaml`` and
+    ``<output_root>/campaign_manifest.json``; refuses different existing bytes."""
+    baseline_manifest_path = Path(baseline_manifest_path).resolve()
+    baseline = json.loads(baseline_manifest_path.read_text(encoding="utf-8"))
+    if baseline.get("campaign_id") != CAMPAIGN_ID:
+        raise WyRotationRunsError(f"{baseline_manifest_path} is not the baseline campaign manifest ({CAMPAIGN_ID})")
+    output_root = Path(output_root).resolve()
+    verified = {i: verify_campaign_row(baseline, i) for i in range(len(baseline["runs"]))}
+    runs = []
+    for row in arm2_campaign_rows():
+        base = verified[row["baseline_index"]]
+        if base["row"]["cycle"] != row["cycle"] or base["row"]["run_id"] != row["baseline_run_id"]:
+            raise WyRotationRunsError(f"baseline row {row['baseline_index']} is not cycle {row['cycle']}")
+        config_dir = output_root / row["run_id"]
+        derived = derive_arm2_config(base["config"], strength=row["strength"], experiment_name=row["run_id"],
+                                     run_dir=(config_dir / "runs").as_posix())
+        text = yaml.safe_dump(derived, sort_keys=False, default_flow_style=False)
+        if write:
+            _write_exact(config_dir / "config.yaml", text, "arm-2 config")
+        runs.append({**row, "config_dir": config_dir.as_posix(), "config_sha256": _sha256_text(text),
+                     "baseline_config_path": base["config_path"].as_posix(),
+                     "baseline_config_sha256": base["row"]["config_sha256"],
+                     "nh_dates": base["row"]["nh_dates"],
+                     "config_differences_vs_baseline": config_differences(base["config"], derived)})
+    result = {
+        "schema_name": CAMPAIGN_MANIFEST_SCHEMA_NAME, "schema_version": CAMPAIGN_MANIFEST_SCHEMA_VERSION,
+        "campaign_id": ARM2_CAMPAIGN_ID, "arm": "magnitude_weighted_nse", "loss": ARM2_LOSS_NAME,
+        "strengths": list(ARM2_STRENGTHS), "weight_cap": ARM2_WEIGHT_CAP,
+        "spec": "docs/wy_rotation_metric_spec_v001.md §3a-3d, §6",
+        "seed": SEED_A, "fidelity_tag": FIDELITY_TAG, "allowed_changed_keys_vs_baseline": sorted(ARM2_CHANGED_KEYS),
+        "baseline_campaign_manifest": {"path": baseline_manifest_path.as_posix(),
+                                       "sha256": sha256_file(baseline_manifest_path),
+                                       "campaign_id": CAMPAIGN_ID},
+        "split_contract": baseline["split_contract"], "basin_population": baseline["basin_population"],
+        "runtime_project_root": baseline["runtime_project_root"],
+        "runs": runs,
+    }
+    if write:
+        _write_exact(output_root / "campaign_manifest.json", json.dumps(result, indent=2, sort_keys=True) + "\n",
+                     "arm-2 campaign manifest")
+    return result
+
+
+def verify_arm2_campaign_row(manifest: Mapping[str, Any], index: int) -> dict[str, Any]:
+    """Launch-time check of one arm-2 run: the baseline manifest is unchanged,
+    its row of this cycle re-verifies (config, contract copy, population), the
+    arm-2 config bytes are the manifest's, and the config differs from the
+    baseline config only in :data:`ARM2_CHANGED_KEYS` with the expected loss,
+    lambda and identity. Returns the shape of :func:`verify_campaign_row`."""
+    if (manifest.get("schema_name") != CAMPAIGN_MANIFEST_SCHEMA_NAME or manifest.get("campaign_id") != ARM2_CAMPAIGN_ID
+            or manifest.get("schema_version") != CAMPAIGN_MANIFEST_SCHEMA_VERSION):
+        raise WyRotationRunsError("not a wy_rotation arm-2 campaign manifest (v1)")
+    expected_rows = arm2_campaign_rows()
+    runs = manifest["runs"]
+    if len(runs) != len(expected_rows) or not 0 <= index < len(runs):
+        raise WyRotationRunsError(f"index {index} out of range for {len(runs)} arm-2 runs")
+    row = dict(runs[index])
+    if {k: row.get(k) for k in expected_rows[index]} != expected_rows[index]:
+        raise WyRotationRunsError("arm-2 campaign manifest row identity is inconsistent")
+    base_ref = manifest["baseline_campaign_manifest"]
+    base_path = Path(base_ref["path"])
+    if not base_path.is_file() or sha256_file(base_path) != base_ref["sha256"]:
+        raise WyRotationRunsError(f"baseline campaign manifest {base_path} changed or missing")
+    baseline = json.loads(base_path.read_text(encoding="utf-8"))
+    if baseline.get("campaign_id") != CAMPAIGN_ID:
+        raise WyRotationRunsError(f"{base_path} is not the baseline campaign manifest")
+    if manifest["split_contract"] != baseline["split_contract"] or (
+            manifest["basin_population"] != baseline["basin_population"]):
+        raise WyRotationRunsError("arm-2 manifest split contract / basin population differ from the baseline's")
+    base = verify_campaign_row(baseline, row["baseline_index"])
+    if base["row"]["config_sha256"] != row["baseline_config_sha256"]:
+        raise WyRotationRunsError("baseline config sha256 differs from the one this arm-2 config was derived from")
+    config_path = Path(row["config_dir"]) / "config.yaml"
+    if not config_path.is_file() or sha256_file(config_path) != row["config_sha256"]:
+        raise WyRotationRunsError(f"frozen launch inputs changed or missing: ['arm-2 config'] ({config_path})")
+    config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    changed = set(config_differences(base["config"], config))
+    expected = {"loss": ARM2_LOSS_NAME, ARM2_STRENGTH_CONFIG_KEY: row["strength"], "experiment_name": row["run_id"]}
+    wrong = {k: (config.get(k), v) for k, v in expected.items() if config.get(k) != v}
+    if wrong or not changed <= ARM2_CHANGED_KEYS:
+        raise WyRotationRunsError(f"arm-2 config {config_path} does not match its row: {wrong}; non-arm changes "
+                                  f"{sorted(changed - ARM2_CHANGED_KEYS)}")
+    return {"row": row, "config": config, "config_path": config_path}
+
+
+def admitted_observation_fingerprint(path, *, target: str = "qobs_mm_per_h_lead06") -> dict[str, Any]:
+    """Per basin and frequency: the sha256 of the result dates and of the
+    observed ``{target}_obs`` array (its exact bytes and dtype), and their
+    counts. The simulation is never read (score-blind). Used by the G4 check
+    (spec §6): both arms must admit the same dates with bit-identical
+    observations."""
+    import hashlib as _hashlib
+
+    import numpy as np
+
+    with Path(path).open("rb") as fh:
+        results = pickle.load(fh)
+    if not isinstance(results, dict):
+        raise WyRotationRunsError(f"{path} is not an NH results dict")
+    out = {}
+    for basin, by_freq in results.items():
+        entry = {}
+        for freq, payload in by_freq.items():
+            xr = payload["xr"]
+            dates = np.ascontiguousarray(np.asarray(xr["date"].values, dtype="datetime64[ns]"))
+            obs = np.ascontiguousarray(np.asarray(xr[f"{target}_obs"].values))
+            entry[str(freq)] = {"dates_sha256": _hashlib.sha256(dates.view("int64").tobytes()).hexdigest(),
+                                "obs_sha256": _hashlib.sha256(obs.tobytes()).hexdigest(),
+                                "obs_dtype": str(obs.dtype), "obs_shape": list(obs.shape),
+                                "n_dates": int(dates.size), "n_obs_finite": int(np.isfinite(obs).sum())}
+        out[str(basin)] = entry
+    return out
+
+
+def compare_admitted_observations(baseline_nh_run_dir, arm_nh_run_dir, epochs, *,
+                                  target: str = "qobs_mm_per_h_lead06") -> dict[str, Any]:
+    """G4 (spec §6), score-blind: for every epoch in ``epochs``, the baseline
+    and the arm-2 run's checkpoint-year ``validation_results.p`` must hold the
+    same basins, the same dates and bit-identical observations. Compares
+    observation with observation only; returns per-epoch counts and the
+    differing basins, never a skill number."""
+    per_epoch, problems = {}, []
+    for epoch in sorted(int(e) for e in epochs):
+        paths = (results_pickle_path(baseline_nh_run_dir, epoch), results_pickle_path(arm_nh_run_dir, epoch))
+        absent = [p.as_posix() for p in paths if not p.is_file()]
+        if absent:
+            problems.append(f"epoch {epoch}: missing {absent}")
+            continue
+        base_fp, arm_fp = (admitted_observation_fingerprint(p, target=target) for p in paths)
+        only_base, only_arm = sorted(set(base_fp) - set(arm_fp)), sorted(set(arm_fp) - set(base_fp))
+        differing = sorted(b for b in set(base_fp) & set(arm_fp) if base_fp[b] != arm_fp[b])
+        per_epoch[epoch] = {"n_basins_baseline": len(base_fp), "n_basins_arm": len(arm_fp),
+                            "basins_only_in_baseline": only_base, "basins_only_in_arm": only_arm,
+                            "basins_with_different_dates_or_obs": differing,
+                            "n_obs_finite_total": sum(v["n_obs_finite"] for e in base_fp.values() for v in e.values())}
+        if only_base or only_arm or differing:
+            problems.append(f"epoch {epoch}: {len(only_base)} basins only in baseline, {len(only_arm)} only in arm, "
+                            f"{len(differing)} with different dates/observations")
+    return {"baseline_nh_run_dir": Path(baseline_nh_run_dir).as_posix(), "arm_nh_run_dir": Path(arm_nh_run_dir).as_posix(),
+            "target": target, "epochs": sorted(int(e) for e in epochs), "per_epoch": per_epoch,
+            "problems": problems, "passed": not problems and bool(per_epoch)}
 
 
 # --------------------------------------------------------------------------- #
