@@ -40,6 +40,12 @@ and manifest bytes, exactly one NH run dir with the flat 1..N checkpoint set;
 it never trains. The earlier receipt/evidence are moved to
 ``<name>.job<JOBID>.json`` first and the new receipt records
 ``resumed_from_job``, ``previous_receipt_sha256`` and ``previous_git_commit``.
+A receipt marked ``stopped_as_defect`` (a ``PermissionError``; another job may
+own the run directory) is resumed only with ``--acknowledge-defect-stop JOBID``
+naming the same job, after the operator has inspected it (Omri, 2026-11-19,
+decision C); the new receipt then records ``defect_acknowledged_job`` and the
+acknowledged marker. The flag is refused without ``--resume-from-job``, for
+another job, and for a receipt that records no defect stop.
 Which epochs are re-evaluated is decided in ``_resume_evaluation_policy`` and
 recorded as ``resume_evaluation_policy``: on the earlier job's commit, existing
 pickles that load are kept (one that does not load, e.g. truncated by a kill
@@ -89,6 +95,10 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--resume-from-job", default=None, metavar="JOBID",
                    help="re-evaluate (never retrain) the fully trained run of the FAILED/STARTED receipt written by "
                         "Slurm job JOBID ('none' if that job had no Slurm id); default: refuse any existing run")
+    p.add_argument("--acknowledge-defect-stop", default=None, metavar="JOBID",
+                   help="with --resume-from-job JOBID only: confirm that the run stopped as a defect by that job "
+                        "(stopped_as_defect: a PermissionError, another job may own the run directory) was "
+                        "inspected (sacct/squeue, file owners) and may be resumed (decision C, 2026-11-19)")
     return p
 
 
@@ -190,8 +200,15 @@ def _refuse_existing_run(config_dir: Path, run_id: str) -> None:
     raise RunRefused(f"{run_id} already has {', '.join(found)} in {config_dir}: {hint}")
 
 
-def _check_resume(config_dir: Path, *, run_id: str, manifest_sha256: str, epochs: list, job: str) -> dict:
-    """Every check of --resume-from-job, before anything is moved or written."""
+def _check_resume(config_dir: Path, *, run_id: str, manifest_sha256: str, epochs: list, job: str,
+                  acknowledged_job: Optional[str] = None) -> dict:
+    """Every check of --resume-from-job, before anything is moved or written.
+
+    Decision C (Omri, 2026-11-19): a receipt marked ``stopped_as_defect`` is
+    resumed only when ``acknowledged_job`` (``--acknowledge-defect-stop``) names
+    the same job; ``--resume-from-job`` alone is not enough. An acknowledgement
+    of a receipt without a defect stop is refused too, so a recorded
+    acknowledgement always means a real defect stop was inspected."""
     if not job.replace("_", "").isalnum():
         raise RunRefused(f"--resume-from-job {job!r} is not a Slurm job id (or 'none')")
     receipt_path = config_dir / RECEIPT_NAME
@@ -211,6 +228,17 @@ def _check_resume(config_dir: Path, *, run_id: str, manifest_sha256: str, epochs
     if previous.get("run_id") != run_id or previous.get("manifest_sha256") != manifest_sha256:
         raise RunRefused(f"--resume-from-job {job}: the receipt's run id/manifest sha256 "
                          f"({previous.get('run_id')}, {previous.get('manifest_sha256')}) are not this run's")
+    defect = previous.get("stopped_as_defect")
+    if defect:
+        if acknowledged_job is None:
+            raise RunRefused(f"--resume-from-job {job}: job {job} stopped as a defect ({defect}). Inspect it, then "
+                             f"resume with --acknowledge-defect-stop {job} as well (decision C, 2026-11-19)")
+        if acknowledged_job != job:
+            raise RunRefused(f"--acknowledge-defect-stop {acknowledged_job}: the defect stop to acknowledge is "
+                             f"job {job}'s")
+    elif acknowledged_job is not None:
+        raise RunRefused(f"--acknowledge-defect-stop {acknowledged_job}: job {job}'s receipt records no defect "
+                         "stop; there is nothing to acknowledge")
     nh_run_dir = po._try_discover_nh_run_dir(config_dir, run_id)
     if nh_run_dir is None:
         raise RunRefused(f"--resume-from-job {job}: no single NH run dir of {run_id} under {config_dir / 'runs'}; "
@@ -223,9 +251,10 @@ def _check_resume(config_dir: Path, *, run_id: str, manifest_sha256: str, epochs
         source, archive = config_dir / name, config_dir / _archive_name(name, job)
         if source.is_file() and archive.exists() and archive.read_bytes() != source.read_bytes():
             raise RunRefused(f"--resume-from-job {job}: a different {archive.name} already exists")
+    acknowledgement = {"defect_acknowledged_job": job, "acknowledged_stopped_as_defect": defect} if defect else {}
     return {"resumed_from_job": job, "previous_status": status,
             "previous_receipt_sha256": hashlib.sha256(previous_bytes).hexdigest(),
-            "previous_git_commit": previous.get("git_commit")}, nh_run_dir
+            "previous_git_commit": previous.get("git_commit"), **acknowledgement}, nh_run_dir
 
 
 def _resume_evaluation_policy(previous_git_commit, git_commit) -> dict:
@@ -374,7 +403,8 @@ def _defect_marker(exc: BaseException) -> dict:
     exception chain is not a retriable environment fault. It may mean another job
     owns this run directory, so the FAILED receipt says the run stopped as a defect
     and must be inspected before anyone resumes it (``--resume-from-job`` stays an
-    explicit operator act). The bounded Windows-only replace retry in
+    explicit operator act, and such a receipt also needs
+    ``--acknowledge-defect-stop``, decision C). The bounded Windows-only replace retry in
     :func:`_write_json` is separate: it never runs on Moriah, and a lasting error is
     still raised and lands here."""
     seen, cur = set(), exc
@@ -538,11 +568,15 @@ def _run_locked(args, *, provenance, policy, checked, campaign, campaign_row, ep
     config_dir = Path(row["config_dir"])
     receipt_path = config_dir / RECEIPT_NAME
     resume = None
+    acknowledged = getattr(args, "acknowledge_defect_stop", None)
     if args.resume_from_job is None:
+        if acknowledged is not None:
+            raise RunRefused(f"--acknowledge-defect-stop {acknowledged} is only valid with --resume-from-job")
         _refuse_existing_run(config_dir, row["run_id"])
     else:
         resume, resume_run_dir = _check_resume(config_dir, run_id=row["run_id"], manifest_sha256=manifest_sha256,
-                                               epochs=epochs, job=str(args.resume_from_job))
+                                               epochs=epochs, job=str(args.resume_from_job),
+                                               acknowledged_job=None if acknowledged is None else str(acknowledged))
         decision = _resume_evaluation_policy(resume["previous_git_commit"], provenance.get("git_commit"))
         if decision["mode"] == "reevaluate_all":
             # before the earlier receipt is archived: a kill in between leaves that receipt (and its

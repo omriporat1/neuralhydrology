@@ -483,7 +483,11 @@ def resume_chain(config_dir, receipt: Optional[Mapping[str, Any]] = None) -> lis
     archive, a loop, or a job without a recorded commit is refused. Each entry
     carries the job's ``stopped_as_defect`` marker (None when absent), so a
     score file shows that a defect stop happened in the chain (delta review
-    D5(a))."""
+    D5(a)), and the ``defect_acknowledged_job`` it resumed under (None when
+    absent). Decision C (Omri, 2026-11-19): a job that stopped as a defect may
+    only be followed by a job whose receipt acknowledges that job
+    (``--acknowledge-defect-stop``); an acknowledgement of a job that records
+    no defect stop is refused too."""
     config_dir = Path(config_dir)
     receipt_path = config_dir / RECEIPT_NAME
     current = dict(receipt) if receipt is not None else _read_json(receipt_path, "run receipt")
@@ -494,7 +498,8 @@ def resume_chain(config_dir, receipt: Optional[Mapping[str, Any]] = None) -> lis
             raise WyRotationScoringError(f"resume chain of {config_dir}: job {rec.get('slurm_job_id')!r} has no "
                                          "recorded training commit")
         return {"slurm_job_id": rec.get("slurm_job_id"), "git_commit": commit, "receipt_sha256": sha,
-                "status": rec.get("status"), "stopped_as_defect": rec.get("stopped_as_defect")}
+                "status": rec.get("status"), "stopped_as_defect": rec.get("stopped_as_defect"),
+                "defect_acknowledged_job": rec.get("defect_acknowledged_job")}
 
     chain = [entry(current, sha256_file(receipt_path))]
     seen: set[str] = set()
@@ -520,6 +525,15 @@ def resume_chain(config_dir, receipt: Optional[Mapping[str, Any]] = None) -> lis
                 or older.get("git_commit") != newer.get("previous_git_commit")):
             raise WyRotationScoringError(f"resume chain: {path.name} does not match the job, run, status and "
                                          "commit the newer receipt cites")
+        acknowledged = newer.get("defect_acknowledged_job")
+        if older.get("stopped_as_defect"):
+            if acknowledged is None or str(acknowledged) != job:
+                raise WyRotationScoringError(f"resume chain of {config_dir}: job {job} stopped as a defect and the "
+                                             "job that resumed it did not acknowledge it (--acknowledge-defect-stop "
+                                             f"{job}; decision C, 2026-11-19)")
+        elif acknowledged is not None:
+            raise WyRotationScoringError(f"resume chain of {config_dir}: a receipt acknowledges a defect stop of job "
+                                         f"{job}, whose archived receipt records none")
         chain.append(entry(older, sha))
         newer = older
     return chain[::-1]

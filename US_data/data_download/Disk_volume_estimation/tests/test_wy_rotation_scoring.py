@@ -508,10 +508,13 @@ def test_arm2_before_the_baseline_is_refused(tmp_path, contract_path):
 
 # --------------------------------------------------------------------------- Q1: resume chain
 
-def with_resume_chain(config_dir: Path, commits=("aaa1111", "bbb2222"), defects=None) -> list[str]:
+def with_resume_chain(config_dir: Path, commits=("aaa1111", "bbb2222"), defects=None,
+                      acknowledge=True) -> list[str]:
     """Make the run's receipt the last job of a resume chain: earlier FAILED
     jobs 101, 102, ... with ``commits``, archived as the runner does.
-    ``defects`` maps a job id to the runner's ``stopped_as_defect`` text.
+    ``defects`` maps a job id to the runner's ``stopped_as_defect`` text; with
+    ``acknowledge`` the next job's receipt acknowledges it as the runner's
+    ``--acknowledge-defect-stop`` does (decision C).
     Returns the chain's job ids, oldest first."""
     receipt_path = config_dir / sc.RECEIPT_NAME
     current = json.loads(receipt_path.read_text(encoding="utf-8"))
@@ -524,6 +527,8 @@ def with_resume_chain(config_dir: Path, commits=("aaa1111", "bbb2222"), defects=
                                     "git_commit": commit, **marker, **link}), encoding="utf-8")
         link = {"resumed_from_job": job, "previous_status": "FAILED", "previous_receipt_sha256": sc.sha256_file(path),
                 "previous_git_commit": commit}
+        if marker and acknowledge:
+            link.update(defect_acknowledged_job=job, acknowledged_stopped_as_defect=marker["stopped_as_defect"])
         jobs.append(job)
     current.update(slurm_job_id=str(101 + len(commits)), **link)
     receipt_path.write_text(json.dumps(current), encoding="utf-8")
@@ -585,10 +590,47 @@ def test_a_defect_stop_in_the_resume_chain_shows_in_the_score_file(tmp_path, con
     with_resume_chain(d, defects={"102": marker})
     s = score(d, tmp_path / "scores", budget=1)
     assert [j["stopped_as_defect"] for j in s["resume_chain"]] == [None, marker, None]
+    assert [j["defect_acknowledged_job"] for j in s["resume_chain"]] == [None, None, "102"]
     assert s == sc.load_run_scores(spath(tmp_path / "scores", s))
     sc.unlock_stage_b(config_dir=d, run_scores_path=spath(tmp_path / "scores", s), budget_epochs=1)
     plain = make_run(tmp_path / "p", contract_path, name="base", epochs=(1,))
     assert score(plain, tmp_path / "p" / "scores", budget=1)["resume_chain"][0]["stopped_as_defect"] is None
+
+
+_DEFECT = ("PermissionError(13, 'Permission denied'): another job may own this run directory; inspect it "
+           "(sacct/squeue, file owners) before any resume")
+
+
+@pytest.mark.parametrize("case, match", [
+    ("unacknowledged", "stopped as a defect and the job that resumed it did not acknowledge it"),
+    ("other_job", "stopped as a defect and the job that resumed it did not acknowledge it"),
+    ("stray", "acknowledges a defect stop of job 101, whose archived receipt records none"),
+])
+def test_a_resume_chain_must_acknowledge_every_defect_stop(tmp_path, contract_path, case, match):
+    """Decision C (Omri, 2026-11-19): a defect stop is resumed only under its own
+    acknowledgement; an acknowledgement without a defect stop is refused too."""
+    d = make_run(tmp_path, contract_path, name="base", epochs=(1,))
+    if case == "stray":
+        with_resume_chain(d)
+        # job 102's receipt acknowledges a defect stop that job 101 never had
+        archived = d / sc.archived_receipt_name("102")
+        rec = json.loads(archived.read_text(encoding="utf-8"))
+        rec["defect_acknowledged_job"] = "101"
+        archived.write_text(json.dumps(rec), encoding="utf-8")
+        current = json.loads((d / sc.RECEIPT_NAME).read_text(encoding="utf-8"))
+        current["previous_receipt_sha256"] = sc.sha256_file(archived)
+        (d / sc.RECEIPT_NAME).write_text(json.dumps(current), encoding="utf-8")
+    else:
+        with_resume_chain(d, defects={"102": _DEFECT}, acknowledge=case != "unacknowledged")
+        if case == "other_job":
+            current = json.loads((d / sc.RECEIPT_NAME).read_text(encoding="utf-8"))
+            current["defect_acknowledged_job"] = "101"
+            (d / sc.RECEIPT_NAME).write_text(json.dumps(current), encoding="utf-8")
+    with pytest.raises(sc.WyRotationScoringError, match=match):
+        sc.resume_chain(d)
+    with pytest.raises(sc.WyRotationScoringError, match=match):
+        score(d, tmp_path / "scores", budget=1)
+    assert not list((tmp_path / "scores").rglob(sc.RUN_SCORES_NAME))
 
 
 def test_stage_b_refuses_when_the_resume_chain_changed_after_scoring(tmp_path, contract_path):

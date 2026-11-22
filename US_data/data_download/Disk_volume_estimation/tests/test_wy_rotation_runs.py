@@ -795,6 +795,79 @@ def test_a_permission_error_fails_the_run_as_a_defect_for_inspection(canary, mon
 
 
 @needs_p19
+def test_a_defect_stop_is_resumed_only_with_its_own_acknowledgement(canary, monkeypatch):
+    """Decision C (Omri, 2026-11-19): --resume-from-job alone does not resume a
+    run stopped as a defect; --acknowledge-defect-stop must name the same job,
+    is refused without a resume and on a receipt without a defect stop, and is
+    recorded in the new receipt. Every refusal leaves the config dir as it was."""
+    from src.baseline import sweep_v1_runtime_contract as rc
+
+    runner = _load_runner()
+    manifest = json.loads(canary.read_text(encoding="utf-8"))
+    config_dir = Path(manifest["config_dir"])
+    monkeypatch.setattr(rc, "verify_commit_and_interpreter",
+                        lambda **kw: {"git_commit": kw["expected_commit"], "runtime_python": "fake"})
+    monkeypatch.setenv("SLURM_JOB_ID", "111")
+    calls = _fake_nh(monkeypatch, runner, manifest, fail_on_epoch=2)
+    calls["fail_with"] = PermissionError(13, "Permission denied", "validation_results.p")
+    with pytest.raises(PermissionError):
+        runner.main(_cli(canary))
+    receipt_path = config_dir / runner.RECEIPT_NAME
+    failed_bytes = receipt_path.read_bytes()
+    marker = json.loads(failed_bytes)["stopped_as_defect"]
+    assert "another job may own this run directory" in marker
+
+    def unchanged():
+        assert receipt_path.read_bytes() == failed_bytes
+        assert not list(config_dir.glob("*.job*.json")) and calls["train"] == 1
+
+    with pytest.raises(runner.RunRefused, match=r"job 111 stopped as a defect .*--acknowledge-defect-stop 111"):
+        runner.main(_cli(canary, "--resume-from-job", "111"))
+    unchanged()
+    with pytest.raises(runner.RunRefused, match="the defect stop to acknowledge is job 111's"):
+        runner.main(_cli(canary, "--resume-from-job", "111", "--acknowledge-defect-stop", "112"))
+    unchanged()
+    with pytest.raises(runner.RunRefused, match="only valid with --resume-from-job"):
+        runner.main(_cli(canary, "--acknowledge-defect-stop", "111"))
+    unchanged()
+
+    monkeypatch.setenv("SLURM_JOB_ID", "222")
+    calls["fail_on_epoch"], calls["fail_with"] = None, None
+    assert runner.main(_cli(canary, "--resume-from-job", "111", "--acknowledge-defect-stop", "111")) == 0
+    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    assert receipt["status"] == "COMPLETE" and receipt["resumed_from_job"] == "111"
+    assert receipt["defect_acknowledged_job"] == "111" and receipt["acknowledged_stopped_as_defect"] == marker
+    assert "stopped_as_defect" not in receipt
+    assert (config_dir / "wy_rotation_run_receipt.job111.json").read_bytes() == failed_bytes
+    from src.baseline import wy_rotation_scoring as sc
+
+    chain = sc.resume_chain(config_dir)
+    assert [(j["slurm_job_id"], j["stopped_as_defect"], j["defect_acknowledged_job"]) for j in chain] == [
+        ("111", marker, None), ("222", None, "111")]
+
+
+@needs_p19
+def test_acknowledging_a_failure_that_was_no_defect_stop_is_refused(canary, monkeypatch):
+    """Decision C: an acknowledgement is recorded only for a real defect stop."""
+    from src.baseline import sweep_v1_runtime_contract as rc
+
+    runner = _load_runner()
+    manifest = json.loads(canary.read_text(encoding="utf-8"))
+    config_dir = Path(manifest["config_dir"])
+    monkeypatch.setattr(rc, "verify_commit_and_interpreter",
+                        lambda **kw: {"git_commit": kw["expected_commit"], "runtime_python": "fake"})
+    monkeypatch.setenv("SLURM_JOB_ID", "111")
+    calls = _fake_nh(monkeypatch, runner, manifest, fail_on_epoch=2)
+    with pytest.raises(RuntimeError, match="evaluation died at epoch 2"):
+        runner.main(_cli(canary))
+    failed_bytes = (config_dir / runner.RECEIPT_NAME).read_bytes()
+    with pytest.raises(runner.RunRefused, match="records no defect stop; there is nothing to acknowledge"):
+        runner.main(_cli(canary, "--resume-from-job", "111", "--acknowledge-defect-stop", "111"))
+    assert (config_dir / runner.RECEIPT_NAME).read_bytes() == failed_bytes
+    assert not list(config_dir.glob("*.job*.json")) and calls["train"] == 1
+
+
+@needs_p19
 def test_runner_resume_re_evaluates_a_trained_run_only_when_the_failed_job_is_named(canary, monkeypatch):
     from src.baseline import sweep_v1_runtime_contract as rc
 
@@ -841,6 +914,7 @@ def test_runner_resume_re_evaluates_a_trained_run_only_when_the_failed_job_is_na
     # epoch 1's pickle from job 111 is kept; only epoch 2 is evaluated by the resume
     assert [r["skipped_existing"] for r in receipt["evaluation"]] == [True, False]
     assert calls["evaluated"] == [1, 2]
+    assert "defect_acknowledged_job" not in receipt  # an ordinary failure needs no acknowledgement
     # the resumed run is now COMPLETE: never again
     with pytest.raises(runner.RunRefused, match="the receipt is COMPLETE"):
         runner.main(_cli(canary, "--resume-from-job", "222"))
