@@ -1,0 +1,591 @@
+{
+  "basin_ids": [
+    "01466500",
+    "09470750",
+    "07325860",
+    "03237280",
+    "09196500",
+    "12079000",
+    "10242000",
+    "07360200",
+    "08198500",
+    "06918460",
+    "03539778",
+    "02059500"
+  ],
+  "basins": [
+    {
+      "HUC02": "02",
+      "STAID": "01466500",
+      "STATE": "NJ",
+      "area_class": "low",
+      "cell": "low|rbi_q1_least_flashy",
+      "cell_eligible": 124,
+      "cell_population": 124,
+      "cell_tier_candidates": 37,
+      "cell_tier_candidates_unused_huc02": 36,
+      "drain_sqkm": 5.376711,
+      "fallback": false,
+      "gagesii_class": "Ref",
+      "hydro_disturb_indx": 12.0,
+      "macro_region": "northeast_mid_atlantic",
+      "rbi_class": "rbi_q1_least_flashy",
+      "rbi_wy2024": 0.0060895562944986,
+      "region_repeat": false,
+      "regulation_flag_rule_D": false,
+      "regulation_tier": "gagesii_reference",
+      "visit_order": 2
+    },
+    {
+      "HUC02": "15",
+      "STAID": "09470750",
+      "STATE": "AZ",
+      "area_class": "low",
+      "cell": "low|rbi_q2",
+      "cell_eligible": 122,
+      "cell_population": 126,
+      "cell_tier_candidates": 43,
+      "cell_tier_candidates_unused_huc02": 30,
+      "drain_sqkm": 10.809,
+      "fallback": false,
+      "gagesii_class": "Ref",
+      "hydro_disturb_indx": 5.0,
+      "macro_region": "colorado_great_basin",
+      "rbi_class": "rbi_q2",
+      "rbi_wy2024": 0.0310534263260641,
+      "region_repeat": false,
+      "regulation_flag_rule_D": false,
+      "regulation_tier": "gagesii_reference",
+      "visit_order": 4
+    },
+    {
+      "HUC02": "11",
+      "STAID": "07325860",
+      "STATE": "OK",
+      "area_class": "low",
+      "cell": "low|rbi_q3",
+      "cell_eligible": 165,
+      "cell_population": 167,
+      "cell_tier_candidates": 58,
+      "cell_tier_candidates_unused_huc02": 15,
+      "drain_sqkm": 74.2824,
+      "fallback": false,
+      "gagesii_class": "Ref",
+      "hydro_disturb_indx": 11.0,
+      "macro_region": "plains_missouri_south_central",
+      "rbi_class": "rbi_q3",
+      "rbi_wy2024": 0.0435583058184438,
+      "region_repeat": false,
+      "regulation_flag_rule_D": false,
+      "regulation_tier": "gagesii_reference",
+      "visit_order": 10
+    },
+    {
+      "HUC02": "05",
+      "STAID": "03237280",
+      "STATE": "OH",
+      "area_class": "low",
+      "cell": "low|rbi_q4_most_flashy",
+      "cell_eligible": 347,
+      "cell_population": 352,
+      "cell_tier_candidates": 50,
+      "cell_tier_candidates_unused_huc02": 28,
+      "drain_sqkm": 32.9542,
+      "fallback": false,
+      "gagesii_class": "Ref",
+      "hydro_disturb_indx": 8.0,
+      "macro_region": "great_lakes_ohio_tennessee",
+      "rbi_class": "rbi_q4_most_flashy",
+      "rbi_wy2024": 0.092263400242888,
+      "region_repeat": false,
+      "regulation_flag_rule_D": false,
+      "regulation_tier": "gagesii_reference",
+      "visit_order": 6
+    },
+    {
+      "HUC02": "14",
+      "STAID": "09196500",
+      "STATE": "WY",
+      "area_class": "middle",
+      "cell": "middle|rbi_q1_least_flashy",
+      "cell_eligible": 197,
+      "cell_population": 201,
+      "cell_tier_candidates": 42,
+      "cell_tier_candidates_unused_huc02": 32,
+      "drain_sqkm": 194.8815,
+      "fallback": false,
+      "gagesii_class": "Ref",
+      "hydro_disturb_indx": 5.0,
+      "macro_region": "colorado_great_basin",
+      "rbi_class": "rbi_q1_least_flashy",
+      "rbi_wy2024": 0.0108493499899848,
+      "region_repeat": false,
+      "regulation_flag_rule_D": false,
+      "regulation_tier": "gagesii_reference",
+      "visit_order": 3
+    },
+    {
+      "HUC02": "17",
+      "STAID": "12079000",
+      "STATE": "WA",
+      "area_class": "middle",
+      "cell": "middle|rbi_q2",
+      "cell_eligible": 197,
+      "cell_population": 199,
+      "cell_tier_candidates": 56,
+      "cell_tier_candidates_unused_huc02": 32,
+      "drain_sqkm": 224.0991,
+      "fallback": false,
+      "gagesii_class": "Ref",
+      "hydro_disturb_indx": 15.0,
+      "macro_region": "pacific_northwest_california",
+      "rbi_class": "rbi_q2",
+      "rbi_wy2024": 0.0190764488877285,
+      "region_repeat": false,
+      "regulation_flag_rule_D": false,
+      "regulation_tier": "gagesii_reference",
+      "visit_order": 8
+    },
+    {
+      "HUC02": "16",
+      "STAID": "10242000",
+      "STATE": "UT",
+      "area_class": "middle",
+      "cell": "middle|rbi_q3",
+      "cell_eligible": 224,
+      "cell_population": 225,
+      "cell_tier_candidates": 78,
+      "cell_tier_candidates_unused_huc02": 8,
+      "drain_sqkm": 208.6857,
+      "fallback": false,
+      "gagesii_class": "Ref",
+      "hydro_disturb_indx": 5.0,
+      "macro_region": "colorado_great_basin",
+      "rbi_class": "rbi_q3",
+      "rbi_wy2024": 0.0370783363639528,
+      "region_repeat": false,
+      "regulation_flag_rule_D": false,
+      "regulation_tier": "gagesii_reference",
+      "visit_order": 12
+    },
+    {
+      "HUC02": "08",
+      "STAID": "07360200",
+      "STATE": "AR",
+      "area_class": "middle",
+      "cell": "middle|rbi_q4_most_flashy",
+      "cell_eligible": 140,
+      "cell_population": 140,
+      "cell_tier_candidates": 45,
+      "cell_tier_candidates_unused_huc02": 34,
+      "drain_sqkm": 175.9833,
+      "fallback": false,
+      "gagesii_class": "Ref",
+      "hydro_disturb_indx": 5.0,
+      "macro_region": "mississippi",
+      "rbi_class": "rbi_q4_most_flashy",
+      "rbi_wy2024": 0.0633207810261289,
+      "region_repeat": false,
+      "regulation_flag_rule_D": false,
+      "regulation_tier": "gagesii_reference",
+      "visit_order": 5
+    },
+    {
+      "HUC02": "12",
+      "STAID": "08198500",
+      "STATE": "TX",
+      "area_class": "high",
+      "cell": "high|rbi_q1_least_flashy",
+      "cell_eligible": 248,
+      "cell_population": 252,
+      "cell_tier_candidates": 56,
+      "cell_tier_candidates_unused_huc02": 43,
+      "drain_sqkm": 624.347,
+      "fallback": false,
+      "gagesii_class": "Ref",
+      "hydro_disturb_indx": 6.0,
+      "macro_region": "plains_missouri_south_central",
+      "rbi_class": "rbi_q1_least_flashy",
+      "rbi_wy2024": 0.0157522775104125,
+      "region_repeat": false,
+      "regulation_flag_rule_D": false,
+      "regulation_tier": "gagesii_reference",
+      "visit_order": 7
+    },
+    {
+      "HUC02": "10L",
+      "STAID": "06918460",
+      "STATE": "MO",
+      "area_class": "high",
+      "cell": "high|rbi_q2",
+      "cell_eligible": 249,
+      "cell_population": 251,
+      "cell_tier_candidates": 69,
+      "cell_tier_candidates_unused_huc02": 9,
+      "drain_sqkm": 650.6892,
+      "fallback": false,
+      "gagesii_class": "Ref",
+      "hydro_disturb_indx": 10.0,
+      "macro_region": "plains_missouri_south_central",
+      "rbi_class": "rbi_q2",
+      "rbi_wy2024": 0.0183892560514762,
+      "region_repeat": false,
+      "regulation_flag_rule_D": false,
+      "regulation_tier": "gagesii_reference",
+      "visit_order": 11
+    },
+    {
+      "HUC02": "06",
+      "STAID": "03539778",
+      "STATE": "TN",
+      "area_class": "high",
+      "cell": "high|rbi_q3",
+      "cell_eligible": 184,
+      "cell_population": 185,
+      "cell_tier_candidates": 57,
+      "cell_tier_candidates_unused_huc02": 18,
+      "drain_sqkm": 441.1717,
+      "fallback": false,
+      "gagesii_class": "Ref",
+      "hydro_disturb_indx": 9.0,
+      "macro_region": "great_lakes_ohio_tennessee",
+      "rbi_class": "rbi_q3",
+      "rbi_wy2024": 0.037974548435776,
+      "region_repeat": false,
+      "regulation_flag_rule_D": false,
+      "regulation_tier": "gagesii_reference",
+      "visit_order": 9
+    },
+    {
+      "HUC02": "03",
+      "STAID": "02059500",
+      "STATE": "VA",
+      "area_class": "high",
+      "cell": "high|rbi_q4_most_flashy",
+      "cell_eligible": 84,
+      "cell_population": 85,
+      "cell_tier_candidates": 35,
+      "cell_tier_candidates_unused_huc02": 35,
+      "drain_sqkm": 485.4078,
+      "fallback": false,
+      "gagesii_class": "Ref",
+      "hydro_disturb_indx": 13.0,
+      "macro_region": "southeast",
+      "rbi_class": "rbi_q4_most_flashy",
+      "rbi_wy2024": 0.0623529514429997,
+      "region_repeat": false,
+      "regulation_flag_rule_D": false,
+      "regulation_tier": "gagesii_reference",
+      "visit_order": 1
+    }
+  ],
+  "code_identity": {
+    "dirty": false,
+    "files": {
+      "scripts/freeze_wy_rotation_reference_panel.py": {
+        "git_status": "",
+        "sha256": "ff093bed518387f009a292777d50686a49b33c11bc3242a31579ae5a6bb973b6"
+      },
+      "src/baseline/compact_selection.py": {
+        "git_status": "",
+        "sha256": "235db6eb312845e5e52984cd40295f1ac843dd438d4fe5163e4a568b2ff5082c"
+      },
+      "src/baseline/devpop_common120_audit_contract.py": {
+        "git_status": "",
+        "sha256": "ca44d1085814d29d8d1cc8b88c57dd11584f2d74ca072cd9d6fe04fdc9bde65c"
+      },
+      "src/baseline/hydrograph_atlas_selection.py": {
+        "git_status": "",
+        "sha256": "115e77656c4cad1dd6cf364d724aa52c57e90b16ea8102683a6d7df3b773a2d0"
+      },
+      "src/baseline/screening_subset_selection.py": {
+        "git_status": "",
+        "sha256": "2bd6b52bac7111c26dc6d0888395481400a6abbbe2de8bd736d9b91a3e462b01"
+      },
+      "src/baseline/splits.py": {
+        "git_status": "",
+        "sha256": "9dc34d66e4e78ccac01ff127a5b4b34a8f417bf861513c908e96e218812133b9"
+      },
+      "src/baseline/staid.py": {
+        "git_status": "",
+        "sha256": "3b9204202bfd9f0320de38969430bdf1ed99ad4ec8384d29ef05e8ddc9868118"
+      },
+      "src/baseline/wy_rotation_reference_panel.py": {
+        "git_status": "",
+        "sha256": "9b5503835520f1d8e44e5fc50e86cc0969a6f47f88686be291163dd79857278d"
+      },
+      "src/baseline/wy_rotation_split.py": {
+        "git_status": "",
+        "sha256": "60df7d8a37e6afc1d21e100d24ff5efa5369f277a4a3c08c5fccf837ab69197c"
+      }
+    },
+    "git_head": "44a9ecdd5c091493cdddd199a892c05244a6b6ca"
+  },
+  "created_utc": "2026-11-22T09:14:44Z",
+  "decision_log_entries": [
+    "2026-11-16 reference-panel addendum",
+    "2026-11-18 rule-based only",
+    "2026-11-19 reference-panel open choices C1, C3, C4",
+    "2026-11-22 reference-panel C5 (option C)"
+  ],
+  "details": {
+    "absent_huc02": [
+      "01",
+      "04",
+      "07",
+      "09",
+      "10U",
+      "13"
+    ],
+    "absent_macro_regions": [],
+    "cell_population_counts": {
+      "high|rbi_q1_least_flashy": 252,
+      "high|rbi_q2": 251,
+      "high|rbi_q3": 185,
+      "high|rbi_q4_most_flashy": 85,
+      "low|rbi_q1_least_flashy": 124,
+      "low|rbi_q2": 126,
+      "low|rbi_q3": 167,
+      "low|rbi_q4_most_flashy": 352,
+      "middle|rbi_q1_least_flashy": 201,
+      "middle|rbi_q2": 199,
+      "middle|rbi_q3": 225,
+      "middle|rbi_q4_most_flashy": 140
+    },
+    "eligibility_coverage": {
+      "complete": true,
+      "rows_per_water_year": {
+        "WY2021": 2307,
+        "WY2022": 2307,
+        "WY2023": 2307,
+        "WY2024": 2307,
+        "WY2025": 2307
+      }
+    },
+    "excluded_ineligible": {
+      "01033000": [
+        "WY2021: not eligible (not_scored_explained_missing)"
+      ],
+      "01208925": [
+        "WY2021: not eligible (not_scored_explained_missing)"
+      ],
+      "01381800": [
+        "WY2022: not eligible (not_scored_explained_missing)"
+      ],
+      "01390450": [
+        "WY2022: not eligible (not_scored_explained_missing)"
+      ],
+      "01393450": [
+        "WY2022: not eligible (not_scored_explained_missing)"
+      ],
+      "01403400": [
+        "WY2022: not eligible (not_scored_explained_missing)"
+      ],
+      "02153590": [
+        "WY2022: not eligible (not_scored_explained_missing)"
+      ],
+      "02156999": [
+        "WY2021: not eligible (not_scored_explained_missing)"
+      ],
+      "02157470": [
+        "WY2021: not eligible (not_scored_explained_missing)"
+      ],
+      "02174250": [
+        "WY2021: not eligible (not_scored_explained_missing)",
+        "WY2022: not eligible (not_scored_explained_missing)"
+      ],
+      "02442500": [
+        "WY2021: not eligible (not_scored_explained_missing)",
+        "WY2022: not eligible (not_scored_explained_missing)"
+      ],
+      "02450000": [
+        "WY2021: not eligible (not_scored_explained_missing)"
+      ],
+      "03092090": [
+        "WY2021: not eligible (not_scored_explained_missing)",
+        "WY2022: not eligible (not_scored_explained_missing)"
+      ],
+      "03127500": [
+        "WY2021: not eligible (not_scored_explained_missing)",
+        "WY2022: not eligible (not_scored_explained_missing)"
+      ],
+      "03207965": [
+        "WY2021: not eligible (not_scored_explained_missing)",
+        "WY2022: not eligible (not_scored_explained_missing)"
+      ],
+      "03591800": [
+        "WY2021: not eligible (not_scored_explained_missing)",
+        "WY2022: not eligible (not_scored_explained_missing)"
+      ],
+      "04073473": [
+        "WY2021: not eligible (not_scored_explained_missing)"
+      ],
+      "04150500": [
+        "WY2021: not eligible (not_scored_explained_missing)",
+        "WY2022: not eligible (not_scored_explained_missing)"
+      ],
+      "04239000": [
+        "WY2021: not eligible (not_scored_explained_missing)"
+      ],
+      "05564400": [
+        "WY2021: not eligible (not_scored_explained_missing)"
+      ],
+      "07378000": [
+        "WY2022: not eligible (not_scored_explained_missing)"
+      ],
+      "08023200": [
+        "WY2021: not eligible (not_scored_explained_missing)",
+        "WY2022: not eligible (not_scored_explained_missing)"
+      ],
+      "08317200": [
+        "WY2021: not eligible (not_scored_explained_missing)",
+        "WY2022: not eligible (not_scored_explained_missing)"
+      ],
+      "10246846": [
+        "WY2021: not eligible (not_scored_explained_missing)",
+        "WY2022: not eligible (not_scored_explained_missing)",
+        "WY2023: not eligible (not_scored_explained_missing)"
+      ],
+      "14173500": [
+        "WY2021: not eligible (not_scored_explained_missing)",
+        "WY2022: not eligible (not_scored_explained_missing)"
+      ],
+      "14198500": [
+        "WY2021: not eligible (not_scored_explained_missing)",
+        "WY2022: not eligible (not_scored_explained_missing)",
+        "WY2023: not eligible (not_scored_explained_missing)"
+      ]
+    },
+    "n_distinct_huc02": 12,
+    "n_distinct_macro_region": 7,
+    "n_excluded_ineligible": 26,
+    "n_fallback": 0,
+    "n_panel_flood_ineligible_basin_years": 1,
+    "n_pool_after_exclusion": 2281,
+    "n_region_repeat": 0,
+    "panel_flood_ineligible_years": {
+      "09470750": [
+        {
+          "reason": "q98_not_positive;flood_hour_fraction_above_cap",
+          "water_year": 2025
+        }
+      ]
+    },
+    "rbi_quartile_edges": [
+      0.0174577903768596,
+      0.0314618039047138,
+      0.0602889720471888
+    ]
+  },
+  "inputs": {
+    "development_train": {
+      "path": "config/stage1_baseline_splits_v001/development_train.txt",
+      "sha256": "b71051bc0c8f49627a6a0919e7cfe524e64740f29cd01f8b850b54915487e23e"
+    },
+    "eligibility": {
+      "path": ".scratch_local/wy_rotation_eligibility_v001/out/wy_rotation_eligibility_v001.csv",
+      "sha256": "fb98fa8808759ec423a6f05730374172c610d2bd0acce13ce051b0797403af7c"
+    },
+    "final_basin_training_status": {
+      "path": "reports/flashnh_final_basin_selection_v001/tables/final_basin_training_status.csv",
+      "sha256": "29caaf1bc36750483728bfdb53d179c90f6e31f4a77e0ac2b224ac24199a53f2"
+    },
+    "gagesii_bas_classif": {
+      "path": "C:/PhD/Python/neuralhydrology/US_data/attributes/attributes_gageii_Bas_Classif.csv",
+      "sha256": "3383e0da5cbda731b55ab65569f69c16d133a475ef31e4c4ba1a722fc81a2ed8"
+    },
+    "macro_region_policy": {
+      "path": "config/stage1_screening_subset_v001.yaml",
+      "sha256": "7aa47a14f4a8c894293aa64098857443ec49de4f8b6c8971959a71f30608b572"
+    },
+    "rbi_wy2024": {
+      "path": "reports/flashnh_usgs_rbi_screening_wy2024_v001/usgs_rbi_screening_results.csv",
+      "sha256": "cec1cdc16fd858095444fb8b4f60cd4f482680e03d1fe4f1bbc9c806a553f08a"
+    },
+    "split_assignment": {
+      "path": "config/stage1_baseline_splits_v001/split_assignment.csv",
+      "sha256": "60917a189f2c59bf89f131910d5a3e0c7c1a3adddcbaaad64227a32ffa8858f5"
+    }
+  },
+  "panel_id": "flashnh_wy_rotation_reference_panel_v001",
+  "rule": {
+    "area_strata": {
+      "classes": [
+        "low",
+        "middle",
+        "high"
+      ],
+      "open_choice": "canonical split area terciles (DRAIN_SQKM), reused unchanged",
+      "source": "config/stage1_baseline_splits_v001/split_assignment.csv:area_class"
+    },
+    "cells": "area_class x rbi_class = 12 cells, quota 1 per cell",
+    "eligibility": {
+      "annotation": "every panel basin-year with flood_eligible == False is recorded with its reason in details.panel_flood_ineligible_years (annotation for figures; not a selection criterion)",
+      "decision": "C5 decided 2026-11-22 (option C): reading eligible_only, plus the per-panel-basin flood-ineligible-year annotation",
+      "observation_upper_bound": "2025-09-30T23:00:00",
+      "reading": "eligible_only",
+      "reading_options": {
+        "eligible_and_flood_eligible": "a basin-year passes if eligible == True and flood_eligible == True (metric spec section 2d option (b))",
+        "eligible_only": "a basin-year passes if eligible == True (admitted hours, scored)"
+      },
+      "rule": "exclude a basin that fails the chosen reading in any one of WY2021-WY2025",
+      "source": "the scorer's score-blind per-basin, per-water-year eligibility table (columns STAID, water_year, eligible, flood_eligible, reason), built from observations only",
+      "water_years": [
+        2021,
+        2022,
+        2023,
+        2024,
+        2025
+      ]
+    },
+    "flashiness_strata": {
+      "classes": [
+        "rbi_q1_least_flashy",
+        "rbi_q2",
+        "rbi_q3",
+        "rbi_q4_most_flashy"
+      ],
+      "cut": "quartiles (p25/p50/p75, numpy linear) over the full 2,307-basin development pool",
+      "decision": "C1 decided 2026-11-19: WY2024 RBI stands for all five rotation years",
+      "index": "Richards-Baker flashiness index (RBI), WY2024 observed hourly flow",
+      "open_choice": "quartiles so 3 x 4 = 12 cells, one basin each",
+      "source": "reports/flashnh_usgs_rbi_screening_wy2024_v001/usgs_rbi_screening_results.csv:rbi"
+    },
+    "never_used": [
+      "model output",
+      "results pickles",
+      "W&B scores",
+      "WY2026",
+      "spatial holdout",
+      "California"
+    ],
+    "population": {
+      "count": 2307,
+      "membership_ids_sha256": "397ab432564c18c3abc5158a47ada2b28840bbf6f0c213d2475444fded33858f",
+      "path": "config/stage1_baseline_splits_v001/development_train.txt"
+    },
+    "region": {
+      "decision": "C3 decided 2026-11-19: greedy most-constrained-first order accepted; an absent region is accepted and recorded; no global matching",
+      "macro_region_map": "config/stage1_screening_subset_v001.yaml:geography.macro_regions",
+      "note": "cell_tier_candidates_unused_huc02 counts the cell's tier candidates in unused HUC02 regions; under fallback_order least_disturbed_first a fallback pick can repeat a region while this count is above 0, because least disturbance wins first",
+      "rule": "cells are visited most-constrained first (reference tier before fallback tier, then fewest candidates in the cell's best regulation tier, ties by cell key); in the tier_1 (GAGES-II reference) tier a cell draws only from HUC02 regions not yet used when it has any such candidate, otherwise a repeat is allowed and recorded; in the tier_2 fallback tier the choice between least disturbance and an unused HUC02 follows regulation.fallback_order, and any repeat is recorded; HUC02 regions and macro-regions of the development population that the panel leaves out are recorded (absent_huc02, absent_macro_regions); no global matching search",
+      "unit": "HUC02"
+    },
+    "regulation": {
+      "decision": "C4 decided 2026-11-19: rule_D is the regulation flag and also applies to GAGES-II Ref basins; C3 fallback tier decided 2026-11-19: least_disturbed_first",
+      "fallback_order": "least_disturbed_first",
+      "fallback_order_options": {
+        "fresh_region_first": "lowest HYDRO_DISTURB_INDX among fallback candidates in HUC02 regions not yet used; a region repeat (recorded) only if no fallback candidate is in an unused HUC02",
+        "least_disturbed_first": "lowest HYDRO_DISTURB_INDX among all fallback candidates of the cell; among those ties, an unused HUC02 if any, otherwise a region repeat (recorded)"
+      },
+      "regulation_flag": "reports/flashnh_final_basin_selection_v001/tables/final_basin_training_status.csv:rule_D (CANALS_PCT >= p95 or dor_pc_pva >= p95)",
+      "tier_1": "GAGES-II CLASS == 'Ref' and rule_D is False",
+      "tier_2_fallback": "GAGES-II CLASS == 'Non-ref', rule_D is False, finite HYDRO_DISTURB_INDX; used only when the cell has no tier_1 candidate; order set by fallback_order"
+    },
+    "seed": 20261118,
+    "target_count": 12,
+    "within_cell_draw": "src.baseline.compact_selection.select_within_cell(quota=1) with the cell's make_cell_rngs generator: seeded HUC02 visit order, then a seeded basin inside the HUC02"
+  },
+  "schema_version": 1,
+  "status": "FROZEN"
+}
