@@ -630,7 +630,52 @@ def test_a_resume_chain_must_acknowledge_every_defect_stop(tmp_path, contract_pa
         sc.resume_chain(d)
     with pytest.raises(sc.WyRotationScoringError, match=match):
         score(d, tmp_path / "scores", budget=1)
-    assert not list((tmp_path / "scores").rglob(sc.RUN_SCORES_NAME))
+    assert not (tmp_path / "scores").exists()  # nothing at all was written to the cycle folder
+
+
+def test_a_chain_with_two_acknowledged_defect_stops_is_scored(tmp_path, contract_path):
+    """101 stops as a defect, 102 resumes it acknowledged and stops as a defect
+    itself, 103 resumes 102 acknowledged: scored, both markers recorded."""
+    d = make_run(tmp_path, contract_path, name="base", epochs=(1,))
+    other = _DEFECT.replace("another job", "a second job")
+    assert with_resume_chain(d, defects={"101": _DEFECT, "102": other}) == ["101", "102", "103"]
+    chain = sc.resume_chain(d)
+    assert [j["stopped_as_defect"] for j in chain] == [_DEFECT, other, None]
+    assert [j["defect_acknowledged_job"] for j in chain] == [None, "101", "102"]
+    s = score(d, tmp_path / "scores", budget=1)
+    assert s["resume_chain"] == chain
+
+
+@pytest.mark.parametrize("field, value", [("defect_acknowledged_job", "101"),
+                                          ("acknowledged_stopped_as_defect", _DEFECT)])
+def test_an_acknowledgement_in_a_receipt_that_resumes_no_job_is_refused(tmp_path, contract_path, field, value):
+    """Hardening 2: a receipt without ``resumed_from_job`` acknowledges nothing."""
+    d = make_run(tmp_path, contract_path, name="base", epochs=(1,))
+    current = json.loads((d / sc.RECEIPT_NAME).read_text(encoding="utf-8"))
+    assert current.get("resumed_from_job") is None
+    current[field] = value
+    (d / sc.RECEIPT_NAME).write_text(json.dumps(current), encoding="utf-8")
+    with pytest.raises(sc.WyRotationScoringError, match="acknowledges a defect stop but resumes no job"):
+        sc.resume_chain(d)
+    with pytest.raises(sc.WyRotationScoringError, match="acknowledges a defect stop but resumes no job"):
+        score(d, tmp_path / "scores", budget=1)
+    assert not (tmp_path / "scores").exists()
+
+
+@pytest.mark.parametrize("copied", ["other text", None])
+def test_an_acknowledged_marker_that_differs_from_the_archived_one_is_refused(tmp_path, contract_path, copied):
+    """Hardening 3: the newer receipt's ``acknowledged_stopped_as_defect`` must be
+    the archived receipt's own ``stopped_as_defect``."""
+    d = make_run(tmp_path, contract_path, name="base", epochs=(1,))
+    with_resume_chain(d, defects={"102": _DEFECT})
+    current = json.loads((d / sc.RECEIPT_NAME).read_text(encoding="utf-8"))
+    current["acknowledged_stopped_as_defect"] = copied
+    (d / sc.RECEIPT_NAME).write_text(json.dumps(current), encoding="utf-8")
+    with pytest.raises(sc.WyRotationScoringError, match="is not job 102's stopped_as_defect"):
+        sc.resume_chain(d)
+    with pytest.raises(sc.WyRotationScoringError, match="is not job 102's stopped_as_defect"):
+        score(d, tmp_path / "scores", budget=1)
+    assert not (tmp_path / "scores").exists()
 
 
 def test_stage_b_refuses_when_the_resume_chain_changed_after_scoring(tmp_path, contract_path):

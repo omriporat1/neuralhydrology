@@ -208,7 +208,9 @@ def _check_resume(config_dir: Path, *, run_id: str, manifest_sha256: str, epochs
     resumed only when ``acknowledged_job`` (``--acknowledge-defect-stop``) names
     the same job; ``--resume-from-job`` alone is not enough. An acknowledgement
     of a receipt without a defect stop is refused too, so a recorded
-    acknowledgement always means a real defect stop was inspected."""
+    acknowledgement always means a real defect stop was inspected. The chain the
+    receipt already ends is checked with the scorer's ``resume_chain``, so the
+    runner accepts exactly the chains the scorer accepts."""
     if not job.replace("_", "").isalnum():
         raise RunRefused(f"--resume-from-job {job!r} is not a Slurm job id (or 'none')")
     receipt_path = config_dir / RECEIPT_NAME
@@ -239,6 +241,16 @@ def _check_resume(config_dir: Path, *, run_id: str, manifest_sha256: str, epochs
     elif acknowledged_job is not None:
         raise RunRefused(f"--acknowledge-defect-stop {acknowledged_job}: job {job}'s receipt records no defect "
                          "stop; there is nothing to acknowledge")
+    # The chain this receipt already ends: the scorer's own walk (one definition), so a resume
+    # is refused here, before anything is moved or written, whenever the scorer would later
+    # refuse the chain (e.g. an earlier defect stop resumed without acknowledgement).
+    from src.baseline import wy_rotation_scoring as sc
+
+    try:
+        sc.resume_chain(config_dir, previous)
+    except sc.WyRotationScoringError as exc:
+        raise RunRefused(f"--resume-from-job {job}: the scorer would refuse this run's resume chain, so a resume "
+                         f"could never be scored: {exc}") from exc
     nh_run_dir = po._try_discover_nh_run_dir(config_dir, run_id)
     if nh_run_dir is None:
         raise RunRefused(f"--resume-from-job {job}: no single NH run dir of {run_id} under {config_dir / 'runs'}; "
@@ -527,6 +539,10 @@ def _raise_on_sigterm(signum, frame):
 
 def main(argv=None) -> int:
     args = _parser().parse_args(argv)
+    if args.acknowledge_defect_stop is not None and args.resume_from_job is None:
+        # before provenance, manifest and lock: nothing is checked or written for a refused command line
+        raise RunRefused(f"--acknowledge-defect-stop {args.acknowledge_defect_stop} is only valid with "
+                         "--resume-from-job")
     signal.signal(signal.SIGTERM, _raise_on_sigterm)
     from src.baseline.sweep_v1_runtime_contract import RuntimeContractError, verify_commit_and_interpreter
 
@@ -568,10 +584,8 @@ def _run_locked(args, *, provenance, policy, checked, campaign, campaign_row, ep
     config_dir = Path(row["config_dir"])
     receipt_path = config_dir / RECEIPT_NAME
     resume = None
-    acknowledged = getattr(args, "acknowledge_defect_stop", None)
+    acknowledged = getattr(args, "acknowledge_defect_stop", None)  # main() refused it without a resume
     if args.resume_from_job is None:
-        if acknowledged is not None:
-            raise RunRefused(f"--acknowledge-defect-stop {acknowledged} is only valid with --resume-from-job")
         _refuse_existing_run(config_dir, row["run_id"])
     else:
         resume, resume_run_dir = _check_resume(config_dir, run_id=row["run_id"], manifest_sha256=manifest_sha256,

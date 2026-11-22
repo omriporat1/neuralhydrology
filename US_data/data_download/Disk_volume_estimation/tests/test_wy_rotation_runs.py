@@ -820,6 +820,7 @@ def test_a_defect_stop_is_resumed_only_with_its_own_acknowledgement(canary, monk
     def unchanged():
         assert receipt_path.read_bytes() == failed_bytes
         assert not list(config_dir.glob("*.job*.json")) and calls["train"] == 1
+        assert not (config_dir / runner.LOCK_NAME).exists()
 
     with pytest.raises(runner.RunRefused, match=r"job 111 stopped as a defect .*--acknowledge-defect-stop 111"):
         runner.main(_cli(canary, "--resume-from-job", "111"))
@@ -844,6 +845,116 @@ def test_a_defect_stop_is_resumed_only_with_its_own_acknowledgement(canary, monk
     chain = sc.resume_chain(config_dir)
     assert [(j["slurm_job_id"], j["stopped_as_defect"], j["defect_acknowledged_job"]) for j in chain] == [
         ("111", marker, None), ("222", None, "111")]
+
+
+def _defect_setup(canary, monkeypatch, job="111"):
+    """A run whose job ``job`` (None: no Slurm id) stopped as a defect at epoch 2."""
+    from src.baseline import sweep_v1_runtime_contract as rc
+
+    runner = _load_runner()
+    manifest = json.loads(canary.read_text(encoding="utf-8"))
+    config_dir = Path(manifest["config_dir"])
+    monkeypatch.setattr(rc, "verify_commit_and_interpreter",
+                        lambda **kw: {"git_commit": kw["expected_commit"], "runtime_python": "fake"})
+    if job is None:
+        monkeypatch.delenv("SLURM_JOB_ID", raising=False)
+    else:
+        monkeypatch.setenv("SLURM_JOB_ID", job)
+    calls = _fake_nh(monkeypatch, runner, manifest, fail_on_epoch=2)
+    calls["fail_with"] = PermissionError(13, "Permission denied", "validation_results.p")
+    with pytest.raises(PermissionError):
+        runner.main(_cli(canary))
+    return runner, config_dir, calls
+
+
+@needs_p19
+def test_two_defect_stops_are_resumed_each_under_its_own_acknowledgement(canary, monkeypatch):
+    """111 stops as a defect; 222 resumes it acknowledged and stops as a defect
+    itself; 333 must acknowledge 222 (not 111) and then completes. The runner and
+    the scorer agree on the chain."""
+    from src.baseline import wy_rotation_scoring as sc
+
+    runner, config_dir, calls = _defect_setup(canary, monkeypatch)
+    monkeypatch.setenv("SLURM_JOB_ID", "222")
+    with pytest.raises(PermissionError):
+        runner.main(_cli(canary, "--resume-from-job", "111", "--acknowledge-defect-stop", "111"))
+    second = json.loads((config_dir / runner.RECEIPT_NAME).read_text(encoding="utf-8"))
+    assert second["status"] == "FAILED" and second["defect_acknowledged_job"] == "111"
+    assert "another job may own this run directory" in second["stopped_as_defect"]
+    second_bytes = (config_dir / runner.RECEIPT_NAME).read_bytes()
+
+    monkeypatch.setenv("SLURM_JOB_ID", "333")
+    for extra in ((), ("--acknowledge-defect-stop", "111")):
+        with pytest.raises(runner.RunRefused, match="job 222 stopped as a defect|defect stop to acknowledge is job 222"):
+            runner.main(_cli(canary, "--resume-from-job", "222", *extra))
+        assert (config_dir / runner.RECEIPT_NAME).read_bytes() == second_bytes
+        assert not (config_dir / runner.LOCK_NAME).exists()
+    calls["fail_on_epoch"], calls["fail_with"] = None, None
+    assert runner.main(_cli(canary, "--resume-from-job", "222", "--acknowledge-defect-stop", "222")) == 0
+    chain = sc.resume_chain(config_dir)
+    assert [(j["slurm_job_id"], j["defect_acknowledged_job"], j["status"]) for j in chain] == [
+        ("111", None, "FAILED"), ("222", "111", "FAILED"), ("333", "222", "COMPLETE")]
+    assert chain[0]["stopped_as_defect"] and chain[1]["stopped_as_defect"] and chain[2]["stopped_as_defect"] is None
+    assert calls["train"] == 1
+
+
+@needs_p19
+def test_a_resume_is_refused_when_the_scorer_would_refuse_the_existing_chain(canary, monkeypatch):
+    """Hardening 1 (the reviewer's counterexample): 111 stops as a defect, 222
+    resumed it without acknowledgement (as code before 39c478b allowed) and then
+    failed normally. Resuming 222 is refused before anything is moved or written,
+    because the scorer would refuse the chain."""
+    runner, config_dir, calls = _defect_setup(canary, monkeypatch)
+    monkeypatch.setenv("SLURM_JOB_ID", "222")
+    calls["fail_with"] = None  # 222 fails normally at epoch 2
+    with pytest.raises(RuntimeError, match="evaluation died at epoch 2"):
+        runner.main(_cli(canary, "--resume-from-job", "111", "--acknowledge-defect-stop", "111"))
+    receipt_path = config_dir / runner.RECEIPT_NAME
+    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    # what code before decision C wrote: no acknowledgement in 222's receipt
+    del receipt["defect_acknowledged_job"], receipt["acknowledged_stopped_as_defect"]
+    receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+    before = {p.name: p.read_bytes() for p in config_dir.iterdir() if p.is_file()}
+    evaluated = list(calls["evaluated"])
+    monkeypatch.setenv("SLURM_JOB_ID", "333")
+    calls["fail_on_epoch"] = None
+    with pytest.raises(runner.RunRefused, match="the scorer would refuse this run's resume chain.*did not acknowledge"):
+        runner.main(_cli(canary, "--resume-from-job", "222"))
+    assert {p.name: p.read_bytes() for p in config_dir.iterdir() if p.is_file()} == before
+    assert not (config_dir / runner.LOCK_NAME).exists() and calls["evaluated"] == evaluated
+
+
+@needs_p19
+def test_a_defect_stop_of_a_job_without_a_slurm_id_is_acknowledged_as_none(canary, monkeypatch):
+    """The ``none`` job id (no SLURM_JOB_ID) works with the flag like any other."""
+    from src.baseline import wy_rotation_scoring as sc
+
+    runner, config_dir, calls = _defect_setup(canary, monkeypatch, job=None)
+    monkeypatch.setenv("SLURM_JOB_ID", "222")
+    with pytest.raises(runner.RunRefused, match="the defect stop to acknowledge is job none's"):
+        runner.main(_cli(canary, "--resume-from-job", "none", "--acknowledge-defect-stop", "111"))
+    calls["fail_on_epoch"], calls["fail_with"] = None, None
+    assert runner.main(_cli(canary, "--resume-from-job", "none", "--acknowledge-defect-stop", "none")) == 0
+    receipt = json.loads((config_dir / runner.RECEIPT_NAME).read_text(encoding="utf-8"))
+    assert receipt["resumed_from_job"] == "none" and receipt["defect_acknowledged_job"] == "none"
+    chain = sc.resume_chain(config_dir)
+    assert [(j["slurm_job_id"], j["defect_acknowledged_job"]) for j in chain] == [(None, None), ("222", "none")]
+
+
+def test_the_flag_without_a_resume_is_refused_before_any_check_or_write(tmp_path, monkeypatch):
+    """Hardening 5: refused right after parsing, before provenance, manifest or lock."""
+    from src.baseline import sweep_v1_runtime_contract as rc
+
+    runner = _load_runner()
+
+    def no_provenance(**kw):
+        raise AssertionError("provenance must not be checked")
+
+    monkeypatch.setattr(rc, "verify_commit_and_interpreter", no_provenance)
+    missing = tmp_path / "no_such_manifest.json"
+    with pytest.raises(runner.RunRefused, match="only valid with --resume-from-job"):
+        runner.main(["--manifest", str(missing), "--expected-commit", "abc", "--acknowledge-defect-stop", "111"])
+    assert list(tmp_path.iterdir()) == []
 
 
 @needs_p19

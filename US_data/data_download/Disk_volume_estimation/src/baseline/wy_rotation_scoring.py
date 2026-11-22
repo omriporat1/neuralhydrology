@@ -486,13 +486,19 @@ def resume_chain(config_dir, receipt: Optional[Mapping[str, Any]] = None) -> lis
     D5(a)), and the ``defect_acknowledged_job`` it resumed under (None when
     absent). Decision C (Omri, 2026-11-19): a job that stopped as a defect may
     only be followed by a job whose receipt acknowledges that job
-    (``--acknowledge-defect-stop``); an acknowledgement of a job that records
-    no defect stop is refused too."""
+    (``--acknowledge-defect-stop``) and copies its marker unchanged
+    (``acknowledged_stopped_as_defect``); an acknowledgement of a job that
+    records no defect stop, or in a receipt that resumes no job, is refused too.
+    The runner checks a resume with this same function."""
     config_dir = Path(config_dir)
     receipt_path = config_dir / RECEIPT_NAME
     current = dict(receipt) if receipt is not None else _read_json(receipt_path, "run receipt")
 
     def entry(rec, sha):
+        if rec.get("resumed_from_job") is None and (rec.get("defect_acknowledged_job") is not None
+                                                     or rec.get("acknowledged_stopped_as_defect") is not None):
+            raise WyRotationScoringError(f"resume chain of {config_dir}: job {rec.get('slurm_job_id')!r}'s receipt "
+                                         "acknowledges a defect stop but resumes no job")
         commit = rec.get("git_commit")
         if not isinstance(commit, str) or not commit:
             raise WyRotationScoringError(f"resume chain of {config_dir}: job {rec.get('slurm_job_id')!r} has no "
@@ -531,7 +537,10 @@ def resume_chain(config_dir, receipt: Optional[Mapping[str, Any]] = None) -> lis
                 raise WyRotationScoringError(f"resume chain of {config_dir}: job {job} stopped as a defect and the "
                                              "job that resumed it did not acknowledge it (--acknowledge-defect-stop "
                                              f"{job}; decision C, 2026-11-19)")
-        elif acknowledged is not None:
+            if newer.get("acknowledged_stopped_as_defect") != older["stopped_as_defect"]:
+                raise WyRotationScoringError(f"resume chain of {config_dir}: the acknowledged marker in the receipt "
+                                             f"that resumed job {job} is not job {job}'s stopped_as_defect")
+        elif acknowledged is not None or newer.get("acknowledged_stopped_as_defect") is not None:
             raise WyRotationScoringError(f"resume chain of {config_dir}: a receipt acknowledges a defect stop of job "
                                          f"{job}, whose archived receipt records none")
         chain.append(entry(older, sha))
