@@ -2,6 +2,61 @@
 
 # Decision Log
 
+## 2026-11-22 — WY-rotation arm 2 v001: magnitude-weighted NSE loss implemented, gate 4 passed, campaign run — record only
+
+**Decision (Omri, 2026-11-22).** Gate 4 passed with recommended changes and no blockers; the fixes are in dd782cf (pushed). The code implements spec `docs/wy_rotation_metric_spec_v001.md` §3a–3d and §6, route (i), and changes no rule of the spec. Full draft with the argument against each item: `.scratch_local/wy_rotation_arm2_v001/DECISION_LOG_DRAFT_arm2.md`.
+
+**Implementation (recommendations accepted at gate 4).**
+- Names: loss `flashnh_magnitude_weighted_nse`, config key `flashnh_magnitude_weight_lambda`, campaign `flashnh_wy_rotation_arm2_v001`. The cap c = 5 is a module constant, not a config key.
+- Loss: `MagnitudeWeightedNSELoss` subclasses NH's `MaskedNSELoss` and multiplies the per-hour squared error by w_t; the per-basin std term is unchanged. NH 1.13 has no loss registry, so `nh_register` wraps `get_loss_obj` in the trainer and the tester.
+- Weights: three per-basin constants (a_b, b_b, 1/M_b) ride on every sample, so q/Q98 is computed as a ratio without a second copy of the target. Q98 = `numpy.quantile(method="linear")` over the basin's finite blanked training targets. The ratio is clamped to [0, c].
+- Edge cases: a negative training target is refused; a dry basin (Q98 = 0) gets w = 1, M_b = 1; a basin with no finite training target gets w = 1 and is listed separately; "capped" means q/Q98 > c.
+- The constants file `<run>/train_data/flashnh_magnitude_weights.json` is the receipt. It is write-once and bound to the run (`experiment_name`) and to the data package (sha256 of `manifests/package_manifest.json`).
+- Every evaluation loads that file and fails closed on any mismatch; it never recomputes. The evaluation-period std stays NH-style.
+- The loss and the λ key are refused outside a sealed split contract and rotation cycle.
+- Configs are derived from verified baseline configs, changing only `loss`, the λ key, `experiment_name` and `run_dir`, and are re-verified at every launch. Array index = (cycle − 1)·3 + λ position. The runner is unchanged.
+
+**Omri's choices (2026-11-22).**
+- G4 pre-check (score-blind: admitted dates and `*_obs` bytes, no tolerance) kept as a launch-side gate beside the scorer's own G4: "Approved otherwise".
+- Budget: measured ≈ 70 GPU-h for 15 runs against the spec's ≈ 510 GPU-h estimate, accepted: "feel free to exceed it".
+- Throttle `%5`, not `%3`. Launch: "Yes, launch it".
+
+**Runs.**
+- Canary 46867564 (cycle 1, λ = 8, 2 epochs × 2,000 updates, dd782cf): COMPLETED; G4 dry-run against the baseline canary, 0 differences on 2,289 basins; 0 dry basins; pooled capped fraction 0.10%.
+- Campaign array 46869978 (15 rows, `%5`, catfish L4, `--no-requeue`, EXPECTED_COMMIT dd782cf, arm-2 manifest sha256 22d49975…): 15/15 COMPLETED, 4:16–4:57 each.
+- Score-blind post-run checks (2026-11-23): all 15 receipts COMPLETE (12 epochs each); the constants identity holds on every row; per-row G4 (CPU array 46882208) passed on all 15 rows with 0 differences over epochs 1–12. Cycle 4 has two basins with no finite training target (10246846, 14198500), weight 1 by design. No score computed, no sealed data opened. Evidence: `.scratch_local/wy_rotation_arm2_v001/post_*`.
+
+**Why.** Route (i) keeps every evaluation on the training constants, so no checkpoint- or assessment-year observation can enter a weight. The configs differ from the baseline only in the arm's own keys, so G4 can demand bit-identical admitted observations.
+
+**Strongest argument against (recorded).** Patching NH module attributes is fragile to an NH upgrade (the tests catch a moved import). Binding the constants to the package manifest's bytes also refuses a reformatted manifest with identical basin files: a fail-closed false alarm, not a leak.
+
+## 2026-11-22 — Decision C implemented: resuming after a defect stop needs its own acknowledgement — record only
+
+**Context.** Implements decision C of 2026-11-19 (delta re-review) and adds no rule. Omri approved the follow-up on 2026-11-22 and, after the fresh-Claude review of 39c478b (no required changes), the responses to its recommendations. Commits 39c478b and d43e9b6 (pushed). Draft: `.scratch_local/wy_rotation_scorer_v001/DECISION_LOG_DRAFT_scorer_decision_c.md`.
+
+**Implementation.**
+- Runner (`scripts/run_wy_rotation_cycle.py`): new flag `--acknowledge-defect-stop JOBID`. It is refused without `--resume-from-job` (checked in `main()`, before the provenance and manifest checks and the lock), when it names another job, or when the receipt records no defect stop. An accepted resume writes `defect_acknowledged_job` and `acknowledged_stopped_as_defect` to the new receipt.
+- Scorer (`resume_chain`): a job that stopped as a defect must be followed by a receipt that acknowledges that job; the copied marker must equal the archived `stopped_as_defect`; a receipt that resumes no job may not acknowledge anything. Refusals happen before any score file is written, and `unlock_stage_b` re-derives the chain.
+- Before moving anything, the runner runs the scorer's own `resume_chain` on the existing chain, so runner and scorer accept the same chains. Side effect: a head receipt without `git_commit` is now refused at resume time.
+- `SCORER_VERSION` stays v001; each chain entry gains `defect_acknowledged_job` (recorded schema change; no v001 score file existed then).
+- Unchanged: decisions A and D, the resume evaluation policy. Closes D5b. Still open: E1, E2, D2, D4, D6, D7.
+
+**Strongest argument against (recorded).** The flag is a typed job id, not proof that anyone inspected the run. Its value is that the receipt records a deliberate, named act, and that a forgotten flag stops the resume.
+
+## 2026-11-22 — Reference panel C5: only `eligible` excludes a basin; flood-ineligible years are annotated (option C) — record only
+
+**Decision (Omri, 2026-11-22): option C.** "C5: I approve the C recommendation (as far as I understand it means A + annotation)." Closes the C5 question left open on 2026-11-19. Draft: `.scratch_local/wy_rotation_reference_panel_v001/DECISION_LOG_DRAFT_reference_panel_c5.md`.
+
+**Rule.** A basin is excluded from the panel only if `eligible` is false (no admitted hours) in some rotation year WY2021–2025 (`PANEL_RULE["eligibility"]["reading"] = "eligible_only"`). `details.panel_flood_ineligible_years` lists each panel basin's flood-ineligible years and reasons; it is an annotation and selects nothing.
+
+**Input (score-blind).** Eligibility table from Moriah job 46799971 at 4cd6449 (`wy_rotation_eligibility_v001.csv`, sha256 fb98fa88…); per-cycle score-blind reconciliation PASS in all five cycles. Under A/C 26 basins are excluded (explained-missing only). Under B it would be 53, and 8 of the 12 panel basins would change; the 27 flood-only removals are mostly arid (HUC 15, 16, 12).
+
+**Frozen panel.** `configs/wy_rotation_reference_panel_v001.json`, sha256 c4bfabee…a3efa7 (commit d50abae, code 44a9ecd), frozen before any rotation score existed. Basins: 01466500, 09470750, 07325860, 03237280, 09196500, 12079000, 10242000, 07360200, 08198500, 06918460, 03539778, 02059500. No fallback and no region repeat. Annotation: 09470750, WY2025 (`q98_not_positive;flood_hour_fraction_above_cap`). Also applied: the D1 rule-text fix (the no-repeat draw applies to the reference tier; the fallback tier follows `regulation.fallback_order`) and the D2 note. 38 tests passed.
+
+**Why.** The 2026-11-16 rule says "ineligible", and the table's flag of that name is `eligible`. The panel is for looking at hydrographs, and B would remove about a quarter of the Lower Colorado basins, tilting the panel away from desert flash floods.
+
+**Strongest argument against (recorded).** One panel basin-year (09470750, WY2025) has no flood metric and an almost all-zero hydrograph, so a panel figure beside the flood-pick tables shows a basin-year the flood pick says nothing about. Some flood-only failures may be gauge artifacts, since the hour-fraction cap is a tie guard.
+
 ## 2026-11-19 — Reference panel and rotation scorer: choices left open by the gate reviews — record only
 
 **Decision (Omri, 2026-11-19).** Taken after the independent gate reviews of the reference-panel packet and the gate-4 scorer packet, and before any rotation score was opened.

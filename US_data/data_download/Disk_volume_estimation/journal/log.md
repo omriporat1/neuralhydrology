@@ -2,6 +2,13 @@
 
 Format: date, 3-5 lines (did / output links / tomorrow). Written by `/eod`.
 
+## 2026-11-22 (Sun) (written Mon morning)
+- Eligibility table done (46799971); C5 decided (option C); reference panel committed and frozen (44a9ecd, d50abae). Decision C implemented and hardened (39c478b, d43e9b6). Arm 2 passed gate 4 (a1bc3f8, dd782cf); canary 46867564 passed; campaign 46869978 launched. All pushed through dd782cf. Three entries added to the decision log.
+- Overnight: arm 2 15/15 runs COMPLETED; score-blind checks passed on every row (receipts, weight constants, G4 job 46882208). Evidence `.scratch_local/wy_rotation_arm2_v001/`.
+- Baseline checkpoint-year picks (46870524): cycles 3-4 picked; cycles 1, 2, 5 refused by round E (14 basins with a different flood-eligible label). Omri chose a score-blind diagnostic first (11-23). `.scratch_local/wy_rotation_baseline_picks_v001/PICKS.md`.
+- Waiting on Omri: presentation-list choices (synthetic illustration https://claude.ai/artifact/MrPPmBQYPg6eUSutyLvcHT); reading `docs/configuration_lineage.md` (uncommitted); flights in the trip session.
+- Tomorrow (Mon 11-23): round-E diagnostic; presentation-list choices. Scheduled: study day 09:00-13:00, training 19:00-20:30.
+
 ## 2026-11-19 (Thu)
 - Pushed 9c9f346..19b4f28. The gate-4 scorer passed its review after two fix rounds (357 tests) and is committed and pushed as 4cd6449. Packet: `.scratch_local/review_packets/20261119_wy_rotation_scorer/`.
 - The reference panel passed its review; 12 Ref basins are provisional, not frozen. Decided C1, C3, C4, Q1-Q3 and A-D. Event threshold decided: E5 primary, E2 and L_train secondary, nine counting parameters confirmed. Event-count job 46791118 completed. Both entries are in the decision log.
