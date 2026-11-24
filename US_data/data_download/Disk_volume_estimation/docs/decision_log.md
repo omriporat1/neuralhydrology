@@ -2,6 +2,76 @@
 
 # Decision Log
 
+## 2026-11-24 — WY-rotation baseline checkpoint picks redone for all five cycles with eligibility table v002 — record only
+
+**Decision (Omri, 2026-11-24: "Yes, re-pick"; baseline only).** The baseline (plain NSE loss) checkpoint picks for stage B are the v002 picks below. The v001 picks (job 46870524) are superseded and stay on disk as evidence. Draft: `.scratch_local/wy_rotation_baseline_picks_v002/DECISION_LOG_DRAFT_baseline_picks_v002.md`.
+
+**Run.** Moriah array 46898940, pushed master 4242c7c, scorer `wy_rotation_scoring_v002`. It scored the checkpoint year only, into the new folder `wy_rotation_scores_v002/`, with the pick procedure unchanged. In every cycle, round E agreed basin by basin with 0 count mismatches, and each record equals job 46897633's.
+
+| Cycle (checkpoint WY) | NSE pick | Flood pick |
+|---|---|---|
+| 1 (2022) | epoch 10 (v001 blocked) | epoch 4 (v001 blocked) |
+| 2 (2023) | epoch 2 (v001 blocked) | epoch 7 (v001 blocked) |
+| 3 (2024) | epoch 1 (same) | epoch 8 (same) |
+| 4 (2025) | epoch 11, budget edge (same) | epoch 6 (same) |
+| 5 (2021) | epoch 11, budget edge (v001 blocked) | epoch 5 (v001 blocked) |
+
+- Cycles 3 and 4 reproduce v001 byte for byte (picks, all 12 epochs' curves, per-basin files).
+- The NSE rule is at the budget edge in 2 of 5 cycles, so under the existing cross-cycle rule it is labelled "possibly budget-limited". The flood rule is not flagged.
+- Evidence: `.scratch_local/wy_rotation_baseline_picks_v002/` (`PICKS.md`, `evidence/`).
+
+**Left open (not decided here).**
+- What to do about the budget label: accept it and keep 12 epochs, or look at a longer budget (new compute). Context: the like-for-like held-out loss is flat over epochs 1-12 in every cycle (−5% to +3%, report section 6b, https://claude.ai/artifact/LPdDv27aQXzgkqsJQeuczL).
+- The arm-2 picks: Omri gave the go on 2026-11-24; Moriah job 46908620 is running.
+
+**Strongest argument against (recorded).** There is one seed per cycle, and the NSE pick moves from epoch 1 to 11 across cycles. On a flat held-out curve, the pick epoch may reflect noise in the checkpoint-year score, not a real property of the year. The tie rule only helps with exact ties.
+
+## 2026-11-24 — WY-rotation eligibility table v002: counts only history-valid hours; round E checks the same basins; scorer v002 — record only
+
+**Decision (Omri, 2026-11-24).**
+- Option (c) of the round-E diagnostic: rebuild the table rather than loosen round E.
+- The stricter same-basins round E replaces the count-only definition of 2026-11-19.
+- The area-exclusion exception, below.
+- Then the go to commit, push and run the check job ("Yes, go").
+
+Draft with full detail: `.scratch_local/wy_rotation_eligibility_v002/DECISION_LOG_DRAFT_eligibility_v002.md`. Review: `.scratch_local/review_packets/20261124_eligibility_v002/`. Fresh-Claude reviews: PASS WITH FIXES, then a recheck PASS.
+
+**Cause.** Diagnostic job 46883162 (`.scratch_local/wy_rotation_baseline_picks_v001/ROUND_E_DIAGNOSTIC.md`):
+- Table v001 counted every hour with a finite target.
+- NeuralHydrology evaluates only history-valid hours: issue hours whose 120 h input window holds no gap timestamp from `masks/gap_timestamps.json`.
+- Applying that rule reproduced the scorer's facts in all 9,206 scored basin-years of cycles 1-4.
+
+**Rule changes.**
+1. **Table v002** (`wy_rotation_eligibility_v002.csv`) admits an hour only if its target is finite and it is history-valid for seq_length 120.
+   - It reuses the committed gap loader and `compute_history_valid`.
+   - It applies to both `flood_eligible` and `eligible`. New reason: `not_scored_no_history_valid_target`.
+   - The table is tied to seq_length 120, and the manifest says so. Another input length needs its own table version.
+   - Scoring refuses a run whose seq_length, `predict_last_n` (must be 1) or gap-file sha256 differs from the table's.
+2. **Round E checks the same basins.** It passes only when:
+   - the counts agree;
+   - the table and the scorer cover the same basins;
+   - every scored basin is table-eligible;
+   - the flood-eligible basin sets are the same;
+   - each scored basin's admitted and flood hour counts equal the scorer's. The counts come from a new counts file, bound by sha256 in the manifest and the record.
+   - **Exception (Omri):** a basin that is flood-eligible only in the table passes if the scorer leaves it out for area. Only the scorer's own `area_excluded` list counts. This applies today to cycle 4: 10246846 and 14198500.
+3. **Scorer version.** `SCORER_VERSION` = `wy_rotation_scoring_v002`. This supersedes the 2026-11-22 line "`SCORER_VERSION` stays v001".
+   - Scoring, picks and the stage-B/C unlocks refuse the v001 table and v001 records.
+   - The v001 score folders stay write-once and untouched.
+
+**Implementation and run.**
+- Commit 4242c7c (pushed). Tests: 295 passed, 36 skipped; panel 38 passed.
+- Moriah job 46897633 (CPU, 16 min, exit 0): table v002 (sha256 `ab068fc5…2dde01`). All five cycles agree basin by basin, cycle 5 included, with 0 count mismatches.
+- Changes from v001, flood eligibility only:
+  - WY2021: 3 lost, 2 gained;
+  - WY2022: 2 lost;
+  - WY2023: 9 lost;
+  - WY2024 and WY2025: none.
+  - No `eligible` change. The 2,281 basins eligible in every year are the same.
+- The 12 reference-panel basins are not among the 16 changes, so the panel selection is unchanged. The panel file still cites the v001 table (`configs/wy_rotation_reference_panel_v001.json:486`).
+- Evidence: `.scratch_local/wy_rotation_eligibility_v002/evidence_job46897633/`.
+
+**Strongest argument against (recorded).** Eligibility now depends on the model's input length and on the gap file, not only on the observations. Every input-length arm needs its own table, and a gap-file change changes eligibility. Under v001 it was shared across arms, but there the table and the scorer judged different hour sets.
+
 ## 2026-11-22 — WY-rotation arm 2 v001: magnitude-weighted NSE loss implemented, gate 4 passed, campaign run — record only
 
 **Decision (Omri, 2026-11-22).** Gate 4 passed with recommended changes and no blockers; the fixes are in dd782cf (pushed). The code implements spec `docs/wy_rotation_metric_spec_v001.md` §3a–3d and §6, route (i), and changes no rule of the spec. Full draft with the argument against each item: `.scratch_local/wy_rotation_arm2_v001/DECISION_LOG_DRAFT_arm2.md`.

@@ -2,6 +2,18 @@
 
 Format: date, 3-5 lines (did / output links / tomorrow). Written by `/eod`.
 
+## 2026-11-24 (Tue)
+- Eligibility table rebuilt (v002): it now counts only the hours NeuralHydrology actually evaluates (no data gap in the 120 h input window), and the scorer's check against it now requires the same basins. The rebuild was reviewed by a fresh Claude (PASS after fixes). Committed and pushed as 4242c7c. Check job 46897633 passed in all five cycles. Evidence: `.scratch_local/wy_rotation_eligibility_v002/`.
+- Baseline checkpoint picks redone for all five cycles (job 46898940): NSE picks at epochs 10/2/1/11/11 and flood picks at 4/7/8/6/5. The NSE pick reaches the budget edge in 2 of 5 cycles, so it carries the "possibly budget-limited" label. The held-out loss on the same footing is flat over the 12 epochs (report: https://claude.ai/artifact/LPdDv27aQXzgkqsJQeuczL). Evidence: `.scratch_local/wy_rotation_baseline_picks_v002/PICKS.md`.
+- Running: arm-2 checkpoint picks (Omri's go), `.scratch_local/wy_rotation_arm2_picks_v002/`. Waiting on Omri: the presentation-list rows R1-R3, the budget-label decision, and reading `docs/configuration_lineage.md`. Less focused day than hoped.
+- Tomorrow (Wed 11-25): not a work day (schedule changed); at most short slots. If there is one, read the arm-2 picks report. The presentation-list walkthrough moves to the next work day and is now the first task before the Efrat meeting on Wed 12-02.
+- Scheduled: seminar 11:00-12:00; busy from 20:00.
+
+## 2026-11-23 (Mon) (reconstructed)
+- Score-blind diagnostic of the 14 basins the scorer refused (job 46883162). Cause: table v001 counted hours that NeuralHydrology skips because of data gaps. Omri chose to rebuild the table (option c). Report: `.scratch_local/wy_rotation_baseline_picks_v001/ROUND_E_DIAGNOSTIC.md`.
+- Arm-2 score-blind post-run checks passed (G4 job 46882208). The 11-22 close was committed (3d5f91c).
+- Went over the presentation list; an unfocused day.
+
 ## 2026-11-22 (Sun) (written Mon morning)
 - Eligibility table done (46799971); C5 decided (option C); reference panel committed and frozen (44a9ecd, d50abae). Decision C implemented and hardened (39c478b, d43e9b6). Arm 2 passed gate 4 (a1bc3f8, dd782cf); canary 46867564 passed; campaign 46869978 launched. All pushed through dd782cf. Three entries added to the decision log.
 - Overnight: arm 2 15/15 runs COMPLETED; score-blind checks passed on every row (receipts, weight constants, G4 job 46882208). Evidence `.scratch_local/wy_rotation_arm2_v001/`.
