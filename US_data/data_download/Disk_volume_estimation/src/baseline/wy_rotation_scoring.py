@@ -54,7 +54,10 @@ from .stage1_v2_12plus12_hydrological_consumer import (
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
-SCORER_VERSION = "wy_rotation_scoring_v001"
+# v002 (2026-11-24): round E admits only history-valid issue hours (eligibility
+# table v002). v001 score files exist, so the version is bumped; v001 outputs
+# stay readable as evidence but no pick or unlock is issued from them.
+SCORER_VERSION = "wy_rotation_scoring_v002"
 SPEC_RELATIVE_PATH = "docs/wy_rotation_metric_spec_v001.md"
 SPEC_SHA256 = "157ece673ed50cfa6dbc2c5e46dfe1ee724b0ca713fcd01a2373e7d3549fa898"
 
@@ -96,7 +99,13 @@ NOT_SCORED_MISSING = "not_scored_explained_missing"
 NOT_SCORED_AREA = "not_scored_area_excluded"
 # Eligibility table only: the package has no NetCDF for the basin (no series to read).
 NOT_SCORED_NO_SERIES = "not_scored_no_package_series"
+# Eligibility table v002 only: finite targets exist in the year, but none at an
+# issue hour whose input window is free of forcing-gap hours (NH never predicts it).
+NOT_SCORED_NO_HISTORY_VALID = "not_scored_no_history_valid_target"
 RECONCILIATION_NAME = "checkpoint_eligibility_reconciliation.json"
+#: Reconciliation schema that records the table's admitted-hour rule; picks and
+#: stage B/C refuse an older record (it was made against the v001 table).
+RECONCILIATION_SCHEMA_VERSION = 2
 
 _SEALED_METRIC_KEYS = ("n_samples", "nse", "kge", "kge_r", "kge_alpha", "kge_beta", "rmse", "mae", "pearson_r",
                        "bias", "pbias")
@@ -639,7 +648,11 @@ def score_run_checkpoint_year(*, config_dir, population: Sequence[str], cycle_ou
     file is written). The cycle is reconciled against the facts
     (:func:`reconcile_eligibility`) before any score file is written, and the
     run is refused (no score file) unless the facts' ``n_eligible`` and
-    ``eligible_fraction`` equal the reconciled published count."""
+    ``eligible_fraction`` equal the reconciled published count and the table
+    and facts agree basin by basin (``basins_agree``, Omri 2026-11-24). The
+    table must admit the history-valid hours NH evaluates (v002) for the run
+    config's ``seq_length`` (with ``predict_last_n`` 1), built from the same
+    gap file as the run's package (sha256); otherwise nothing is written."""
     spec_sha = verify_spec_sha256(project_root)
     budget_epochs = _check_budget(budget_epochs)
     if eligibility_csv is None:
@@ -649,6 +662,22 @@ def score_run_checkpoint_year(*, config_dir, population: Sequence[str], cycle_ou
     inp = _load_run_inputs(config_dir, population, budget_epochs)
     if inp["package_root"] is None:
         raise WyRotationScoringError(f"{inp['nh_run_dir']}: config has no data_dir")
+    seq_length = inp["config"].get("seq_length")
+    if isinstance(seq_length, bool) or not isinstance(seq_length, int):
+        raise WyRotationScoringError(f"{inp['nh_run_dir']}: config has no integer seq_length ({seq_length!r})")
+    predict_last_n = inp["config"].get("predict_last_n")
+    if isinstance(predict_last_n, bool) or predict_last_n != 1:
+        # the table's history rule (and NH's warm-up) assume one prediction per input window
+        raise WyRotationScoringError(f"{inp['nh_run_dir']}: config predict_last_n is {predict_last_n!r}, not 1; the "
+                                     "eligibility table's history rule assumes one prediction per input window")
+    # v002 round E: the table must admit the hours NH evaluates for this run's input window
+    rule = require_history_valid_table(eligibility_csv, seq_length=seq_length, what=f"{inp['nh_run_dir']}")
+    run_gaps = Path(inp["package_root"]) / GAP_TIMESTAMPS_RELATIVE
+    if not run_gaps.is_file():
+        raise WyRotationScoringError(f"{run_gaps} is missing; the run's gap file decides which hours NH evaluates")
+    if rule["gap_timestamps_sha256"] != sha256_file(run_gaps):
+        raise WyRotationScoringError(f"{run_gaps}: sha256 differs from the gap file the eligibility table was built "
+                                     f"from ({rule['manifest']}: {rule['gap_timestamps_sha256']}); rebuild the table")
     run_id = inp["receipt"]["run_id"]
     run_out = out_root / run_id
     if (run_out / RUN_SCORES_NAME).exists():
@@ -727,6 +756,12 @@ def score_run_checkpoint_year(*, config_dir, population: Sequence[str], cycle_ou
             f"{facts_record['eligible_fraction']}) disagree with the published table count "
             f"({published['n_eligible']}, {published['eligible_fraction']}); see "
             f"{out_root / RECONCILIATION_NAME}. No score file is written")
+    if published.get("basins_agree") is not True:
+        raise WyRotationScoringError(
+            f"round E: the table and the facts disagree basin by basin (flood-eligible table only "
+            f"{rec['flood_eligible_table_only']}, facts only {rec['flood_eligible_facts_only']}, "
+            f"{len(rec['count_mismatches'])} basin(s) with other hour counts); see {out_root / RECONCILIATION_NAME}. "
+            "No score file is written")
     reconciliation_sha = sha256_file(out_root / RECONCILIATION_NAME)
 
     files = {}
@@ -789,11 +824,26 @@ _CURVE_KEY = {"nse": "median_nse", "flood": "median_q98_nrmse"}
 
 
 def _cycle_reconciliation_sha(out_root: Path, what: str) -> str:
-    """The sha256 of the cycle's round-E reconciliation file (delta review D1)."""
+    """The sha256 of the cycle's round-E reconciliation file (delta review D1).
+    The record must be schema 2 or later and made against a table of the
+    history-valid hours NH evaluates (v002): an older record (v001 table,
+    every finite-target hour) issues no pick and no unlock."""
     path = Path(out_root) / RECONCILIATION_NAME
     if not path.is_file():
         raise WyRotationScoringError(f"{what}: {path} is missing; a cycle without the published round-E "
                                      "reconciliation has no usable score file")
+    record = _read_json(path, "round-E reconciliation")
+    version = record.get("schema_version")
+    if (not isinstance(version, int) or isinstance(version, bool) or version < RECONCILIATION_SCHEMA_VERSION
+            or record.get("eligibility_admitted_hours") != ADMITTED_HISTORY_VALID):
+        raise WyRotationScoringError(
+            f"{what}: {path} (schema {version!r}, admitted hours {record.get('eligibility_admitted_hours')!r}) was "
+            f"not made against a history-valid eligibility table ({ELIGIBILITY_TABLE_NAME}); rescore the cycle "
+            "into a new output folder")
+    published = record.get("published_round_e")
+    if not isinstance(published, Mapping) or published.get("basins_agree") is not True:
+        raise WyRotationScoringError(f"{what}: {path} does not record that the table and the facts agree basin by "
+                                     "basin (published_round_e.basins_agree)")
     return sha256_file(path)
 
 
@@ -1112,9 +1162,25 @@ def log_checkpoint_year(tracker: "trk.RotationTracker", unlock: trk.StageUnlock,
 
 #: Column layout consumed by the reference-panel freeze (``--eligibility <csv>``).
 ELIGIBILITY_COLUMNS = ("STAID", "water_year", "eligible", "flood_eligible", "reason")
-ELIGIBILITY_TABLE_NAME = "wy_rotation_eligibility_v001.csv"
-ELIGIBILITY_MANIFEST_NAME = "wy_rotation_eligibility_v001.manifest.json"
+#: v002 (2026-11-24): only history-valid issue hours are admitted. v001 (every
+#: finite-target hour) stays on disk as evidence; scoring refuses it.
+ELIGIBILITY_VERSION = "wy_rotation_eligibility_v002"
+ELIGIBILITY_TABLE_NAME = f"{ELIGIBILITY_VERSION}.csv"
+ELIGIBILITY_MANIFEST_NAME = f"{ELIGIBILITY_VERSION}.manifest.json"
+#: Per basin-year admitted-hour and flood-hour counts, a separate file (the reference
+#: panel reads exactly ELIGIBILITY_COLUMNS from the table). The manifest cites its sha256;
+#: round E compares it basin by basin with the scorer's facts.
+ELIGIBILITY_COUNTS_NAME = f"{ELIGIBILITY_VERSION}.counts.csv"
+ELIGIBILITY_COUNTS_COLUMNS = ("STAID", "water_year", "n_admitted", "n_flood")
 REASON_SEPARATOR = ";"
+#: Admitted-hour rules. A v001 manifest has no ``admitted_hours`` field and is read as ADMITTED_FINITE.
+ADMITTED_FINITE = "finite_target"
+ADMITTED_HISTORY_VALID = "finite_target_and_history_valid"
+#: The input window (hours) the v002 table assumes: the WY-rotation runs' seq_length.
+#: A run with another seq_length needs its own table version; scoring refuses a mismatch.
+ELIGIBILITY_SEQ_LENGTH = 120
+#: Package-relative path of the global forcing-gap timestamps NH's dataset reads.
+GAP_TIMESTAMPS_RELATIVE = "masks/gap_timestamps.json"
 
 
 def _eligibility_sealings(split_contract, *, project_root=None) -> dict:
@@ -1142,17 +1208,109 @@ def _eligibility_sealings(split_contract, *, project_root=None) -> dict:
     return out
 
 
-def basin_year_eligibility(staid: str, package_path, *, sealing, target: str = TARGET) -> dict[str, Any]:
-    """One row of the eligibility table, from observations only: the basin's
-    target series in the checkpoint-year window of ``sealing`` (read with
-    ``wy_rotation_runs.read_admissible_period_targets``, the reader behind the
-    explained-missing count) and :func:`basin_flood_facts` (the scorer's D5(b)
-    definition) on its finite values.
+def load_package_gap_timestamps(data_dir) -> tuple[list, str]:
+    """The package's global forcing-gap timestamps (``masks/gap_timestamps.json``,
+    the file NH's dataset reads; a missing file raises, as in NH) and the
+    file's sha256. Read with ``gap_mask_io.load_gap_timestamps_json``, the
+    standalone mirror of the dataset's loader."""
+    from .gap_mask_io import GapMaskIOError, load_gap_timestamps_json
+
+    path = Path(data_dir) / GAP_TIMESTAMPS_RELATIVE
+    try:
+        gaps = load_gap_timestamps_json(path)
+    except GapMaskIOError as exc:
+        raise WyRotationScoringError(str(exc)) from exc
+    return gaps, sha256_file(path)
+
+
+@dataclass(frozen=True)
+class HistoryValidMask:
+    """NH's history rule (``FlashNHDataset`` concern A) on one checkpoint
+    year: :func:`validity_mask.compute_history_valid` over an hourly timeline
+    from ``seq_length - 1`` hours before the first issue hour (NH's warm-up
+    load) to the period's last hour. Gap timestamps inside it must lie on the
+    hourly grid (as in NH); those outside it are ignored.
+
+    One deliberate difference from NH, at the package start (WY2021 only):
+    NH does not clip its warm-up at the package's first hour. Its base
+    dataset reindexes the period from the warm-up start and NaN-pads the
+    hours before the package, so its research timeline starts
+    ``seq_length - 1`` hours before 2020-10-14 00:00 and an early WY2021
+    issue hour is history-valid when no gap hour lies in its window. Here the
+    timeline is clipped at the package's first hour, so the first
+    ``seq_length - 1`` WY2021 issue hours are always invalid. The two agree
+    exactly when the package's first hour is itself a gap hour, because that
+    one gap invalidates every issue hour in [first hour, first hour +
+    ``seq_length - 1`` h]. This holds for package v002: its
+    ``masks/gap_timestamps.json`` (sha256 93b58aa2...) lists every hour
+    2020-10-14 00:00-20:00. ``info["package_first_hour_is_gap"]`` records
+    it per table. If it were false, the table would admit fewer WY2021 hours
+    than NH evaluates, and round E's per-basin hour counts
+    (:func:`reconcile_eligibility`, ``basins_agree``) would refuse it."""
+
+    positions: Any          # pandas Index of the timeline's int64 ns values
+    valid: np.ndarray       # history_valid per timeline hour
+    info: dict
+
+    def at(self, dates) -> np.ndarray:
+        """History validity of issue ``dates``; a date off the timeline raises."""
+        idx = self.positions.get_indexer(np.asarray(dates).astype("datetime64[ns]").view("int64"))
+        if (idx < 0).any():
+            raise WyRotationScoringError("an issue date lies outside the reconstructed research timeline")
+        return self.valid[idx]
+
+
+def history_valid_mask(sealing, gap_timestamps: Sequence, *, seq_length: int = ELIGIBILITY_SEQ_LENGTH,
+                       period: str = CHECKPOINT_PERIOD) -> HistoryValidMask:
+    """:class:`HistoryValidMask` of ``period`` of ``sealing`` for ``seq_length``."""
+    import pandas as pd
+
+    from .validity_mask import bad_hour_mask_from_timestamps, compute_history_valid
+    from .wy_rotation_split import PACKAGE_FIRST_HOUR
+
+    seq_length = int(seq_length)
+    if seq_length < 1:
+        raise WyRotationScoringError(f"seq_length must be >= 1, got {seq_length}")
+    lead = pd.Timedelta(hours=int(sealing.lead_hours))
+    first_issue = pd.to_datetime(sealing.nh_dates[f"{period}_start_date"], format="%d/%m/%Y")
+    period_last = pd.to_datetime(sealing.nh_dates[f"{period}_end_date"], format="%d/%m/%Y") + pd.Timedelta(hours=23)
+    last_issue = period_last - lead
+    if first_issue < PACKAGE_FIRST_HOUR:
+        raise WyRotationScoringError(f"{period} starts {first_issue}, before the package's first hour")
+    warm_up_start = first_issue - pd.Timedelta(hours=seq_length - 1)
+    timeline = pd.date_range(max(warm_up_start, PACKAGE_FIRST_HOUR), period_last, freq="h")
+    gaps = [g for g in gap_timestamps if timeline[0] <= g <= timeline[-1]]
+    valid = np.asarray(compute_history_valid(
+        timeline, bad_hour_mask_from_timestamps(timeline, gaps, on_out_of_range="error"), seq_length), dtype=bool)
+    issue = np.asarray((timeline >= first_issue) & (timeline <= last_issue))
+    info = {"seq_length": seq_length, "timeline_first_utc": timeline[0].isoformat(),
+            "timeline_last_utc": timeline[-1].isoformat(), "first_issue_utc": first_issue.isoformat(),
+            "last_issue_utc": last_issue.isoformat(),
+            "warm_up_clipped_at_package_start": bool(warm_up_start < PACKAGE_FIRST_HOUR),
+            "package_first_hour_is_gap": bool(any(g == PACKAGE_FIRST_HOUR for g in gap_timestamps)),
+            "n_gap_hours_in_timeline": len(gaps), "n_issue_hours": int(issue.sum()),
+            "n_history_invalid_issue_hours": int((issue & ~valid).sum())}
+    return HistoryValidMask(positions=pd.Index(timeline.values.astype("datetime64[ns]").view("int64")),
+                            valid=valid, info=info)
+
+
+def basin_year_eligibility(staid: str, package_path, *, sealing, history: HistoryValidMask,
+                           target: str = TARGET) -> dict[str, Any]:
+    """One row of the eligibility table (v002), from observations and gap
+    timestamps only: the basin's target series in the checkpoint-year window of
+    ``sealing`` (read with ``wy_rotation_runs.read_admissible_period_targets``,
+    the reader behind the explained-missing count), restricted to the admitted
+    hours -- finite target AND history-valid (``history``: no forcing-gap hour
+    in the input window, NH's rule) -- and :func:`basin_flood_facts` (the
+    scorer's D5(b) definition) on those hours.
 
     * no package NetCDF -> not eligible (``not_scored_no_package_series``;
       the table does not claim an area-derivation outcome);
-    * 0 admissible finite targets -> explained-missing, undefined, not eligible
-      (``not_scored_explained_missing``);
+    * 0 finite targets -> explained-missing, undefined, not eligible
+      (``not_scored_explained_missing``; like the G1 count, this ignores the
+      history rule);
+    * finite targets, none history-valid -> not eligible
+      (``not_scored_no_history_valid_target``);
     * otherwise eligible; ``flood_eligible`` and the reasons are D5(b)'s."""
     import pandas as pd
 
@@ -1166,14 +1324,17 @@ def basin_year_eligibility(staid: str, package_path, *, sealing, target: str = T
     finite = np.isfinite(values)
     if not finite.any():
         return {**row, "eligible": False, "flood_eligible": False, "reasons": [NOT_SCORED_MISSING]}
-    obs_times = dates[finite] + np.timedelta64(int(sealing.lead_hours), "h")
+    admitted = finite & history.at(dates)
+    if not admitted.any():
+        return {**row, "eligible": False, "flood_eligible": False, "reasons": [NOT_SCORED_NO_HISTORY_VALID]}
+    obs_times = dates[admitted] + np.timedelta64(int(sealing.lead_hours), "h")
     (window,) = sealing.readable_windows(CHECKPOINT_PERIOD)
     lo, hi = np.datetime64(pd.Timestamp(window.first), "ns"), np.datetime64(pd.Timestamp(window.last), "ns")
     cap = np.datetime64(pd.Timestamp(sealing.upper_bound), "ns")
     if (obs_times < lo).any() or (obs_times > hi).any() or (obs_times > cap).any():
         raise WyRotationScoringError(f"basin {staid}: an admitted observation lies outside the year window")
-    _, flood = basin_flood_facts(staid, dates[finite], values[finite], lead_hours=int(sealing.lead_hours))
-    return {**row, "n_admitted": int(finite.sum()), "q98_threshold": flood["q98_threshold"],
+    _, flood = basin_flood_facts(staid, dates[admitted], values[admitted], lead_hours=int(sealing.lead_hours))
+    return {**row, "n_admitted": int(admitted.sum()), "q98_threshold": flood["q98_threshold"],
             "n_flood": flood["n_flood"], "eligible": True, "flood_eligible": bool(flood["eligible"]),
             "reasons": list(flood["reasons"])}
 
@@ -1184,14 +1345,16 @@ def build_eligibility_table(*, split_contract, data_dir, basins: Sequence[str], 
     each cycle's facts (:func:`reconcile_eligibility`, ``published_round_e``),
     the formally published round-E eligible count (Omri, 2026-11-19, gate-4
     Q3): score-blind eligibility of every ``basins`` x WY2021-2025 basin-year,
-    from package observations only (no run directory, prediction or score is
-    opened). Each year is read in its own checkpoint-year window, never past
-    the contract's 2025-09-30 23:00 UTC bound. Returns ``{"rows": [...],
-    "per_year": {...}, "contract_checksum_sha256": ...}``; rows are sorted by
-    (STAID, water_year).
+    from package observations and the package's gap timestamps only (no run
+    directory, prediction or score is opened). Each year is read in its own
+    checkpoint-year window, never past the contract's 2025-09-30 23:00 UTC
+    bound. v002 (2026-11-24) admits only the hours NH evaluates for a
+    :data:`ELIGIBILITY_SEQ_LENGTH`-hour input window: finite target and
+    history-valid. Returns ``{"rows", "per_year", "contract_checksum_sha256",
+    "admitted_hours", "seq_length", "gap_timestamps_sha256"}``; rows are sorted
+    by (STAID, water_year).
 
-    The table's eligible set is a superset of the scorer's: it cannot see the
-    sealed area-derivation exclusions or NH's forcing-gap filter, and Q98 ties
+    The table cannot see the sealed area-derivation exclusions, and Q98 ties
     at float rounding can differ. :func:`reconcile_eligibility` records those
     differences per cycle once the cycle's facts exist, before the panel is
     used."""
@@ -1201,12 +1364,15 @@ def build_eligibility_table(*, split_contract, data_dir, basins: Sequence[str], 
     if not basins or len(set(basins)) != len(basins):
         raise WyRotationScoringError("eligibility basins must be a non-empty list without duplicates")
     sealings = _eligibility_sealings(split_contract, project_root=project_root)
+    gaps, gaps_sha = load_package_gap_timestamps(data_dir)
+    history = {wy: history_valid_mask(s, gaps, seq_length=ELIGIBILITY_SEQ_LENGTH) for wy, s in sealings.items()}
     paths = {b: package_series_path(data_dir, b) for b in basins}
     rows = []
     for staid in sorted(basins):
         for wy in sorted(sealings):
             rows.append({"water_year": wy,
-                         **basin_year_eligibility(staid, paths[staid], sealing=sealings[wy], target=target)})
+                         **basin_year_eligibility(staid, paths[staid], sealing=sealings[wy], history=history[wy],
+                                                  target=target)})
     per_year = {}
     for wy in sorted(sealings):
         yr = [r for r in rows if r["water_year"] == wy]
@@ -1220,9 +1386,12 @@ def build_eligibility_table(*, split_contract, data_dir, basins: Sequence[str], 
                              "n_flood_eligible": n_flood, "flood_eligible_fraction": n_flood / len(yr),
                              "low_eligibility_flag": n_flood / len(yr) < MIN_ELIGIBLE_FRACTION,
                              "reason_counts": reason_counts, "rotation_cycle": sealings[wy].cycle,
-                             "checkpoint_window_utc": [window.first.isoformat(), window.last.isoformat()]}
+                             "checkpoint_window_utc": [window.first.isoformat(), window.last.isoformat()],
+                             "history_rule": history[wy].info}
     return {"rows": rows, "per_year": per_year,
-            "contract_checksum_sha256": next(iter(sealings.values())).contract_checksum_sha256}
+            "contract_checksum_sha256": next(iter(sealings.values())).contract_checksum_sha256,
+            "admitted_hours": ADMITTED_HISTORY_VALID, "seq_length": ELIGIBILITY_SEQ_LENGTH,
+            "gap_timestamps_sha256": gaps_sha}
 
 
 def eligibility_csv_bytes(rows: Sequence[Mapping[str, Any]]) -> bytes:
@@ -1240,24 +1409,77 @@ def eligibility_csv_bytes(rows: Sequence[Mapping[str, Any]]) -> bytes:
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
+def eligibility_counts_csv_bytes(rows: Sequence[Mapping[str, Any]]) -> bytes:
+    """The per basin-year counts as CSV bytes: exactly
+    :data:`ELIGIBILITY_COUNTS_COLUMNS`, LF line ends, in the table's row
+    order. ``n_admitted`` is the number of admitted hours (finite target and
+    history-valid), ``n_flood`` the D5(b) flood hours among them; both are 0
+    for a basin-year that is not eligible."""
+    lines = [",".join(ELIGIBILITY_COUNTS_COLUMNS)]
+    for r in rows:
+        n_admitted, n_flood = r.get("n_admitted"), r.get("n_flood")
+        for value in (n_admitted, n_flood):
+            if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < 0:
+                raise WyRotationScoringError(f"basin {r['STAID']}: counts {n_admitted!r}/{n_flood!r} are not "
+                                             "non-negative integers")
+        if n_flood > n_admitted or (not r["eligible"] and n_admitted):
+            raise WyRotationScoringError(f"basin {r['STAID']}: inconsistent counts {n_admitted}/{n_flood}")
+        lines.append(f"{r['STAID']},{int(r['water_year'])},{int(n_admitted)},{int(n_flood)}")
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
+
 def write_eligibility_table(table: Mapping[str, Any], out_dir, *, provenance: Mapping[str, Any]) -> dict[str, str]:
-    """Write the CSV, ``<csv>.sha256`` (sha256sum format) and a manifest with
-    the per-year counts and provenance. Each file is written once: an identical
-    rerun is a no-op, a different one raises. Returns the paths and the CSV sha256."""
+    """Write the CSV, ``<csv>.sha256`` (sha256sum format), the per basin-year
+    counts (:data:`ELIGIBILITY_COUNTS_NAME`) and a manifest with the per-year
+    counts, the admitted-hour rule, the counts file's sha256 and provenance. Each file is
+    written once: an identical rerun is a no-op, a different one raises. Only a
+    v002 table (history-valid hours, :data:`ELIGIBILITY_SEQ_LENGTH`) is written.
+    Returns the paths and the CSV sha256."""
+    if (table.get("admitted_hours") != ADMITTED_HISTORY_VALID or table.get("seq_length") != ELIGIBILITY_SEQ_LENGTH
+            or not table.get("gap_timestamps_sha256")):
+        raise WyRotationScoringError(
+            f"{ELIGIBILITY_VERSION} admits history-valid hours for seq_length {ELIGIBILITY_SEQ_LENGTH} only; got "
+            f"admitted_hours={table.get('admitted_hours')!r}, seq_length={table.get('seq_length')!r}")
     out_dir = Path(out_dir)
     csv_path = out_dir / ELIGIBILITY_TABLE_NAME
-    digest = _write_bytes_once(csv_path, eligibility_csv_bytes(table["rows"]))
+    csv_bytes, counts_bytes = eligibility_csv_bytes(table["rows"]), eligibility_counts_csv_bytes(table["rows"])
+    digest = _write_bytes_once(csv_path, csv_bytes)
     sha_path = csv_path.with_name(csv_path.name + ".sha256")
     _write_bytes_once(sha_path, f"{digest}  {csv_path.name}\n".encode("utf-8"))
-    manifest = {"scorer_version": SCORER_VERSION, "spec_sha256": SPEC_SHA256, "csv": csv_path.name,
+    counts_path = out_dir / ELIGIBILITY_COUNTS_NAME
+    counts_digest = _write_bytes_once(counts_path, counts_bytes)
+    manifest = {"eligibility_version": ELIGIBILITY_VERSION, "scorer_version": SCORER_VERSION,
+                "spec_sha256": SPEC_SHA256, "csv": csv_path.name,
                 "csv_sha256": digest, "columns": list(ELIGIBILITY_COLUMNS),
+                "admitted_hours": table["admitted_hours"],
+                "admitted_hours_definition": (
+                    "issue hours t of the checkpoint year with a finite target AND history-valid: no forcing-gap "
+                    "timestamp (masks/gap_timestamps.json) in [t - seq_length + 1, t] and the window inside NH's "
+                    "timeline (validity_mask.compute_history_valid, as FlashNHDataset). The timeline starts "
+                    "seq_length - 1 h before the first issue hour. Unlike NH, which NaN-pads the hours before the "
+                    "package's first hour (2020-10-14 00:00), it is clipped there, so the first seq_length - 1 "
+                    "WY2021 issue hours are never admitted. This equals NH's rule when the package's first hour is "
+                    "a gap hour (per_year.<wy>.history_rule.package_first_hour_is_gap; true for package v002, whose "
+                    "gap file lists 2020-10-14 00:00-20:00); otherwise round E's per-basin counts refuse it"),
+                "counts_csv": counts_path.name, "counts_csv_sha256": counts_digest,
+                "counts_columns": list(ELIGIBILITY_COUNTS_COLUMNS),
+                "seq_length": table["seq_length"],
+                "seq_length_note": (f"this table assumes a {table['seq_length']}-hour input window; a run with "
+                                    "another seq_length needs its own table version (scoring refuses a mismatch)"),
+                "gap_timestamps": GAP_TIMESTAMPS_RELATIVE, "gap_timestamps_sha256": table["gap_timestamps_sha256"],
+                "supersedes": {"table": "wy_rotation_eligibility_v001.csv", "admitted_hours": ADMITTED_FINITE,
+                               "reason": "v001 admitted hours NH never evaluates (a forcing gap in the input window), "
+                                         "so round E disagreed with the scorer's facts in cycles 1, 2 and 5 "
+                                         "(diagnostic job 46883162); v001 stays as evidence"},
                 "use": "hydrograph reference-panel exclusion input, and the formally published round-E "
                        "eligible count once reconciled with each cycle's checkpoint_flood_facts.json "
-                       "(reconcile_eligibility, published_round_e; Omri 2026-11-19, gate-4 Q3). The facts' "
-                       "n_eligible/eligible_fraction must equal it; reconcile before the panel is used.",
+                       "(reconcile_eligibility, published_round_e; Omri 2026-11-19, gate-4 Q3). Round E requires the "
+                       "same basins, not only the same count (Omri 2026-11-24): the same flood-eligible scored "
+                       "basins and, per scored basin, the same admitted-hour and flood-hour counts (counts_csv) as "
+                       "the facts (published_round_e.basins_agree); reconcile before the panel is used.",
                 "contract_checksum_sha256": table["contract_checksum_sha256"], "per_year": table["per_year"],
-                "inputs": "package observations (target variable only) inside each year's checkpoint window; "
-                          "no run directory, prediction or score",
+                "inputs": "package observations (target variable only) inside each year's checkpoint window and "
+                          "the package's gap timestamps; no run directory, prediction or score",
                 "flood_units": "target mm/h; D5(b) is scale-free (the scorer's facts use m^3/s = mm/h * area / 3.6)",
                 "provenance": dict(provenance)}
     manifest_path = out_dir / ELIGIBILITY_MANIFEST_NAME
@@ -1286,6 +1508,70 @@ def _read_eligibility_csv(csv_path: Path) -> list[dict[str, Any]]:
     return rows
 
 
+def eligibility_table_rule(eligibility_csv) -> dict[str, Any]:
+    """The admitted-hour rule of a written table, read from the manifest next
+    to it (``<csv stem>.manifest.json``), which must cite the CSV's name and
+    sha256. A manifest without ``admitted_hours`` (v001) admits every
+    finite-target hour (:data:`ADMITTED_FINITE`)."""
+    csv_path = Path(eligibility_csv)
+    manifest_path = csv_path.with_name(csv_path.stem + ".manifest.json")
+    manifest = _read_json(manifest_path, "eligibility manifest")
+    if manifest.get("csv") != csv_path.name or manifest.get("csv_sha256") != sha256_file(csv_path):
+        raise WyRotationScoringError(f"{manifest_path} does not describe {csv_path} (name or sha256 differ)")
+    return {"eligibility_version": manifest.get("eligibility_version"),
+            "admitted_hours": manifest.get("admitted_hours", ADMITTED_FINITE),
+            "seq_length": manifest.get("seq_length"), "gap_timestamps_sha256": manifest.get("gap_timestamps_sha256"),
+            "counts_csv": manifest.get("counts_csv"), "counts_csv_sha256": manifest.get("counts_csv_sha256"),
+            "manifest": manifest_path.name, "manifest_sha256": sha256_file(manifest_path)}
+
+
+def read_eligibility_counts(eligibility_csv) -> dict[tuple[str, int], tuple[int, int]]:
+    """``(STAID, water_year) -> (n_admitted, n_flood)`` from the counts file
+    the table's manifest cites, after checking its name and sha256."""
+    csv_path = Path(eligibility_csv)
+    rule = eligibility_table_rule(csv_path)
+    name = rule["counts_csv"]
+    if not isinstance(name, str) or Path(name).name != name:
+        raise WyRotationScoringError(f"{rule['manifest']} cites no per-basin counts file")
+    path = csv_path.with_name(name)
+    if not path.is_file() or sha256_file(path) != rule["counts_csv_sha256"]:
+        raise WyRotationScoringError(f"{path}: missing, or its sha256 differs from {rule['manifest']}")
+    lines = path.read_bytes().decode("utf-8").split("\n")
+    if lines[-1] != "" or lines[0] != ",".join(ELIGIBILITY_COUNTS_COLUMNS):
+        raise WyRotationScoringError(f"{path}: not an eligibility counts file (header {lines[0]!r})")
+    out: dict[tuple[str, int], tuple[int, int]] = {}
+    for line in lines[1:-1]:
+        f = line.split(",")
+        if len(f) != len(ELIGIBILITY_COUNTS_COLUMNS) or not (f[2].isdigit() and f[3].isdigit()):
+            raise WyRotationScoringError(f"{path}: malformed row {line!r}")
+        key = (f[0], int(f[1]))
+        if key in out:
+            raise WyRotationScoringError(f"{path}: duplicate row {key}")
+        out[key] = (int(f[2]), int(f[3]))
+    return out
+
+
+def require_history_valid_table(eligibility_csv, *, seq_length: Optional[int], what: str) -> dict[str, Any]:
+    """Refuse a table that admits other hours than NH evaluates: its rule must
+    be :data:`ADMITTED_HISTORY_VALID` and, when ``seq_length`` is given (the
+    run's input window), for that ``seq_length``. Returns the rule."""
+    rule = eligibility_table_rule(eligibility_csv)
+    if rule["admitted_hours"] != ADMITTED_HISTORY_VALID:
+        raise WyRotationScoringError(
+            f"{what}: {Path(eligibility_csv).name} admits {rule['admitted_hours']!r} hours, not the history-valid "
+            f"hours NH evaluates ({ADMITTED_HISTORY_VALID!r}); use {ELIGIBILITY_TABLE_NAME}")
+    if not isinstance(rule["seq_length"], int) or isinstance(rule["seq_length"], bool) or rule["seq_length"] < 1:
+        raise WyRotationScoringError(f"{what}: {rule['manifest']} records no valid seq_length")
+    if not rule["counts_csv"] or not rule["counts_csv_sha256"]:
+        raise WyRotationScoringError(f"{what}: {rule['manifest']} cites no per-basin counts file; round E "
+                                     "compares the table with the facts basin by basin")
+    if seq_length is not None and rule["seq_length"] != seq_length:
+        raise WyRotationScoringError(
+            f"{what}: the eligibility table assumes seq_length {rule['seq_length']}, the run has {seq_length}; a "
+            "run with another input window needs its own table version")
+    return rule
+
+
 def reconcile_eligibility(*, cycle_output_dir, eligibility_csv, project_root=None) -> dict[str, Any]:
     """Required step before the reference panel is used: diff the table's row
     for this cycle's checkpoint year against the cycle's scorer facts
@@ -1302,12 +1588,23 @@ def reconcile_eligibility(*, cycle_output_dir, eligibility_csv, project_root=Non
     this year that the scorer scores (not area-excluded, not explained-
     missing), over the population size, the facts' denominator. ``facts_agree``
     says whether the facts' ``n_eligible``/``eligible_fraction`` equal it, with
-    the same basin population on both sides. :func:`score_run_checkpoint_year`
-    refuses on disagreement when it is given the table."""
+    the same basin population on both sides. ``basins_agree`` (Omri,
+    2026-11-24) is the strict check that replaces the count-only one: the same
+    basins, and per scored basin the facts' admitted-hour and flood-hour
+    counts (``count_mismatches`` lists every scored basin whose counts in the
+    table's counts file differ). Two basins flipping in opposite directions
+    keep ``facts_agree`` true and make ``basins_agree`` false.
+    :func:`score_run_checkpoint_year` refuses unless ``basins_agree``, and
+    picks and the stage-B/C unlocks refuse a record without it.
+
+    Only a table that admits the history-valid hours NH evaluates (v002) is
+    reconciled; the record (schema 2) names the table's rule and seq_length,
+    and picks and the stage-B/C unlocks refuse an older record."""
     from .wy_rotation_split import ROTATION_TABLE_V001
 
     spec_sha = verify_spec_sha256(project_root)
     out_root, csv_path = Path(cycle_output_dir), Path(eligibility_csv)
+    rule = require_history_valid_table(csv_path, seq_length=None, what="round-E reconciliation")
     facts_path = out_root / FACTS_NAME
     facts = _read_json(facts_path, "Q98 facts")
     if facts.get("spec_sha256") != spec_sha:
@@ -1329,9 +1626,14 @@ def reconcile_eligibility(*, cycle_output_dir, eligibility_csv, project_root=Non
     t_flood = {b for b, r in table.items() if r["flood_eligible"]}
     eligible_not_scored = t_eligible - scored
     record = {
-        "schema": "flashnh_wy_rotation_eligibility_reconciliation", "schema_version": 1,
+        "schema": "flashnh_wy_rotation_eligibility_reconciliation",
+        "schema_version": RECONCILIATION_SCHEMA_VERSION,
         "scorer_version": SCORER_VERSION, "spec_sha256": spec_sha, "cycle": cycle, "water_year": wy,
         "eligibility_csv": csv_path.name, "eligibility_csv_sha256": sha256_file(csv_path),
+        "eligibility_manifest_sha256": rule["manifest_sha256"],
+        # the per-basin counts file itself (read_eligibility_counts below refuses a file with another sha256)
+        "counts_csv": rule["counts_csv"], "counts_csv_sha256": rule["counts_csv_sha256"],
+        "eligibility_admitted_hours": rule["admitted_hours"], "eligibility_seq_length": rule["seq_length"],
         "facts_sha256": sha256_file(facts_path), "facts_source_run_id": facts.get("source_run_id"),
         "basins_only_in_table": sorted(set(table) - population),
         "basins_only_in_facts": sorted(population - set(table)),
@@ -1339,18 +1641,45 @@ def reconcile_eligibility(*, cycle_output_dir, eligibility_csv, project_root=Non
                                       "other": sorted(eligible_not_scored - area)},
         "scored_not_table_eligible": sorted(scored - t_eligible),
         "flood_eligible_table_only": sorted(t_flood - flood),
+        # Omri 2026-11-24: the only allowed table-only flood basins, the scorer's own named area exclusions
+        "flood_eligible_table_only_area_excluded": sorted((t_flood - flood) & area),
         "flood_eligible_facts_only": sorted(flood - t_flood),
         "counts": {"table_eligible": len(t_eligible), "scored": len(scored), "table_flood_eligible": len(t_flood),
                    "facts_flood_eligible": len(flood)},
     }
+    counts = read_eligibility_counts(csv_path)
+    mismatches = []
+    for b in sorted(scored):
+        t_admitted, t_flood_hours = counts.get((b, wy), (None, None))
+        f_entry = facts["basins"].get(b, {})
+        if (t_admitted, t_flood_hours) != (f_entry.get("n_admitted"), f_entry.get("n_flood")):
+            mismatches.append({"STAID": b, "table_n_admitted": t_admitted, "facts_n_admitted": f_entry.get("n_admitted"),
+                               "table_n_flood": t_flood_hours, "facts_n_flood": f_entry.get("n_flood")})
+    record["count_mismatches"] = mismatches
     n_published = len(t_flood & scored)
     fraction = n_published / len(population)
+    facts_agree = (set(table) == population and facts.get("n_eligible") == n_published
+                   and facts.get("eligible_fraction") == fraction)
     record["published_round_e"] = {
         "n_eligible": n_published, "eligible_fraction": fraction,
         "low_eligibility_flag": fraction < MIN_ELIGIBLE_FRACTION,
         "definition": "table flood-eligible basins of this water year that the scorer scores, over the population",
-        "facts_agree": (set(table) == population and facts.get("n_eligible") == n_published
-                        and facts.get("eligible_fraction") == fraction)}
+        "facts_agree": facts_agree,
+        # Omri 2026-11-24: the same basins, not only the same count. A table flood-eligible basin in the
+        # facts' own area_excluded list (the table cannot see area exclusions) is not a disagreement (Omri
+        # accepted this exception 2026-11-24); every other table-only flood basin is.
+        "basins_agree": bool(facts_agree and not record["basins_only_in_table"]
+                             and not record["basins_only_in_facts"]
+                             and not record["table_eligible_not_scored"]["other"]
+                             and not record["scored_not_table_eligible"]
+                             and not (t_flood - flood - area) and not (flood - t_flood)
+                             and not mismatches),
+        "basins_agree_definition": (
+            "facts_agree, the table and the facts cover the same basins, no table-eligible basin is unscored "
+            "except for area, every scored basin is table-eligible, the flood-eligible basins are the same "
+            "(a table-only one must be in the facts' area_excluded list: flood_eligible_table_only_area_excluded), "
+            "and every scored basin has the facts' admitted-hour and "
+            "flood-hour counts (count_mismatches empty)")}
     _write_new(out_root / RECONCILIATION_NAME, record)
     return record
 

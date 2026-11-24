@@ -560,7 +560,9 @@ def _synthetic_unlock_files(base: Path, *, run_id: str, cycle: int, budget: int 
                        encoding="utf-8")
     evidence.write_text(json.dumps({"passed": True}), encoding="utf-8")
     reconciliation = out / sc.RECONCILIATION_NAME  # D1: the cycle's round-E reconciliation (synthetic)
-    reconciliation.write_text(json.dumps({"cycle": cycle, "published_round_e": {"facts_agree": True}}),
+    reconciliation.write_text(json.dumps({"cycle": cycle, "published_round_e": {"facts_agree": True, "basins_agree": True},
+                                          "schema_version": sc.RECONCILIATION_SCHEMA_VERSION,  # made against v002
+                                          "eligibility_admitted_hours": sc.ADMITTED_HISTORY_VALID}),
                               encoding="utf-8")
     reconciliation_sha = hashlib.sha256(reconciliation.read_bytes()).hexdigest()
     scores = out / run_id / sc.RUN_SCORES_NAME

@@ -21,6 +21,7 @@ plain numpy from the synthetic arrays, independently of the scorer.
 from __future__ import annotations
 
 import copy
+import hashlib
 import importlib.util
 import json
 import pickle
@@ -46,6 +47,9 @@ AREAS = {"01010101": 120.0, "02020202": 35.5, "03030303": 800.0}  # 04040404 has
 MISSING = "05050505"
 NO_NC = "04040404"
 SCORED = sorted(AREAS)
+# the synthetic package's forcing-gap file (one hour long before every window); a v002 table cites its sha256
+PKG_GAPS_BYTES = b'["2019-06-01T00:00:00Z"]'
+PKG_GAPS_SHA = hashlib.sha256(PKG_GAPS_BYTES).hexdigest()
 N_HOURS = 3000
 NAN_OBS_01 = (5, 17, 400)
 LAMBDAS = (0.5, 2.0, 8.0)
@@ -112,6 +116,8 @@ def _write_package(data_dir: Path, basins) -> None:
     reads only there): target[t] = 3.6 * qobs[t + 6] / area."""
     ts = data_dir / "time_series"
     ts.mkdir(parents=True, exist_ok=True)
+    (data_dir / "masks").mkdir(exist_ok=True)
+    (data_dir / sc.GAP_TIMESTAMPS_RELATIVE).write_bytes(PKG_GAPS_BYTES)
     dates = pd.date_range("2022-12-01 00:00", periods=400, freq="h")
     for basin in basins:
         rng = np.random.default_rng(int(basin[:2]) + 50)
@@ -140,11 +146,13 @@ def _write_receipts(nh_run_dir: Path, sealing, n_basins: int) -> None:
 
 def make_run(root: Path, contract_path: Path, *, name: str, lam: float = 0.0, epochs=EPOCHS, data_dir=None,
              results_basins=None, obs_edit=None, sim_edit=None, missing=(MISSING,), counts=None,
-             status="COMPLETE", cycle=1, is_canary=False, config_epochs=None) -> Path:
+             status="COMPLETE", cycle=1, is_canary=False, config_epochs=None, seq_length=120,
+             predict_last_n=1) -> Path:
     """One synthetic COMPLETE rotation run; returns its config dir (receipt +
     score-blind evidence). ``obs_edit``/``sim_edit`` are ``f(basin, epoch, arr)``.
     The run's budget is ``len(epochs)`` (receipt and config) unless
-    ``config_epochs`` overrides the config's."""
+    ``config_epochs`` overrides the config's. ``seq_length=None`` leaves it out
+    of the config, and ``predict_last_n=None`` likewise."""
     nh_run_dir = root / name / "runs" / "exp_1911_120000"
     nh_run_dir.mkdir(parents=True)
     if data_dir is None:
@@ -157,6 +165,10 @@ def make_run(root: Path, contract_path: Path, *, name: str, lam: float = 0.0, ep
               "epochs": len(epochs) if config_epochs is None else config_epochs}
     if lam:
         config["flashnh_magnitude_weight_lambda"] = lam
+    if seq_length is not None:
+        config["seq_length"] = seq_length
+    if predict_last_n is not None:
+        config["predict_last_n"] = predict_last_n
     (nh_run_dir / "config.yml").write_text(yaml.safe_dump(config), encoding="utf-8")
     sealing = nre.read_run_rotation_sealing(nh_run_dir)
     basins = list(results_basins) if results_basins is not None else [b for b in POP if b not in missing]
@@ -1106,9 +1118,41 @@ def _elig_target(basin: str) -> np.ndarray:
     return v
 
 
-def _write_elig_package(data_dir: Path, transform=None) -> Path:
+PACKAGE_START = pd.Timestamp("2020-10-14 00:00")
+SEQ = 120
+# the package's forcing-gap hours: one in WY2023 (120 issue hours lose their input window),
+# one long before the package (outside every timeline: ignored, as in NH)
+ELIG_GAPS = (pd.Timestamp("2023-03-01 12:00"), pd.Timestamp("2019-06-01 00:00"))
+
+
+def _history_valid(dates, gaps=ELIG_GAPS) -> np.ndarray:
+    """Independent history rule: issue hour t is valid iff its 120-hour input
+    window [t - 119 h, t] starts at or after the package's first hour and holds
+    no gap hour.
+
+    Assumption (review 2026-11-24): NH does not clip; it NaN-pads the warm-up
+    before the package's first hour (basedataset.py:440-447) and its own
+    timeline starts earlier (2020-10-09 01:00 in package v002). The clip equals
+    NH only because package v002's gap file lists the first hour
+    (2020-10-14 00:00, checked locally against masks/gap_timestamps.json,
+    sha256 93b58aa2...), so NH drops the same issue hours. The synthetic
+    ELIG_GAPS do not list it: this oracle mirrors the clip as the
+    conservative rule, and the production table records
+    ``package_first_hour_is_gap``; the round-E per-basin counts refuse a
+    table where the two would differ."""
+    dates = pd.DatetimeIndex(dates)
+    ok = np.asarray(dates - pd.Timedelta(hours=SEQ - 1) >= PACKAGE_START)
+    for g in gaps:
+        ok &= ~np.asarray((dates >= g) & (dates <= g + pd.Timedelta(hours=SEQ - 1)))
+    return ok
+
+
+def _write_elig_package(data_dir: Path, transform=None, gaps=ELIG_GAPS) -> Path:
     ts = data_dir / "time_series"
     ts.mkdir(parents=True, exist_ok=True)
+    gap_path = data_dir / "masks" / "gap_timestamps.json"
+    gap_path.parent.mkdir(parents=True, exist_ok=True)
+    gap_path.write_text(json.dumps([pd.Timestamp(g).strftime("%Y-%m-%dT%H:%M:%SZ") for g in gaps]), encoding="utf-8")
     for basin in ELIG_BASINS:
         if basin == E_NO_NC:
             continue
@@ -1131,17 +1175,22 @@ def elig_table(elig_pkg, contract_path):
     return sc.build_eligibility_table(split_contract=contract_path, data_dir=elig_pkg, basins=ELIG_BASINS)
 
 
-def _expected_elig_row(basin: str, wy: int) -> dict:
-    """Independent expectation: plain pandas/numpy on the synthetic arrays."""
+def _expected_elig_row(basin: str, wy: int, values=None, gaps=ELIG_GAPS, counts=False) -> dict:
+    """Independent expectation: plain pandas/numpy on the synthetic arrays
+    (``values``: the basin's target, default the standard fixture's), over the
+    finite AND history-valid issue hours (v002)."""
     if basin == E_NO_NC:
         return {"eligible": False, "flood_eligible": False, "reason": sc.NOT_SCORED_NO_SERIES}
-    s = pd.Series(_elig_target(basin), index=ELIG_DATES)
-    first = max(pd.Timestamp(f"{wy - 1}-10-01 00:00"), pd.Timestamp("2020-10-14 00:00"))
+    s = pd.Series(_elig_target(basin) if values is None else values, index=ELIG_DATES)
+    first = max(pd.Timestamp(f"{wy - 1}-10-01 00:00"), PACKAGE_START)
     last_issue = pd.Timestamp(f"{wy}-09-30 23:00") - pd.Timedelta(hours=6)
-    v = s.loc[first:last_issue].to_numpy()
-    v = v[np.isfinite(v)]
-    if v.size == 0:
+    s = s.loc[first:last_issue]
+    finite = np.isfinite(s.to_numpy())
+    if not finite.any():
         return {"eligible": False, "flood_eligible": False, "reason": sc.NOT_SCORED_MISSING}
+    v = s.to_numpy()[finite & _history_valid(s.index, gaps)]
+    if v.size == 0:
+        return {"eligible": False, "flood_eligible": False, "reason": sc.NOT_SCORED_NO_HISTORY_VALID}
     q98 = np.quantile(v, 0.98)
     n_flood = int((v >= q98).sum())
     reasons = []
@@ -1151,7 +1200,8 @@ def _expected_elig_row(basin: str, wy: int) -> dict:
         reasons.append("too_few_flood_hours")
     if n_flood / v.size > 0.05:
         reasons.append("flood_hour_fraction_above_cap")
-    return {"eligible": True, "flood_eligible": not reasons, "reason": ";".join(reasons)}
+    row = {"eligible": True, "flood_eligible": not reasons, "reason": ";".join(reasons)}
+    return dict(row, n_admitted=int(v.size), n_flood=n_flood) if counts else row
 
 
 def _row_view(rows) -> dict:
@@ -1183,6 +1233,17 @@ def test_eligibility_table_matches_an_independent_computation(elig_table):
     assert per["2021"]["checkpoint_window_utc"] == ["2020-10-01T00:00:00", "2021-09-30T23:00:00"]
     assert per["2021"]["rotation_cycle"] == 5 and per["2022"]["rotation_cycle"] == 1
     assert per["2025"]["low_eligibility_flag"] is (per["2025"]["n_flood_eligible"] / len(ELIG_BASINS) < 0.5)
+    # v002: the history rule per year (WY2021's warm-up is clipped at the package's first hour)
+    assert (elig_table["admitted_hours"], elig_table["seq_length"]) == (sc.ADMITTED_HISTORY_VALID, 120)
+    h21, h22, h23 = (per[y]["history_rule"] for y in ("2021", "2022", "2023"))
+    assert h21["warm_up_clipped_at_package_start"] and h21["timeline_first_utc"] == "2020-10-14T00:00:00"
+    assert h21["package_first_hour_is_gap"] is False  # the synthetic gaps do not list it (package v002's do)
+    assert h21["n_history_invalid_issue_hours"] == SEQ - 1 and h21["n_gap_hours_in_timeline"] == 0
+    assert not h22["warm_up_clipped_at_package_start"] and h22["n_history_invalid_issue_hours"] == 0
+    assert h23["n_gap_hours_in_timeline"] == 1 and h23["n_history_invalid_issue_hours"] == SEQ
+    full21 = next(r for r in rows if (r["STAID"], r["water_year"]) == (E_FULL, 2021))
+    assert full21["n_admitted"] == _expected_elig_row(E_FULL, 2021, counts=True)["n_admitted"]
+    assert full21["n_admitted"] == h21["n_issue_hours"] - (SEQ - 1)  # E_FULL is finite everywhere
 
 
 def test_eligibility_never_reads_outside_the_year_window_or_past_the_cap(tmp_path, contract_path, elig_table):
@@ -1206,7 +1267,9 @@ def test_eligibility_never_reads_outside_the_year_window_or_past_the_cap(tmp_pat
 
 
 def test_eligibility_shares_the_scorers_definitions(monkeypatch, tmp_path, elig_pkg, contract_path, elig_table):
-    # eligible <=> the explained-missing count of the run gate is > 0 (same reader)
+    # eligible <=> the explained-missing count of the run gate is > 0 (same reader). The G1 count ignores
+    # the history rule; this fixture has no basin-year whose finite hours are all history-invalid (that
+    # case is test_eligibility_a_basin_year_without_a_history_valid_hour_is_not_eligible)
     sealings = sc._eligibility_sealings(contract_path)
     got = _row_view(elig_table["rows"])
     with_nc = [b for b in ELIG_BASINS if b != E_NO_NC]
@@ -1274,11 +1337,22 @@ def test_eligibility_csv_sha256_manifest_and_write_once(tmp_path, elig_table):
     assert "reference-panel exclusion input" in manifest["use"] and "reconcile_eligibility" in manifest["use"]
     assert "published round-E" in manifest["use"]
     assert manifest["per_year"] == json.loads(json.dumps(elig_table["per_year"]))
+    # v002: the admitted-hour rule, its input window and the gap file it read
+    assert csv.name == "wy_rotation_eligibility_v002.csv"
+    assert Path(written["manifest"]).name == "wy_rotation_eligibility_v002.manifest.json"
+    assert manifest["eligibility_version"] == "wy_rotation_eligibility_v002"
+    assert manifest["admitted_hours"] == sc.ADMITTED_HISTORY_VALID and manifest["seq_length"] == 120
+    assert "own table version" in manifest["seq_length_note"]
+    assert manifest["gap_timestamps"] == "masks/gap_timestamps.json"
+    assert manifest["gap_timestamps_sha256"] == elig_table["gap_timestamps_sha256"]
+    assert manifest["supersedes"]["table"] == "wy_rotation_eligibility_v001.csv"
+    assert manifest["supersedes"]["admitted_hours"] == sc.ADMITTED_FINITE
+    assert sc.eligibility_table_rule(csv)["admitted_hours"] == sc.ADMITTED_HISTORY_VALID
     # an identical rerun is a no-op; different content is refused
     assert sc.write_eligibility_table(elig_table, out, provenance={"note": "synthetic"}) == written
     changed = copy.deepcopy(elig_table)
-    changed["rows"][0]["eligible"] = not changed["rows"][0]["eligible"]
-    changed["rows"][0]["flood_eligible"] = False
+    i = next(i for i, r in enumerate(changed["rows"]) if r["eligible"])  # counts stay consistent
+    changed["rows"][i]["flood_eligible"] = not changed["rows"][i]["flood_eligible"]
     with pytest.raises(sc.WyRotationScoringError, match="written once"):
         sc.write_eligibility_table(changed, out, provenance={"note": "synthetic"})
     assert csv.read_bytes() == data
@@ -1309,10 +1383,204 @@ def test_eligibility_only_command_line(monkeypatch, tmp_path, contract_path, eli
     assert not outside.exists()
 
 
+# --------------------------------------------------------------------------- v002: history-valid admitted hours
+
+CROSS_FIRST = pd.Timestamp("2022-10-01 00:00")   # the first WY2023 issue hour
+CROSS_GAP = CROSS_FIRST + pd.Timedelta(hours=100)
+
+
+def _cross_values(basin, v):
+    """E_FULL's WY2023 is finite only at its first 2,560 issue hours (distinct
+    values): Q98 then has 52 flood hours, just above the 50-hour minimum."""
+    if basin == E_FULL:
+        keep = (ELIG_DATES >= CROSS_FIRST) & (ELIG_DATES < CROSS_FIRST + pd.Timedelta(hours=2560))
+        v[(ELIG_WY == 2023) & ~keep] = np.nan
+    return v
+
+
+def test_eligibility_a_forcing_gap_pushes_a_basin_below_the_flood_hour_minimum(tmp_path, contract_path):
+    """The rule change in one basin-year: one gap hour removes 120 issue hours
+    (its input-window shadow), Q98 is recomputed on the 2,440 left, and the
+    basin falls from 52 to 49 flood hours: eligible, but no longer flood-eligible."""
+    def build(name, gaps):
+        table = sc.build_eligibility_table(split_contract=contract_path, basins=[E_FULL],
+                                           data_dir=_write_elig_package(tmp_path / name, _cross_values, gaps))
+        return next(r for r in table["rows"] if r["water_year"] == 2023), table["per_year"]["2023"]["history_rule"]
+
+    values = _cross_values(E_FULL, _elig_target(E_FULL))
+    before, _ = build("before", ELIG_GAPS)
+    after, rule = build("after", ELIG_GAPS + (CROSS_GAP,))
+    exp_before = _expected_elig_row(E_FULL, 2023, values=values, counts=True)
+    exp_after = _expected_elig_row(E_FULL, 2023, values=values, gaps=ELIG_GAPS + (CROSS_GAP,), counts=True)
+    assert (before["n_admitted"], before["n_flood"]) == (exp_before["n_admitted"], exp_before["n_flood"]) == (2560, 52)
+    assert (after["n_admitted"], after["n_flood"]) == (exp_after["n_admitted"], exp_after["n_flood"]) == (2440, 49)
+    assert before["eligible"] and before["flood_eligible"] and before["reasons"] == []
+    assert after["eligible"] and not after["flood_eligible"] and after["reasons"] == [sc.INELIGIBLE_TOO_FEW]
+    assert rule["n_gap_hours_in_timeline"] == 2 and rule["n_history_invalid_issue_hours"] == 2 * SEQ
+
+
+def _flip_values(basin, v):
+    """E_FULL: WY2024 finite at 10 hours from 2024-01-10 00:00 only; WY2021
+    finite only at its first 119 issue hours (all inside the warm-up)."""
+    if basin == E_FULL:
+        t24 = pd.Timestamp("2024-01-10 00:00")
+        v[(ELIG_WY == 2024) & ~((ELIG_DATES >= t24) & (ELIG_DATES < t24 + pd.Timedelta(hours=10)))] = np.nan
+        v[(ELIG_WY == 2021) & ~(ELIG_DATES < PACKAGE_START + pd.Timedelta(hours=SEQ - 1))] = np.nan
+    return v
+
+
+def test_eligibility_a_basin_year_without_a_history_valid_hour_is_not_eligible(tmp_path, contract_path):
+    """``eligible`` changes too: finite targets whose input windows all hold a
+    gap hour (WY2024) or start before the package (WY2021's warm-up) are hours
+    NH never evaluates, so the basin-year is not eligible."""
+    def view(name, gaps):
+        table = sc.build_eligibility_table(split_contract=contract_path, basins=[E_FULL],
+                                           data_dir=_write_elig_package(tmp_path / name, _flip_values, gaps))
+        return _row_view(table["rows"])
+
+    values = _flip_values(E_FULL, _elig_target(E_FULL))
+    gap24 = (pd.Timestamp("2024-01-10 00:00"),)
+    no_gap, with_gap = view("no_gap", ELIG_GAPS), view("gap", ELIG_GAPS + gap24)
+    assert no_gap[(E_FULL, 2024)]["eligible"] and not no_gap[(E_FULL, 2024)]["flood_eligible"]
+    assert with_gap[(E_FULL, 2024)] == {"eligible": False, "flood_eligible": False,
+                                        "reason": sc.NOT_SCORED_NO_HISTORY_VALID}
+    for wy in ELIG_YEARS:
+        assert no_gap[(E_FULL, wy)] == _expected_elig_row(E_FULL, wy, values=values), wy
+        assert with_gap[(E_FULL, wy)] == _expected_elig_row(E_FULL, wy, values=values, gaps=ELIG_GAPS + gap24), wy
+    assert no_gap[(E_FULL, 2021)]["reason"] == with_gap[(E_FULL, 2021)]["reason"] == sc.NOT_SCORED_NO_HISTORY_VALID
+
+
+def test_eligibility_gap_file_must_exist_and_lie_on_the_hourly_grid(tmp_path, contract_path):
+    from src.baseline.validity_mask import ValidityMaskError
+
+    pkg = _write_elig_package(tmp_path / "no_file")
+    (pkg / "masks" / "gap_timestamps.json").unlink()
+    with pytest.raises(sc.WyRotationScoringError, match="gap timestamps artifact not found"):
+        sc.build_eligibility_table(split_contract=contract_path, data_dir=pkg, basins=[E_FULL])
+    off_grid = ELIG_GAPS + (pd.Timestamp("2023-03-01 12:30"),)  # inside WY2023's timeline: refused, as in NH
+    with pytest.raises(ValidityMaskError, match="outside the supplied timeline"):
+        sc.build_eligibility_table(split_contract=contract_path, basins=[E_FULL],
+                                   data_dir=_write_elig_package(tmp_path / "off_grid", gaps=off_grid))
+    far = ELIG_GAPS + (pd.Timestamp("2019-06-01 00:30"),)       # outside every timeline: ignored, as in NH
+    table = sc.build_eligibility_table(split_contract=contract_path, basins=[E_FULL],
+                                       data_dir=_write_elig_package(tmp_path / "far", gaps=far))
+    assert all(r["eligible"] for r in table["rows"])
+
+
+def test_write_eligibility_table_refuses_a_table_of_other_admitted_hours(tmp_path):
+    rows = [{"STAID": E_FULL, "water_year": 2022, "eligible": True, "flood_eligible": True, "reasons": []}]
+    for change in ({"admitted_hours": sc.ADMITTED_FINITE}, {"seq_length": 240}, {"gap_timestamps_sha256": None}):
+        with pytest.raises(sc.WyRotationScoringError, match="history-valid hours for seq_length 120 only"):
+            sc.write_eligibility_table(dict(_elig_rows(rows), **change), tmp_path / "out", provenance={})
+    assert not (tmp_path / "out").exists()
+
+
+def _as_v001_manifest(csv, drop=("eligibility_version", "admitted_hours", "admitted_hours_definition",
+                                 "seq_length", "seq_length_note", "gap_timestamps", "gap_timestamps_sha256",
+                                 "supersedes")) -> None:
+    """Rewrite a table's manifest without the v002 rule fields (as v001's)."""
+    path = Path(csv).with_name(Path(csv).stem + ".manifest.json")
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps({k: v for k, v in manifest.items() if k not in drop}), encoding="utf-8")
+
+
+def test_scoring_refuses_a_v001_table_or_another_seq_length_before_any_file(tmp_path, contract_path):
+    d = make_run(tmp_path, contract_path, name="base", epochs=(1,))
+    out = tmp_path / "scores"
+    v001 = Path(_cycle1_table(tmp_path / "a", flood_02=True))
+    _as_v001_manifest(v001)
+    with pytest.raises(sc.WyRotationScoringError, match="admits 'finite_target' hours, not the history-valid"):
+        sc.score_run_checkpoint_year(config_dir=d, population=POP, cycle_output_dir=out, budget_epochs=1,
+                                     eligibility_csv=v001)
+    no_seq = Path(_cycle1_table(tmp_path / "b", flood_02=True))
+    _as_v001_manifest(no_seq, drop=("seq_length",))
+    with pytest.raises(sc.WyRotationScoringError, match="records no valid seq_length"):
+        sc.score_run_checkpoint_year(config_dir=d, population=POP, cycle_output_dir=out, budget_epochs=1,
+                                     eligibility_csv=no_seq)
+    table = _cycle1_table(tmp_path / "c", flood_02=True)
+    d240 = make_run(tmp_path, contract_path, name="l240", epochs=(1,), seq_length=240)
+    with pytest.raises(sc.WyRotationScoringError, match="assumes seq_length 120, the run has 240"):
+        sc.score_run_checkpoint_year(config_dir=d240, population=POP, cycle_output_dir=out, budget_epochs=1,
+                                     eligibility_csv=table)
+    d_none = make_run(tmp_path, contract_path, name="noseq", epochs=(1,), seq_length=None)
+    with pytest.raises(sc.WyRotationScoringError, match="config has no integer seq_length"):
+        sc.score_run_checkpoint_year(config_dir=d_none, population=POP, cycle_output_dir=out, budget_epochs=1,
+                                     eligibility_csv=table)
+    assert not out.exists()
+    # a manifest that does not describe the CSV is refused too
+    other = Path(_cycle1_table(tmp_path / "d", flood_02=False))
+    v001.with_name(v001.stem + ".manifest.json").write_bytes(
+        other.with_name(other.stem + ".manifest.json").read_bytes())
+    with pytest.raises(sc.WyRotationScoringError, match="does not describe"):
+        sc.eligibility_table_rule(v001)
+
+
+def test_reconciliation_refuses_a_v001_table_before_writing(cycle, tmp_path):
+    import shutil
+    out = tmp_path / "cycle_out"
+    out.mkdir()
+    shutil.copy2(cycle["out"] / sc.FACTS_NAME, out / sc.FACTS_NAME)
+    csv = _cycle1_table(tmp_path, flood_02=True)
+    _as_v001_manifest(csv)
+    with pytest.raises(sc.WyRotationScoringError, match="round-E reconciliation: .* not the history-valid"):
+        sc.reconcile_eligibility(cycle_output_dir=out, eligibility_csv=csv)
+    assert not (out / sc.RECONCILIATION_NAME).exists()
+
+
+def test_reconciliation_record_names_the_tables_rule(cycle, tmp_path):
+    import shutil
+    out = tmp_path / "cycle_out"
+    out.mkdir()
+    shutil.copy2(cycle["out"] / sc.FACTS_NAME, out / sc.FACTS_NAME)
+    csv = _cycle1_table(tmp_path, flood_02=True)
+    rec = sc.reconcile_eligibility(cycle_output_dir=out, eligibility_csv=csv)
+    assert rec["schema_version"] == sc.RECONCILIATION_SCHEMA_VERSION == 2
+    assert (rec["eligibility_admitted_hours"], rec["eligibility_seq_length"]) == (sc.ADMITTED_HISTORY_VALID, 120)
+    manifest = Path(csv).with_name(Path(csv).stem + ".manifest.json")
+    assert rec["eligibility_manifest_sha256"] == sc.sha256_file(manifest)
+
+
+@pytest.mark.parametrize("edit", ["schema_1", "finite_rule"])
+def test_picks_and_unlocks_refuse_a_reconciliation_made_against_a_v001_table(tmp_path, contract_path, edit):
+    """The write-once v001 cycle folders: their reconciliation (schema 1, a
+    table of every finite-target hour) issues no pick and no unlock; the cycle
+    is rescored into a new output folder."""
+    out = tmp_path / "scores"
+    d = make_run(tmp_path, contract_path, name="base", epochs=(1,))
+    s = score(d, out, budget=1)
+    path = out / sc.RECONCILIATION_NAME
+    rec = json.loads(path.read_text(encoding="utf-8"))
+    if edit == "schema_1":
+        rec = {k: v for k, v in rec.items() if not k.startswith("eligibility_") or k.startswith("eligibility_csv")}
+        rec["schema_version"] = 1
+    else:
+        rec["eligibility_admitted_hours"] = sc.ADMITTED_FINITE
+    path.write_text(json.dumps(rec), encoding="utf-8")
+    match = "not made against a history-valid eligibility table"
+    with pytest.raises(sc.WyRotationScoringError, match=match):
+        picks(1, [s], out, budget=1)
+    with pytest.raises(sc.WyRotationScoringError, match=match):
+        sc.unlock_stage_b(config_dir=d, run_scores_path=spath(out, s), budget_epochs=1)
+    with pytest.raises(sc.WyRotationScoringError, match=match):
+        sc.unlock_stage_c(cycle=1, cycle_output_dir=out, flashnh_run_id=s["run_id"], budget_epochs=1)
+    assert not (out / sc.PICKS_TEMPLATE.format(family="base")).exists()
+
+
 # --------------------------------------------------------------------------- R5: table vs cycle facts reconciliation
 
 def _elig_rows(rows):
-    return {"rows": rows, "per_year": {}, "contract_checksum_sha256": "0" * 64}
+    """A hand-made v002 table: history-valid hours for seq_length 120, built
+    from the synthetic package's gap file. A row without counts gets the
+    standard fixture's: a scored basin's admitted and flood hours (the facts'),
+    0/0 otherwise."""
+    filled = []
+    for r in rows:
+        if "n_admitted" not in r:
+            e = expected_basin(r["STAID"], 0.0, 1) if r["STAID"] in SCORED and r["eligible"] else None
+            r = dict(r, n_admitted=e["n_admitted"] if e else 0, n_flood=e["n_flood"] if e else 0)
+        filled.append(r)
+    return {"rows": filled, "per_year": {}, "contract_checksum_sha256": "0" * 64,
+            "admitted_hours": sc.ADMITTED_HISTORY_VALID, "seq_length": 120, "gap_timestamps_sha256": PKG_GAPS_SHA}
 
 
 def test_reconciliation_records_every_difference_between_table_and_facts(cycle, tmp_path):
@@ -1344,12 +1612,16 @@ def test_reconciliation_records_every_difference_between_table_and_facts(cycle, 
     assert rec["table_eligible_not_scored"] == {"area_excluded": [NO_NC], "other": [MISSING]}
     assert rec["scored_not_table_eligible"] == []
     assert rec["flood_eligible_table_only"] == ["03030303", NO_NC]
+    # only the scorer's own area-excluded basin is excused; 03 is not, so the check fails
+    assert rec["flood_eligible_table_only_area_excluded"] == [NO_NC]
     assert rec["flood_eligible_facts_only"] == ["02020202"]
     assert rec["counts"] == {"table_eligible": 5, "scored": 3, "table_flood_eligible": 3, "facts_flood_eligible": 2}
     # Q3: published = table flood-eligible and scored (01, 03): 2, as in the facts, but a basin outside the
     # facts' population is in the table, so the two do not agree
-    published = {k: rec["published_round_e"][k] for k in ("n_eligible", "eligible_fraction", "facts_agree")}
-    assert published == {"n_eligible": 2, "eligible_fraction": 2 / 5, "facts_agree": False}
+    published = {k: rec["published_round_e"][k]
+                 for k in ("n_eligible", "eligible_fraction", "facts_agree", "basins_agree")}
+    assert published == {"n_eligible": 2, "eligible_fraction": 2 / 5, "facts_agree": False, "basins_agree": False}
+    assert rec["count_mismatches"] == []
     on_disk = json.loads((out / sc.RECONCILIATION_NAME).read_text(encoding="utf-8"))
     assert on_disk == json.loads(json.dumps(rec))
     # written once: an identical rerun is a no-op, another table is refused
@@ -1360,15 +1632,21 @@ def test_reconciliation_records_every_difference_between_table_and_facts(cycle, 
         sc.reconcile_eligibility(cycle_output_dir=out, eligibility_csv=other["csv"])
 
 
-def _cycle1_table(tmp_path, *, flood_02: bool) -> Path:
+def _cycle1_table(tmp_path, *, flood_02: bool, flood_03: bool = False, counts=None) -> Path:
     """A WY2022 table for a fresh cycle-1 baseline (facts: scored 01/02/03,
-    flood-eligible 01/02, 04 area-excluded, 05 explained-missing)."""
+    flood-eligible 01/02, 04 area-excluded, 05 explained-missing).
+    ``counts``: {basin: (n_admitted, n_flood)} overriding the facts'."""
+    counts = counts or {}
+
     def row(staid, eligible, flood, reasons=()):
-        return {"STAID": staid, "water_year": 2022, "eligible": eligible, "flood_eligible": flood,
-                "reasons": list(reasons)}
+        r = {"STAID": staid, "water_year": 2022, "eligible": eligible, "flood_eligible": flood,
+             "reasons": list(reasons)}
+        if staid in counts:
+            r["n_admitted"], r["n_flood"] = counts[staid]
+        return r
     rows = [row("01010101", True, True),
             row("02020202", True, flood_02, () if flood_02 else [sc.INELIGIBLE_TOO_FEW]),
-            row("03030303", True, False, [sc.INELIGIBLE_TOO_FEW]),
+            row("03030303", True, flood_03, () if flood_03 else [sc.INELIGIBLE_TOO_FEW]),
             row(NO_NC, True, True),                       # area-excluded by the scorer: not in the count
             row(MISSING, False, False, [sc.NOT_SCORED_MISSING])]
     return sc.write_eligibility_table(_elig_rows(rows), tmp_path / "elig", provenance={"note": "synthetic"})["csv"]
@@ -1378,10 +1656,18 @@ def test_round_e_scoring_agrees_with_the_published_table(tmp_path, contract_path
     """Q3 (Omri, 2026-11-19): the table is the published count; the facts agree."""
     d = make_run(tmp_path, contract_path, name="base", epochs=(1,))
     out = tmp_path / "scores"
+    csv = Path(_cycle1_table(tmp_path, flood_02=True))
     s = sc.score_run_checkpoint_year(config_dir=d, population=POP, cycle_output_dir=out, budget_epochs=1,
-                                     eligibility_csv=_cycle1_table(tmp_path, flood_02=True))
+                                     eligibility_csv=csv)
     rec = json.loads((out / sc.RECONCILIATION_NAME).read_text(encoding="utf-8"))
+    # the record names the counts file itself, not only the manifest
+    assert rec["counts_csv"] == sc.ELIGIBILITY_COUNTS_NAME
+    assert rec["counts_csv_sha256"] == sc.sha256_file(csv.with_name(sc.ELIGIBILITY_COUNTS_NAME))
     assert rec["published_round_e"]["facts_agree"] is True and rec["published_round_e"]["n_eligible"] == 2
+    assert rec["published_round_e"]["basins_agree"] is True and rec["count_mismatches"] == []
+    # NO_NC is flood-eligible in the table only, and allowed: the scorer excludes it for area
+    assert rec["flood_eligible_table_only"] == [NO_NC] and rec["table_eligible_not_scored"]["area_excluded"] == [NO_NC]
+    assert rec["flood_eligible_table_only_area_excluded"] == [NO_NC]  # listed separately (Omri 2026-11-24)
     facts = json.loads((out / sc.FACTS_NAME).read_text(encoding="utf-8"))
     assert (facts["n_eligible"], facts["eligible_fraction"]) == (2, 2 / 5)
     assert s["round_e_reconciliation_sha256"] == sc.sha256_file(out / sc.RECONCILIATION_NAME)
@@ -1468,14 +1754,158 @@ def test_reconciliation_refuses_a_table_that_does_not_match_its_sidecar(cycle, t
     rows = [{"STAID": "01010101", "water_year": 2022, "eligible": True, "flood_eligible": True, "reasons": []}]
     written = sc.write_eligibility_table(_elig_rows(rows), tmp_path / "elig", provenance={})
     csv = Path(written["csv"])
-    csv.write_bytes(csv.read_bytes().replace(b"True,True", b"True,False"))
-    with pytest.raises(sc.WyRotationScoringError, match="does not match its sidecar"):
+    original = csv.read_bytes()
+    csv.write_bytes(original.replace(b"True,True", b"True,False"))
+    # v002: the manifest's csv_sha256 catches the edit first; the sidecar check stays behind it
+    with pytest.raises(sc.WyRotationScoringError, match="does not describe"):
         sc.reconcile_eligibility(cycle_output_dir=out, eligibility_csv=csv)
     assert not (out / sc.RECONCILIATION_NAME).exists()
+    with pytest.raises(sc.WyRotationScoringError, match="does not match its sidecar"):
+        sc._read_eligibility_csv(csv)
+    csv.write_bytes(original)
     (out / sc.FACTS_NAME).unlink()
     with pytest.raises(sc.WyRotationScoringError, match="cannot read Q98 facts"):
         sc.reconcile_eligibility(cycle_output_dir=out, eligibility_csv=csv)
 
+
+# --------------------------------------------------------------------------- 2026-11-24: same basins, not only the same count
+
+def _refused_before_any_score_file(out: Path) -> dict:
+    assert (out / sc.FACTS_NAME).is_file() and not list(out.rglob(sc.RUN_SCORES_NAME))
+    assert not list(out.rglob("per_basin_epoch*.json"))
+    return json.loads((out / sc.RECONCILIATION_NAME).read_text(encoding="utf-8"))
+
+
+def test_two_basins_flipping_in_opposite_directions_are_refused(tmp_path, contract_path):
+    """Omri 2026-11-24: 02 loses flood eligibility in the table and 03 gains
+    it; the published count (2) still equals the facts', so the count-only
+    check agrees, but the basins differ and nothing is scored."""
+    d = make_run(tmp_path, contract_path, name="base", epochs=(1,))
+    out = tmp_path / "scores"
+    with pytest.raises(sc.WyRotationScoringError, match="round E: the table and the facts disagree basin by basin"):
+        sc.score_run_checkpoint_year(config_dir=d, population=POP, cycle_output_dir=out, budget_epochs=1,
+                                     eligibility_csv=_cycle1_table(tmp_path, flood_02=False, flood_03=True))
+    rec = _refused_before_any_score_file(out)
+    pub = rec["published_round_e"]
+    assert (pub["n_eligible"], pub["facts_agree"], pub["basins_agree"]) == (2, True, False)
+    assert rec["flood_eligible_table_only"] == ["03030303", NO_NC] and rec["flood_eligible_facts_only"] == ["02020202"]
+    assert rec["flood_eligible_table_only_area_excluded"] == [NO_NC]
+    assert rec["count_mismatches"] == []
+
+
+@pytest.mark.parametrize("which", ["admitted", "flood"])
+def test_a_scored_basin_with_other_hour_counts_is_refused(tmp_path, contract_path, which):
+    """Same basins and labels, but the table counted one more admitted (or
+    flood) hour for 01 than the scorer: refused, and the record names it."""
+    e = expected_basin("01010101", 0.0, 1)
+    n_adm, n_fl = e["n_admitted"] + (which == "admitted"), e["n_flood"] + (which == "flood")
+    d = make_run(tmp_path, contract_path, name="base", epochs=(1,))
+    out = tmp_path / "scores"
+    with pytest.raises(sc.WyRotationScoringError, match=r"1 basin\(s\) with other hour counts"):
+        sc.score_run_checkpoint_year(
+            config_dir=d, population=POP, cycle_output_dir=out, budget_epochs=1,
+            eligibility_csv=_cycle1_table(tmp_path, flood_02=True, counts={"01010101": (n_adm, n_fl)}))
+    rec = _refused_before_any_score_file(out)
+    assert (rec["published_round_e"]["facts_agree"], rec["published_round_e"]["basins_agree"]) == (True, False)
+    assert rec["count_mismatches"] == [{"STAID": "01010101", "table_n_admitted": n_adm,
+                                        "facts_n_admitted": e["n_admitted"], "table_n_flood": n_fl,
+                                        "facts_n_flood": e["n_flood"]}]
+
+
+def test_the_table_carries_per_basin_counts_bound_by_its_manifest(tmp_path, cycle):
+    import shutil
+    csv = Path(_cycle1_table(tmp_path, flood_02=True))
+    manifest = json.loads(csv.with_name(csv.stem + ".manifest.json").read_text(encoding="utf-8"))
+    counts_path = csv.with_name(sc.ELIGIBILITY_COUNTS_NAME)
+    assert manifest["counts_csv"] == sc.ELIGIBILITY_COUNTS_NAME
+    assert manifest["counts_csv_sha256"] == sc.sha256_file(counts_path)
+    assert tuple(manifest["counts_columns"]) == sc.ELIGIBILITY_COUNTS_COLUMNS
+    # the main table keeps its five columns (the reference panel reads exactly those)
+    assert csv.read_text(encoding="utf-8").splitlines()[0].count(",") == 4
+    e = expected_basin("01010101", 0.0, 1)
+    got = sc.read_eligibility_counts(csv)
+    assert got[("01010101", 2022)] == (e["n_admitted"], e["n_flood"]) and got[(MISSING, 2022)] == (0, 0)
+    out = tmp_path / "cycle_out"
+    out.mkdir()
+    shutil.copy2(cycle["out"] / sc.FACTS_NAME, out / sc.FACTS_NAME)
+    # an edited counts file is refused before any record is written
+    original = counts_path.read_bytes()
+    edited = original.replace(f"01010101,2022,{e['n_admitted']},".encode(),
+                              f"01010101,2022,{e['n_admitted'] + 1},".encode())
+    assert edited != original
+    counts_path.write_bytes(edited)
+    with pytest.raises(sc.WyRotationScoringError, match="sha256 differs"):
+        sc.reconcile_eligibility(cycle_output_dir=out, eligibility_csv=csv)
+    counts_path.write_bytes(original)
+    # a manifest that cites no counts file is refused
+    _as_v001_manifest(csv, drop=("counts_csv", "counts_csv_sha256", "counts_columns"))
+    with pytest.raises(sc.WyRotationScoringError, match="cites no per-basin counts file"):
+        sc.reconcile_eligibility(cycle_output_dir=out, eligibility_csv=csv)
+    assert not (out / sc.RECONCILIATION_NAME).exists()
+
+
+def test_counts_file_refuses_inconsistent_rows(tmp_path):
+    def row(**kw):
+        return dict({"STAID": E_FULL, "water_year": 2022, "eligible": True, "flood_eligible": True, "reasons": [],
+                     "n_admitted": 100, "n_flood": 5}, **kw)
+    for bad in (row(n_flood=101), row(n_admitted=-1), row(n_admitted=True),
+                row(eligible=False, flood_eligible=False, reasons=[sc.NOT_SCORED_MISSING])):
+        with pytest.raises(sc.WyRotationScoringError, match="counts"):
+            sc.write_eligibility_table(_elig_rows([bad]), tmp_path / "out", provenance={})
+    assert not (tmp_path / "out").exists()
+
+
+def test_picks_and_unlocks_refuse_a_record_without_basin_agreement(tmp_path, contract_path):
+    out = tmp_path / "scores"
+    d = make_run(tmp_path, contract_path, name="base", epochs=(1,))
+    s = score(d, out, budget=1)
+    path = out / sc.RECONCILIATION_NAME
+    rec = json.loads(path.read_text(encoding="utf-8"))
+    rec["published_round_e"]["basins_agree"] = False
+    path.write_text(json.dumps(rec), encoding="utf-8")
+    body = json.loads(spath(out, s).read_text(encoding="utf-8"))
+    body["round_e_reconciliation_sha256"] = sc.sha256_file(path)  # cite the edited record: only the flag fails
+    spath(out, s).write_text(json.dumps(body), encoding="utf-8")
+    s = dict(s, round_e_reconciliation_sha256=body["round_e_reconciliation_sha256"])
+    match = "agree basin by basin"
+    with pytest.raises(sc.WyRotationScoringError, match=match):
+        picks(1, [s], out, budget=1)
+    with pytest.raises(sc.WyRotationScoringError, match=match):
+        sc.unlock_stage_b(config_dir=d, run_scores_path=spath(out, s), budget_epochs=1)
+    with pytest.raises(sc.WyRotationScoringError, match=match):
+        sc.unlock_stage_c(cycle=1, cycle_output_dir=out, flashnh_run_id=s["run_id"], budget_epochs=1)
+    assert not (out / sc.PICKS_TEMPLATE.format(family="base")).exists()
+
+
+@pytest.mark.parametrize("damage", ["other", "missing"])
+def test_scoring_refuses_a_run_whose_gap_file_is_not_the_tables(tmp_path, contract_path, damage):
+    """Fix 3 (2026-11-24): the table is valid only for the gap file it was
+    built from; the run's package must hold the same one."""
+    pkg = tmp_path / "pkg"
+    _write_package(pkg, AREAS)
+    gaps = pkg / sc.GAP_TIMESTAMPS_RELATIVE
+    if damage == "other":
+        gaps.write_bytes(b'["2019-06-01T01:00:00Z"]')
+    else:
+        gaps.unlink()
+    d = make_run(tmp_path, contract_path, name="base", epochs=(1,), data_dir=pkg)
+    out = tmp_path / "scores"
+    match = "differs from the gap file the eligibility table was built" if damage == "other" else "is missing"
+    with pytest.raises(sc.WyRotationScoringError, match=match):
+        sc.score_run_checkpoint_year(config_dir=d, population=POP, cycle_output_dir=out, budget_epochs=1,
+                                     eligibility_csv=_cycle1_table(tmp_path, flood_02=True))
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("value", [None, 2, True])
+def test_scoring_refuses_a_run_that_does_not_predict_one_hour_per_window(tmp_path, contract_path, value):
+    """Fix 4 (2026-11-24): the history rule assumes predict_last_n 1."""
+    d = make_run(tmp_path, contract_path, name="base", epochs=(1,), predict_last_n=value)
+    out = tmp_path / "scores"
+    with pytest.raises(sc.WyRotationScoringError, match="predict_last_n is .*, not 1"):
+        sc.score_run_checkpoint_year(config_dir=d, population=POP, cycle_output_dir=out, budget_epochs=1,
+                                     eligibility_csv=_cycle1_table(tmp_path, flood_02=True))
+    assert not out.exists()
 
 # --------------------------------------------------------------------------- R7: write-once against a concurrent writer
 
