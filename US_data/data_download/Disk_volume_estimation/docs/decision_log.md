@@ -2,6 +2,31 @@
 
 # Decision Log
 
+## 2026-11-25 — WY-rotation arm-2 checkpoint picks (magnitude-weighted NSE loss), all five cycles — record only
+
+**Decision (Omri, 2026-11-25: "I've read the report. Otherwise, all accepted and we can move on.").** The arm-2 stage-B checkpoint picks are the v002 picks below: one NSE pick and one flood pick per cycle, chosen over 36 candidates (λ ∈ {0.5, 2, 8} × 12 epochs) with the unchanged procedure (highest checkpoint-year median NSE; lowest checkpoint-year median Q98 flood error; ties to the earliest epoch, then the smallest λ; no pick was tied). Pick-file sha256 prefixes: c1 a5014d96…, c2 53e73e91…, c3 03c1229a…, c4 2c404be7…, c5 0e407ad5…. Draft: `.scratch_local/wy_rotation_arm2_picks_v002/DECISION_LOG_DRAFT_arm2_picks_v002.md` (supersedes the arm-2 section of the baseline v002 draft).
+
+**Run.** Moriah array 46908620 (glacier, 5 tasks, all COMPLETED exit 0 in 1 h 07 min–1 h 43 min), pushed master 4242c7c, scorer `wy_rotation_scoring_v002`, no code change. Each cycle scored its three arm-2 runs on the checkpoint year only, into `wy_rotation_scores_v002_magw/`, against sha-checked byte-identical copies of the baseline v002 flood facts, round-E record and baseline score file (the baseline folder was only read). The binding check and per-epoch G4 check passed; the round-E record equals job 46897633's before and after. Not read: assessment years, WY2026, the spatial holdout, California. Nothing unlocked; W&B not used.
+
+| Cycle (checkpoint WY) | NSE pick: baseline → arm 2 | Flood pick: baseline → arm 2 |
+|---|---|---|
+| 1 (2022) | epoch 10 → epoch 12, λ 0.5 (budget edge) | epoch 4 → epoch 4, λ 8 |
+| 2 (2023) | epoch 2 → epoch 8, λ 0.5 | epoch 7 → epoch 11, λ 8 (budget edge) |
+| 3 (2024) | epoch 1 → epoch 7, λ 0.5 | epoch 8 → epoch 11, λ 8 (budget edge) |
+| 4 (2025) | epoch 11 (budget edge) → epoch 8, λ 0.5 | epoch 6 → epoch 8, λ 2 |
+| 5 (2021) | epoch 11 (budget edge) → epoch 11, λ 0.5 (budget edge) | epoch 5 → epoch 5, λ 8 |
+
+- Labels (labels only; nothing rerun): arm-2 NSE rule "possibly budget-limited" (cycles 1, 5) and λ 0.5, the grid's low end, in all five cycles; arm-2 flood rule "possibly budget-limited" (cycles 2, 3) and λ 8, the grid's high end, in four of five; baseline NSE rule "possibly budget-limited" (cycles 4, 5); baseline flood rule not flagged.
+- Omri's reading of the λ-edge flags: expected ("that makes sense to me and we expected such behavior"), not a defect of the grid. Arm 2 is meant to answer (a) whether pushing the model toward floods improves the flood metrics and (b) what that costs in general skill.
+- Evidence: `.scratch_local/wy_rotation_arm2_picks_v002/` (`PICKS.md`, `evidence/`).
+
+**Left open (not decided here).**
+1. The 12-epoch budget: "possibly budget-limited" is now on 3 of 4 rules (baseline NSE, arm-2 NSE, arm-2 flood). Keep 12 epochs and report the flags, or a longer budget (new compute). Should be settled before any assessment-year score is seen.
+2. The λ range {0.5, 2, 8}: whether it is wide enough for (a) and (b). Widening it is a search-space change and new compute.
+3. Stage C (assessment-year scoring) and its unlocks need their own go.
+
+**Strongest argument against (recorded).** Every pick rests on one seed per run, and nothing here measures run-to-run noise in the checkpoint-year score. Arm 2 picks from 36 candidates against the baseline's 12, so noise has three times as many chances to win, which can favour arm 2 on selection alone. 6 of the 10 arm-2 picks sit at the λ-grid edge (4 of them also at the budget edge), and 2 of the 10 baseline picks at the budget edge, so the true best may lie outside what was searched. A baseline-vs-arm-2 comparison answering (a) and (b) should account for this and not read the picks themselves as evidence for either answer.
+
 ## 2026-11-24 — WY-rotation baseline checkpoint picks redone for all five cycles with eligibility table v002 — record only
 
 **Decision (Omri, 2026-11-24: "Yes, re-pick"; baseline only).** The baseline (plain NSE loss) checkpoint picks for stage B are the v002 picks below. The v001 picks (job 46870524) are superseded and stay on disk as evidence. Draft: `.scratch_local/wy_rotation_baseline_picks_v002/DECISION_LOG_DRAFT_baseline_picks_v002.md`.

@@ -1,6 +1,6 @@
 # Flash-NH Current State
 
-## Water-year rotation: both arms trained (baseline 5 runs, arm 2 15 runs, all G4-checked); reference panel frozen; eligibility table rebuilt (v002, history-valid hours only); baseline checkpoint-year picks done for all five cycles; arm-2 picks running; no assessment-year score exists (2026-11-24)
+## Water-year rotation: both arms trained (baseline 5 runs, arm 2 15 runs, all G4-checked); reference panel frozen; eligibility table v002; checkpoint-year picks done and accepted for both arms; assessment-year scoring (stage C) built, uncommitted, awaiting review; no assessment-year score exists (2026-11-25)
 
 **User decision (2026-11-11).** The water-year rotation PROPOSED on 2026-10-22 (below) is adopted: five cycles over WY2021-WY2025 with the P19 120 h baseline, checkpoint choice on all 2,307 development basins, a flood-aware checkpoint pick reported for every arm, the unchanged 12-epoch / 50k-update budget, WY2026 as the protected test year, and a second magnitude-weighted-loss arm whose specification must be approved before any rotation score is seen. Full entry, cycle table and gates: `docs/decision_log.md` (2026-11-11).
 
@@ -40,7 +40,11 @@ Decisions Q1-Q3 and A-D: decision-log 2026-11-19. Decision C (acknowledgement fl
 
 **Baseline checkpoint-year picks (stage B): done for all five cycles (job 46898940, 4242c7c, scorer v002; decision-log 2026-11-24).** NSE pick / flood pick by cycle: c1 (WY2022) epoch 10 / 4; c2 (WY2023) 2 / 7; c3 (WY2024) 1 / 8; c4 (WY2025) 11 / 6; c5 (WY2021) 11 / 5. Cycles 3-4 reproduce the v001 picks byte for byte. The NSE pick sits at the 12-epoch budget edge in 2 of 5 cycles, so it carries the "possibly budget-limited" label; the flood pick is not flagged. **Open, waiting on Omri:** accept the label with 12 epochs, or a longer budget (new compute). Context: the like-for-like held-out loss is flat over epochs 1-12 in every cycle (−5% to +3%; report section 6b, https://claude.ai/artifact/LPdDv27aQXzgkqsJQeuczL). Evidence: `.scratch_local/wy_rotation_baseline_picks_v002/` (`PICKS.md`). Superseded: v001 partial picks (job 46870524).
 
-**Arm-2 checkpoint-year picks: running (Omri's go, 2026-11-24).** Moriah job 46908620 (5 tasks, one per cycle, 3 λ runs each), launched from 4242c7c into `.scratch_local/wy_rotation_arm2_picks_v002/`. All five tasks passed their launch checks. Owner: session "WY-rotation eligibility rebuild" (`local_b5cce8cf…`). Report waits for Omri.
+**Arm-2 checkpoint-year picks (stage B): done and accepted (job 46908620, 4242c7c, scorer v002; decision-log 2026-11-25).** 36 candidates per cycle (λ ∈ {0.5, 2, 8} × 12 epochs), procedure unchanged. NSE pick / flood pick by cycle: c1 epoch 12 λ0.5 / 4 λ8; c2 8 λ0.5 / 11 λ8; c3 7 λ0.5 / 11 λ8; c4 8 λ0.5 / 8 λ2; c5 11 λ0.5 / 5 λ8. NSE picks sit at the low λ edge in 5/5 cycles, flood picks at the high edge in 4/5 (Omri: expected). "Possibly budget-limited" now on 3 of 4 rules (baseline NSE, arm-2 NSE, arm-2 flood). Evidence: `.scratch_local/wy_rotation_arm2_picks_v002/` (`PICKS.md`).
+
+**Assessment-year scoring (stage C): built, NOT committed, NOT launched (2026-11-25).** New `src/baseline/wy_rotation_assessment.py`, `tests/test_wy_rotation_assessment.py` (30 synthetic tests), scripts and a Moriah array job (cycles 1-5, ~15-22 GPU-h) prepared but not submitted; the only change to committed code is three keyword-only arguments on `reconcile_eligibility` (`src/baseline/wy_rotation_scoring.py`, uncommitted, defaults unchanged). All 499 WY-rotation tests pass; the full suite has 103 failures attributed to Windows paths/locking/HEAD checks and 9 to the dirty tree (not verified after commit). No real assessment-year value read. Review packet: `.scratch_local/review_packets/20261125_wy_rotation_stage_c/`; design draft with open questions Q1-Q14: `DECISION_LOG_DRAFT_stage_c_scoring.md` there. Owner: session `local_2db25bf8…`.
+
+**W&B checkpoint-year upload (stage B display): proposed, not built.** The lock and allowed-value list exist; the uploader that sends the score files to `flashnh-wy-rotation` does not.
 
 **Presentation list (pre-registration of how rotation results are shown): draft published, awaiting Omri's choices.** Synthetic-data illustration: https://claude.ai/artifact/MrPPmBQYPg6eUSutyLvcHT (`.scratch_local/control_20261122/presentation_list/`). Must be agreed before any assessment-year score is computed.
 
@@ -48,14 +52,15 @@ Decisions Q1-Q3 and A-D: decision-log 2026-11-19. Decision C (acknowledgement fl
 
 **Event threshold decided (decision-log 2026-11-19).** E5 (5% of the Saharia 2017 envelope) is primary and the only line used in decisions. E2 (2%) and L_train (Q98 over the cycle's training years) are secondary. All nine counting parameters are confirmed. Evidence: observed-only count job 46791118 (COMPLETED); `.scratch_local/event_threshold_design_20261119/`.
 
-**Pushed.** Code through 4242c7c is on origin/master. Moriah is at 4242c7c.
+**Pushed.** Code through 4242c7c is on origin/master. Moriah is at 4242c7c. Docs commits after it (9932e8d and later) are local only.
 
 **Follow-up.** The panel file still cites the v001 table (`configs/wy_rotation_reference_panel_v001.json:486`); its basin selection is unchanged by v002.
 
 **Next.**
-1. Presentation list: Omri's choices on rows R1-R3 (walkthrough session `local_f05a1f3e…`), then record it, before any assessment-year score (stage C).
-2. Arm-2 picks: review the report next to the baseline picks.
-3. Budget label on the NSE pick: Omri's decision (keep 12 epochs or a longer budget).
+1. Epoch budget and λ range: Omri's decision (keep 12 epochs and {0.5, 2, 8} and report the flags, or new compute) — before any assessment-year score is seen.
+2. Presentation list: Omri's choices on rows R1-R3 (walkthrough session `local_f05a1f3e…`), then record it.
+3. Stage C: `/review-packet` on `.scratch_local/review_packets/20261125_wy_rotation_stage_c/`, Omri's answers to Q1-Q14 (Q1 presentation-list gate, Q2 test outputs in real run folders), then commit, push and launch.
+4. Omri reads `docs/configuration_lineage.md` (uncommitted).
 
 The spatial holdout, California and WY2026 stay sealed, and job 45625077's test outputs stay unopened.
 

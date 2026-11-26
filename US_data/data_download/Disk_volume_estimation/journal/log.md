@@ -2,6 +2,13 @@
 
 Format: date, 3-5 lines (did / output links / tomorrow). Written by `/eod`.
 
+## 2026-11-25 (Wed) (written Thu morning)
+- Short slots only. Arm-2 checkpoint picks done (job 46908620, all 5 tasks COMPLETED) and accepted by Omri: NSE picks all at λ 0.5, flood picks at λ 8 in 4 of 5 cycles, as expected; "possibly budget-limited" now on 3 of 4 rules. Evidence: `.scratch_local/wy_rotation_arm2_picks_v002/PICKS.md`; decision-log entry 2026-11-25.
+- Assessment-year scoring (stage C) built and tested on synthetic data only: 30 new tests, all 499 WY-rotation tests pass. Not committed, Moriah job not submitted, no real assessment-year value read. Review packet: `.scratch_local/review_packets/20261125_wy_rotation_stage_c/`.
+- Waiting on Omri: epoch budget and λ range (keep and report, or new compute); presentation-list rows R1-R3; stage-C questions Q1-Q14 after a `/review-packet`; reading `docs/configuration_lineage.md`. W&B checkpoint-year upload proposed, not built. The day was not closed at the time.
+- Tomorrow (Thu 11-26): budget/λ decision, presentation list, then the stage-C review gate and launch.
+- Scheduled: all-day personal event Thu-Fri (marked free); a few focused hours available Thu.
+
 ## 2026-11-24 (Tue)
 - Eligibility table rebuilt (v002): it now counts only the hours NeuralHydrology actually evaluates (no data gap in the 120 h input window), and the scorer's check against it now requires the same basins. The rebuild was reviewed by a fresh Claude (PASS after fixes). Committed and pushed as 4242c7c. Check job 46897633 passed in all five cycles. Evidence: `.scratch_local/wy_rotation_eligibility_v002/`.
 - Baseline checkpoint picks redone for all five cycles (job 46898940): NSE picks at epochs 10/2/1/11/11 and flood picks at 4/7/8/6/5. The NSE pick reaches the budget edge in 2 of 5 cycles, so it carries the "possibly budget-limited" label. The held-out loss on the same footing is flat over the 12 epochs (report: https://claude.ai/artifact/LPdDv27aQXzgkqsJQeuczL). Evidence: `.scratch_local/wy_rotation_baseline_picks_v002/PICKS.md`.
