@@ -876,6 +876,14 @@ def _load_cycle_run_scores(path, out_root: Path) -> tuple[dict[str, Any], str]:
     return s, digest
 
 
+def pick_candidates(rule: str, run_scores: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The candidate list :func:`pick_checkpoint` sees for one pick rule: every
+    (run, epoch) of ``run_scores`` with its curve value for ``rule``. Used by
+    :func:`make_arm_picks` and by stage C's stale-pick re-derivation."""
+    return [{"epoch": int(e), "lambda": float(s["lambda"]), "value": c[_CURVE_KEY[rule]], "run_id": s["run_id"]}
+            for s in run_scores for e, c in s["curves"].items()]
+
+
 def make_arm_picks(*, cycle: int, run_scores_paths: Sequence, cycle_output_dir, project_root=None,
                    budget_epochs: int = DEFAULT_BUDGET_EPOCHS) -> dict[str, Any]:
     """Both picks of one arm of one cycle, written once to
@@ -922,20 +930,16 @@ def make_arm_picks(*, cycle: int, run_scores_paths: Sequence, cycle_output_dir, 
         if list(s["gates"]["G3_area_excluded"]) != list(facts["area_excluded"]):
             raise WyRotationScoringError(f"G3 {s['run_id']}: area-exclusion list differs across arms")
 
-    def candidates(rule, subset):
-        return [{"epoch": int(e), "lambda": float(s["lambda"]), "value": c[_CURVE_KEY[rule]], "run_id": s["run_id"]}
-                for s in subset for e, c in s["curves"].items()]
-
     picks = {}
     for rule in PICK_RULES:
-        p = pick_checkpoint(candidates(rule, run_scores), rule=rule, budget_epochs=budget_epochs)
+        p = pick_checkpoint(pick_candidates(rule, run_scores), rule=rule, budget_epochs=budget_epochs)
         p["run_id"] = next(s["run_id"] for s in run_scores if float(s["lambda"]) == p["lambda"])
         picks[rule] = p
     per_lambda = {}
     if family == "magw":
         for s in run_scores:
             per_lambda[f"{float(s['lambda']):g}"] = {
-                rule: pick_checkpoint(candidates(rule, [s]), rule=rule, budget_epochs=budget_epochs)
+                rule: pick_checkpoint(pick_candidates(rule, [s]), rule=rule, budget_epochs=budget_epochs)
                 for rule in PICK_RULES}
     record = {
         "schema": "flashnh_wy_rotation_checkpoint_picks", "schema_version": 1, "scorer_version": SCORER_VERSION,
@@ -1572,7 +1576,9 @@ def require_history_valid_table(eligibility_csv, *, seq_length: Optional[int], w
     return rule
 
 
-def reconcile_eligibility(*, cycle_output_dir, eligibility_csv, project_root=None) -> dict[str, Any]:
+def reconcile_eligibility(*, cycle_output_dir, eligibility_csv, project_root=None, facts_name: str = FACTS_NAME,
+                          output_name: str = RECONCILIATION_NAME,
+                          water_year_role: str = "checkpoint") -> dict[str, Any]:
     """Required step before the reference panel is used: diff the table's row
     for this cycle's checkpoint year against the cycle's scorer facts
     (``checkpoint_flood_facts.json``) and write the differences once, as
@@ -1599,17 +1605,32 @@ def reconcile_eligibility(*, cycle_output_dir, eligibility_csv, project_root=Non
 
     Only a table that admits the history-valid hours NH evaluates (v002) is
     reconciled; the record (schema 2) names the table's rule and seq_length,
-    and picks and the stage-B/C unlocks refuse an older record."""
+    and picks and the stage-B/C unlocks refuse an older record.
+
+    Stage C (additive, 2026-11-25): ``water_year_role="assessment"`` reconciles
+    the cycle's assessment-year facts (``facts_name``, period ``test``) against
+    the table's row for the cycle's assessment year and writes ``output_name``;
+    the record then also names the role and the facts file. The caller must
+    have checked that the cycle's test-period sealing equals the sealing the
+    table used for that year. With the defaults nothing changes."""
     from .wy_rotation_split import ROTATION_TABLE_V001
 
+    if water_year_role not in ("checkpoint", "assessment"):
+        raise WyRotationScoringError(f"unknown water_year_role {water_year_role!r}")
     spec_sha = verify_spec_sha256(project_root)
     out_root, csv_path = Path(cycle_output_dir), Path(eligibility_csv)
     rule = require_history_valid_table(csv_path, seq_length=None, what="round-E reconciliation")
-    facts_path = out_root / FACTS_NAME
+    facts_path = out_root / facts_name
     facts = _read_json(facts_path, "Q98 facts")
     if facts.get("spec_sha256") != spec_sha:
         raise WyRotationScoringError(f"{facts_path} was not written under the frozen spec")
-    cycles = {c.cycle: c.checkpoint_wy for c in ROTATION_TABLE_V001}
+    if water_year_role == "assessment":
+        if facts.get("period") != ASSESSMENT_PERIOD:
+            raise WyRotationScoringError(f"{facts_path}: period {facts.get('period')!r}, not the assessment period "
+                                         f"{ASSESSMENT_PERIOD!r}")
+        cycles = {c.cycle: c.assessment_wy for c in ROTATION_TABLE_V001}
+    else:
+        cycles = {c.cycle: c.checkpoint_wy for c in ROTATION_TABLE_V001}
     cycle = facts.get("cycle")
     if cycle not in cycles:
         raise WyRotationScoringError(f"{facts_path}: unknown cycle {cycle!r}")
@@ -1680,7 +1701,10 @@ def reconcile_eligibility(*, cycle_output_dir, eligibility_csv, project_root=Non
             "(a table-only one must be in the facts' area_excluded list: flood_eligible_table_only_area_excluded), "
             "and every scored basin has the facts' admitted-hour and "
             "flood-hour counts (count_mismatches empty)")}
-    _write_new(out_root / RECONCILIATION_NAME, record)
+    if water_year_role != "checkpoint":
+        record["water_year_role"] = water_year_role
+        record["facts_file"] = facts_name
+    _write_new(out_root / output_name, record)
     return record
 
 
