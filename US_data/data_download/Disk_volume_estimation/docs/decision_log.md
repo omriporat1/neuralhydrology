@@ -2,6 +2,76 @@
 
 # Decision Log
 
+## 2026-11-26 — WY-rotation presentation list v001 fixed before any assessment-year score — record only
+
+**Decision (Omri, 2026-11-24 to 2026-11-26, in chat, one row at a time).** Omri fixed how the water-year rotation results will be shown, choosing each of the 23 rows of the presentation-list proposal (R1-R6, P1a-P6b) before any assessment-year score exists. The agreed list is frozen as:
+
+- File: `.scratch_local/control_20261124/presentation_choices/rotation_presentation_list_v001.md`
+- sha256: `75b50375340b8c8a98fc593a38dfaa0bc2650fd5f3527ae4a667cf2eb09f9205` (14,756 bytes)
+- Row-by-row record with reasons and arguments against: `CHOICES.md` in the same folder.
+
+This is a display decision only. It changes no metric, comparison, population, pick rule, statistic or seed in `docs/wy_rotation_metric_spec_v001.md`. The withdrawn pass/fail verdict (2026-11-18) stays withdrawn.
+
+**What the list fixes (main points).**
+- **Direction.** On every difference axis, up or right = arm 2 better. This includes the quiet-hours guard, which is shown as |PBIAS below Q98, baseline| − |same, arm 2|: the spec's Δ|PBIAS| with its sign flipped for display, as each caption says. Omri on the guard axis: "why not flip the quiet hours axis such that it would fit the layout of the NSE?", then "Flip everywhere".
+- **Main text.** The flood-pick comparison (C1) and the NSE-pick comparison (C2) side by side (R1: "option B is better"). Six items:
+  1. Distribution curves
+  2. Five maps, with an interactive switch and a static grid
+  3. Group breakdowns: area × flashiness, macro-region, GAGES-II reference, dryness, snow; plus a "who is in which group" reference map
+  4. Two-panel gain vs cost scatter (ΔNSE and quiet-hours)
+  5. A 2×2 weighting-strength figure
+  6. The per-cycle consistency plot
+- **Reference scales.** The former tolerances (−0.02 NSE, 5 pp) appear only as small rulers on the axes, never as lines across panels (P5c). Omri: "c seems slightly better to me but it's really not a big deal".
+- **Years.** No figure marks WY2024-25 differently. Omri: "Drop everywhere". The S-years sensitivity checks are unchanged.
+- **Tests.** The main text stays descriptive, with no p-values. The appendix holds one fixed table of group tests (R6), with Omri's added request: within-group bootstrap p-values, one permutation test per grouping that keeps a basin's years together, and Holm correction. The caption says these p-values are still somewhat too small because neighbouring basins share weather, and that they decide nothing.
+- **Small groups.** All groups are drawn; groups under 30 basins are shown hollow with a dashed interval (P3c).
+
+**Changes from the proposal page.**
+- R1: main text holds C1 and C2, not C1 only.
+- R2 was revised during P4a to flip the guard sign.
+- R5, P1c and P6b: the WY2024-25 marking was dropped everywhere.
+- R6: appendix tests were added.
+- P2a: five maps.
+- P3a: snow grouping and reference maps added.
+- P3b: five-year-mean flashiness copy added to the appendix.
+- P3c: groups under 30 basins drawn hollow.
+- P4a: two cost panels.
+- P4c: interactive pick switch; the static main text shows C1 only. This is the one exception to R1.
+- P5a: 2×2 layout.
+- P5c: rulers instead of lines.
+
+**Evidence.** No results were used. Every option was illustrated with synthetic data only. No assessment-year, WY2026, spatial-holdout or California data was opened or computed in this session.
+
+**Strongest argument against (recorded).**
+- **Flipping the guard sign** makes every figure read the same way, but a reader checking a figure against the spec must negate the sign. The fixed caption mitigates this but cannot remove it.
+- **C1 and C2 side by side** roughly doubles the main-text panel count and invites reading the NSE pick as co-primary. The spec keeps C1 primary.
+- **The appendix group tests** are many correlated tests with spatially dependent basins. Even with Holm correction and a basin-block bootstrap they understate the uncertainty, and a reader may treat a corrected p < 0.05 as a finding despite the caption.
+- **Dropping the WY2024-25 marking** means a reader cannot see from the main figures whether those two years drive the result. Only the S-years appendix copies show it.
+
+**Proposed follow-up (review question Q1, not decided here).** Pin the list by its sha256, so the results-figure job refuses to run unless `rotation_presentation_list_v001.md` with exactly the hash above is present. Any later display change would then need a new version (v002) and a new log entry, which keeps the figures fixed before scores are seen.
+
+**Build-time notes.**
+- The USGS HUC02 boundary file is not in the project. Omri approved downloading it at build time (2026-11-26: "downloading the USGS HUC02 boundary file is approved"). The fallback, if the download fails, is a union of basin outlines.
+- 5 development basins have no HydroATLAS dryness value. Omri approved listing them in a caption note, not grouping them (2026-11-26).
+- The figure job itself is not built and nothing has been launched.
+
+## 2026-11-26 — WY-rotation: keep the 12-epoch budget and λ ∈ {0.5, 2, 8}; report the edge flags
+
+**Decision (Omri, 2026-11-26: "So yes, keep as is and report the flags, and let's move on").** The training budget stays at 12 epochs and the arm-2 λ grid stays {0.5, 2, 8}. No new training runs. The "budget edge" and "λ-grid edge" flags of the 2026-11-22 baseline picks and the 2026-11-25 arm-2 picks are kept as labels and reported with the stage-C results. This closes items 1 and 2 under "Left open" in the 2026-11-25 entry. It is settled before any assessment-year score exists (none does).
+
+**Evidence (checkpoint-year scores only, already accepted).** Figure `.scratch_local/control_20261126/budget_lambda/budget_lambda_curves.png` (data `curves.json`, from `.scratch_local/wy_rotation_arm2_picks_v002/evidence/scores/`): median NSE and median Q98 flood error at every epoch, for the baseline and the three arm-2 runs, in each of the five cycles.
+- Budget: after epoch 2-3 the curves move up and down without a lasting rise. Neighbouring epochs differ by about 0.03-0.05 NSE, which is larger than any drift, so picks at epochs 11-12 are where the wiggle peaks, not evidence of continued improvement. The one slow rise is λ 8's NSE in cycles 1-2; λ 8 is never the NSE pick.
+- λ: from λ 0.5 to λ 8 the median NSE drops by about 0.1-0.4, while flood error improves by only about 0.02-0.08 and is nearly flat between λ 2 and λ 8. A larger λ would most likely cost more general skill for little flood gain. The baseline acts as λ = 0, so the low end is covered; the NSE pick at λ 0.5 in all five cycles is the expected cost of any flood weighting.
+- Omri's reading: the pattern repeats across the five cycles (different training and checkpoint years), so the flat epoch curves are not a one-off.
+
+**Observation recorded with it.** Within one cycle the four runs move together from epoch to epoch (correlation of epoch-to-epoch changes: median 0.62 for NSE, 0.44 for flood error, 30 run pairs, more than 90% positive), while across cycles the same correlation is about zero (−0.20, 0.08). All four runs in a cycle use the same seed (seedA967139), so they most likely see the same batch order and dropout masks and end each epoch in a similar place. Consequence: within-cycle comparisons share this noise, which makes arm-vs-arm differences sharper; but within-cycle agreement is not evidence that results are robust to the seed.
+
+**Implementation note.** Stage C should pin the budget at 12 in the job rather than rely on the default (review gate 2026-11-26, blocker B2 hardening).
+
+**Strongest argument against (recorded).** Every run is one seed, and nothing measures seed-to-seed spread at a given epoch. "Flat" means flat within that noise: the figure shows no clear gain from training longer, not that there is nothing to gain. Consistency across cycles supports the shape of the curves, not the exact epoch or λ each pick landed on.
+
+**For the 2 Dec meeting with Efrat:** show the figure.
+
 ## 2026-11-25 — WY-rotation arm-2 checkpoint picks (magnitude-weighted NSE loss), all five cycles — record only
 
 **Decision (Omri, 2026-11-25: "I've read the report. Otherwise, all accepted and we can move on.").** The arm-2 stage-B checkpoint picks are the v002 picks below: one NSE pick and one flood pick per cycle, chosen over 36 candidates (λ ∈ {0.5, 2, 8} × 12 epochs) with the unchanged procedure (highest checkpoint-year median NSE; lowest checkpoint-year median Q98 flood error; ties to the earliest epoch, then the smallest λ; no pick was tied). Pick-file sha256 prefixes: c1 a5014d96…, c2 53e73e91…, c3 03c1229a…, c4 2c404be7…, c5 0e407ad5…. Draft: `.scratch_local/wy_rotation_arm2_picks_v002/DECISION_LOG_DRAFT_arm2_picks_v002.md` (supersedes the arm-2 section of the baseline v002 draft).
