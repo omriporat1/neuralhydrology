@@ -2,6 +2,35 @@
 
 # Decision Log
 
+## 2026-11-26 — WY-rotation stage C: assessment-year scoring built to Omri's answers, committed (7648426), run on all five cycles, checked, comparison launched (2026-11-29) — record only
+
+**Decision (Omri, 2026-11-26, answers relayed by the control session to the build session).** Stage C scores only the epochs that stages A/B picked, on each cycle's assessment water year (NeuralHydrology's `test` period), and compares the arms over the five cycles without a verdict. Answers to the stage-C questions:
+
+| Q | Answer |
+|---|---|
+| B1 | The presentation list v001 (decision-log 2026-11-26) is the agreed list; a tracked byte copy is `docs/wy_rotation_presentation_list_v001.md` (sha256 `75b50375…9205`, 14,756 bytes). |
+| B2 | 12-epoch budget and λ {0.5, 2, 8} are final; flags are labels; `--budget-epochs 12` is pinned in the job. |
+| Q1 | (c): the presentation list is always required; its sha256 is pinned in the scorer, driver, job and submit script, checked on the login and compute nodes, and recorded in every output. |
+| Q2 | (a): accept and record. NeuralHydrology writes `test/` folders into the real run folders; `verify_score_blind_run` flags them afterwards, which is expected. |
+| Q5 | The bootstrap resamples all 2,307 population basins (spec §4c + erratum 2026-11-17); 2,000 resamples, years kept together, seed 20261115. |
+| Q6 | Both counts are reported and named: "k/5 sign agrees" (the spec's) and "cycles on better side". |
+| Q3, Q4, Q7–Q14 | As built (design and options: `.scratch_local/wy_rotation_assessment_v001/DECISION_LOG_DRAFT_stage_c_scoring.md`). Q8: 12 h wall limit, ~15–22 GPU-h estimated. |
+| Review fixes | S2 (below-Q98 bias guard in the headline), S3 (staging folder; refused attempts set aside, never deleted), S4, N1 (picked epochs derived from the pick roles), N2, N3 (shared `pick_candidates`), N5a (compute node checks the commit is on origin/master). N4 skipped as agreed. |
+
+**Code.** Commit 7648426 (pushed with 9932e8d, d65d375, e899c6e; Moriah at 7648426): `src/baseline/wy_rotation_assessment.py`, its tests, five scripts, the tracked presentation list; `reconcile_eligibility` gains three keyword-only arguments with unchanged defaults. Tests: stage C 36 passed; all WY-rotation 505 passed, 2 skipped.
+
+**Run.** Moriah array 46935449 (catfish-04/05, L4), cycles 1–5, submitted 2026-11-26 ~17:25 local; all five COMPLETED exit 0 between 2026-11-26 23:15 and 2026-11-27 03:03 (5 h 50 min – 9 h 38 min per cycle, above the 3–4.5 h estimate; within the 12 h limit). Each `out/cycle<k>/` holds `inputs/`, `scores/` and its evaluation log; no staging or failed-attempt folders. The run took longer than estimated because NeuralHydrology reloads all 2,307 basins for every checkpoint in the test period (no in-memory reuse as in validation), one basin at a time; the three tasks sharing catfish-05 were slowest.
+
+**Checks (2026-11-29).** Evidence copied to `.scratch_local/wy_rotation_assessment_v001/evidence_job46935449/` (114 sha256 values match Moriah). A local check (`checks/stage_c_evidence_checks.json`) passed all 38 checks on each of the 5 cycles: commit, preflight, pinned presentation-list and eligibility-table sha256, picked epochs = evaluated epochs, same 2,307-basin population, scored + explained-missing + area-excluded = 2,307 for every role, no non-finite predictions, reconciliation with no mismatches. A read-only CPU recheck (job 46965202) reran the score-blind check on all 20 runs: the only new finding is the expected `test/` folder (Q2), holding exactly the scored epochs with sealing receipts and no metric files.
+
+**Comparison launched (2026-11-29).** Job 46965448 (glacier CPU), submitted once at EXPECTED_COMMIT 7648426 after a manual duplicate check; RUNNING at the early poll. Results are reported as numbers only, per presentation list v001, with no verdict. Build-session draft: `.scratch_local/wy_rotation_assessment_v001/DECISION_LOG_DRAFT_stage_c_launch.md`.
+
+Not read in building or launching: WY2026, the spatial holdout, California. The assessment years were read only inside the job.
+
+**Known gap (not fixed).** `scripts/wy_rotation_assessment_submit.sh` passes its "a stage-C job is already queued" check silently when `squeue` is missing; the launch wrapper made the check itself both times. A fix needs a new commit. Optional, for any future test-period scoring: cache loaded data or use DataLoader workers (not needed now).
+
+**Strongest argument against (recorded).** The presentation-list sha check proves that a file existed before the scores, not that it was agreed; the real protection is the review gate plus a deliberate manual launch. Writing `test/` folders into the real run folders means the score-blind checkpoint-year check can no longer be re-run on these runs as they are; a shadow copy would have kept it re-runnable at the cost of disk and complexity.
+
 ## 2026-11-26 — WY-rotation presentation list v001 fixed before any assessment-year score — record only
 
 **Decision (Omri, 2026-11-24 to 2026-11-26, in chat, one row at a time).** Omri fixed how the water-year rotation results will be shown, choosing each of the 23 rows of the presentation-list proposal (R1-R6, P1a-P6b) before any assessment-year score exists. The agreed list is frozen as:

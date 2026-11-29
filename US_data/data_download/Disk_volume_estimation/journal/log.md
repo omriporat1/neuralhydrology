@@ -2,6 +2,19 @@
 
 Format: date, 3-5 lines (did / output links / tomorrow). Written by `/eod`.
 
+## 2026-11-29 (Sun)
+- Stage-C cycle job 46935449 found finished: all five cycles COMPLETED, slower than estimated (6-10 h per cycle; NeuralHydrology reloads every basin per checkpoint in the test period). All evidence checks passed (38/38 per cycle; score-blind recheck 46965202). Comparison job 46965448 submitted once, running; no result read yet. Evidence: `.scratch_local/wy_rotation_assessment_v001/evidence_job46935449/`.
+- Thursday closed today: decision-log entry for the stage-C design answers, launch and checks; current state brought up to date. Old control sessions archived.
+- The HUJI calendar is now read by /plan-day and the Tuesday brief (work meetings arrive there). The Efrat meeting is 13:30; a second meeting with Liron and Efrat on Thu 12-03 12:00 (RSVP by Omri; the connector is read-only).
+- Tomorrow (Mon 11-30): read the comparison results per the presentation list; read `docs/configuration_lineage.md`.
+- Scheduled: personal item 10:00-11:00.
+
+## 2026-11-26 (Thu) (written Sun 11-29)
+- Decided: presentation list v001 fixed; 12 epochs and λ {0.5, 2, 8} kept with their flags. Both recorded in the decision log the same day (e899c6e).
+- Stage C: Omri answered the design questions; review fixes applied; committed and pushed as 7648426 (36 new tests; 505 WY-rotation tests pass). Cycle job 46935449 launched on Moriah (5 cycles).
+- The two-week plan from 11-18 is done, and its stretch goal (start stage C) too.
+- Scheduled: personal event Thu-Fri.
+
 ## 2026-11-25 (Wed) (written Thu morning)
 - Short slots only. Arm-2 checkpoint picks done (job 46908620, all 5 tasks COMPLETED) and accepted by Omri: NSE picks all at λ 0.5, flood picks at λ 8 in 4 of 5 cycles, as expected; "possibly budget-limited" now on 3 of 4 rules. Evidence: `.scratch_local/wy_rotation_arm2_picks_v002/PICKS.md`; decision-log entry 2026-11-25.
 - Assessment-year scoring (stage C) built and tested on synthetic data only: 30 new tests, all 499 WY-rotation tests pass. Not committed, Moriah job not submitted, no real assessment-year value read. Review packet: `.scratch_local/review_packets/20261125_wy_rotation_stage_c/`.

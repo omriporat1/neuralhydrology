@@ -1,6 +1,6 @@
 # Flash-NH Current State
 
-## Water-year rotation: both arms trained (baseline 5 runs, arm 2 15 runs, all G4-checked); reference panel frozen; eligibility table v002; checkpoint-year picks done and accepted for both arms; assessment-year scoring (stage C) built, uncommitted, awaiting review; no assessment-year score exists (2026-11-25)
+## Water-year rotation: both arms trained and picked; presentation list v001 fixed; 12 epochs and λ {0.5, 2, 8} kept; assessment-year scoring (stage C) committed (7648426), run on all five cycles and checked (job 46935449); comparison C1-C4 running (job 46965448); no result read (2026-11-29)
 
 **User decision (2026-11-11).** The water-year rotation PROPOSED on 2026-10-22 (below) is adopted: five cycles over WY2021-WY2025 with the P19 120 h baseline, checkpoint choice on all 2,307 development basins, a flood-aware checkpoint pick reported for every arm, the unchanged 12-epoch / 50k-update budget, WY2026 as the protected test year, and a second magnitude-weighted-loss arm whose specification must be approved before any rotation score is seen. Full entry, cycle table and gates: `docs/decision_log.md` (2026-11-11).
 
@@ -42,25 +42,26 @@ Decisions Q1-Q3 and A-D: decision-log 2026-11-19. Decision C (acknowledgement fl
 
 **Arm-2 checkpoint-year picks (stage B): done and accepted (job 46908620, 4242c7c, scorer v002; decision-log 2026-11-25).** 36 candidates per cycle (λ ∈ {0.5, 2, 8} × 12 epochs), procedure unchanged. NSE pick / flood pick by cycle: c1 epoch 12 λ0.5 / 4 λ8; c2 8 λ0.5 / 11 λ8; c3 7 λ0.5 / 11 λ8; c4 8 λ0.5 / 8 λ2; c5 11 λ0.5 / 5 λ8. NSE picks sit at the low λ edge in 5/5 cycles, flood picks at the high edge in 4/5 (Omri: expected). "Possibly budget-limited" now on 3 of 4 rules (baseline NSE, arm-2 NSE, arm-2 flood). Evidence: `.scratch_local/wy_rotation_arm2_picks_v002/` (`PICKS.md`).
 
-**Assessment-year scoring (stage C): built, NOT committed, NOT launched (2026-11-25).** New `src/baseline/wy_rotation_assessment.py`, `tests/test_wy_rotation_assessment.py` (30 synthetic tests), scripts and a Moriah array job (cycles 1-5, ~15-22 GPU-h) prepared but not submitted; the only change to committed code is three keyword-only arguments on `reconcile_eligibility` (`src/baseline/wy_rotation_scoring.py`, uncommitted, defaults unchanged). All 499 WY-rotation tests pass; the full suite has 103 failures attributed to Windows paths/locking/HEAD checks and 9 to the dirty tree (not verified after commit). No real assessment-year value read. Review packet: `.scratch_local/review_packets/20261125_wy_rotation_stage_c/`; design draft with open questions Q1-Q14: `DECISION_LOG_DRAFT_stage_c_scoring.md` there. Owner: session `local_2db25bf8…`.
+**Assessment-year scoring (stage C): committed, pushed, run and checked (7648426; decision-log 2026-11-26).** `src/baseline/wy_rotation_assessment.py`, 36 tests, scripts and the tracked presentation list `docs/wy_rotation_presentation_list_v001.md` (sha256 `75b50375…9205`, required by every stage-C step). Moriah array 46935449: cycles 1-5 COMPLETED exit 0 (2026-11-26 23:15 to 11-27 03:03; 5 h 50 min to 9 h 38 min per cycle, above the 3-4.5 h estimate because NeuralHydrology reloads every basin per checkpoint in the test period). NeuralHydrology wrote `test/` folders into the real run folders, as agreed (Q2). Checks 2026-11-29: 38/38 per cycle passed; score-blind recheck job 46965202 found only the expected `test/` folders. Evidence: `.scratch_local/wy_rotation_assessment_v001/evidence_job46935449/`. Comparison job 46965448 (glacier CPU) submitted once, RUNNING at the early poll; output `out/comparison/` on Moriah. Known gap: the submit script's "already queued" check passes silently without `squeue`. Owner: session `local_2db25bf8…`.
 
 **W&B checkpoint-year upload (stage B display): proposed, not built.** The lock and allowed-value list exist; the uploader that sends the score files to `flashnh-wy-rotation` does not.
 
-**Presentation list (pre-registration of how rotation results are shown): draft published, awaiting Omri's choices.** Synthetic-data illustration: https://claude.ai/artifact/MrPPmBQYPg6eUSutyLvcHT (`.scratch_local/control_20261122/presentation_list/`). Must be agreed before any assessment-year score is computed.
+**Presentation list v001 fixed (decision-log 2026-11-26).** `docs/wy_rotation_presentation_list_v001.md` (sha256 `75b50375…9205`), agreed before any assessment-year score was computed. Synthetic-data illustration: https://claude.ai/artifact/MrPPmBQYPg6eUSutyLvcHT.
 
 **Configuration lineage table: drafted, uncommitted** (`docs/configuration_lineage.md`); Omri reads it before any commit.
 
 **Event threshold decided (decision-log 2026-11-19).** E5 (5% of the Saharia 2017 envelope) is primary and the only line used in decisions. E2 (2%) and L_train (Q98 over the cycle's training years) are secondary. All nine counting parameters are confirmed. Evidence: observed-only count job 46791118 (COMPLETED); `.scratch_local/event_threshold_design_20261119/`.
 
-**Pushed.** Code through 4242c7c is on origin/master. Moriah is at 4242c7c. Docs commits after it (9932e8d and later) are local only.
+**Pushed.** Everything through 7648426 is on origin/master. Moriah is at 7648426.
 
 **Follow-up.** The panel file still cites the v001 table (`configs/wy_rotation_reference_panel_v001.json:486`); its basin selection is unchanged by v002.
 
 **Next.**
-1. Epoch budget and λ range: Omri's decision (keep 12 epochs and {0.5, 2, 8} and report the flags, or new compute) — before any assessment-year score is seen.
-2. Presentation list: Omri's choices on rows R1-R3 (walkthrough session `local_f05a1f3e…`), then record it.
-3. Stage C: `/review-packet` on `.scratch_local/review_packets/20261125_wy_rotation_stage_c/`, Omri's answers to Q1-Q14 (Q1 presentation-list gate, Q2 test outputs in real run folders), then commit, push and launch.
+1. Comparison job 46965448: check it finished, copy and inspect its compact evidence locally.
+2. Read the comparison per presentation list v001 (numbers only, no verdict), then walk through it with Omri before the Efrat meeting on Wed 12-02.
+3. IGS 2027 poster abstract: first draft by ~12-10 (open-ended wording; the rotation results go on the poster).
 4. Omri reads `docs/configuration_lineage.md` (uncommitted).
+5. Small fix (new commit): the submit script's `squeue` check.
 
 The spatial holdout, California and WY2026 stay sealed, and job 45625077's test outputs stay unopened.
 
