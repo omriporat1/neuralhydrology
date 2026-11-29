@@ -3,10 +3,12 @@
 Format: date, 3-5 lines (did / output links / tomorrow). Written by `/eod`.
 
 ## 2026-11-29 (Sun)
-- Stage-C cycle job 46935449 found finished: all five cycles COMPLETED, slower than estimated (6-10 h per cycle; NeuralHydrology reloads every basin per checkpoint in the test period). All evidence checks passed (38/38 per cycle; score-blind recheck 46965202). Comparison job 46965448 submitted once, running; no result read yet. Evidence: `.scratch_local/wy_rotation_assessment_v001/evidence_job46935449/`.
+- Stage-C cycle job 46935449 found finished: all five cycles COMPLETED, slower than estimated (6-10 h per cycle; NeuralHydrology reloads every basin per checkpoint in the test period). All evidence checks passed (38/38 per cycle; score-blind recheck 46965202). Evidence: `.scratch_local/wy_rotation_assessment_v001/evidence_job46935449/`.
+- Comparison C1-C4 done (job 46965448) and checked; results laid out per the presentation list with all designed figures, zoom copies, hydrographs and the interactive page (`.scratch_local/wy_rotation_assessment_v001/RESULTS_C1_C4.md`; https://claude.ai/artifact/Vn3z1KKYtnTETBBiZVurE6). Safety copy local + Moriah. Headline C1 (flood pick): flood gain +0.077, ΔNSE −0.180, quiet-hours −37.5 pp, all 5/5 cycles. Walkthrough with Omri started; paused after result 1 (level curves), not yet discussed.
 - Thursday closed today: decision-log entry for the stage-C design answers, launch and checks; current state brought up to date. Old control sessions archived.
 - The HUJI calendar is now read by /plan-day and the Tuesday brief (work meetings arrive there). The Efrat meeting is 13:30; a second meeting with Liron and Efrat on Thu 12-03 12:00 (RSVP by Omri; the connector is read-only).
-- Tomorrow (Mon 11-30): read the comparison results per the presentation list; read `docs/configuration_lineage.md`.
+- Waiting on Omri: the four open items in `DECISION_LOG_DRAFT_stage_c_comparison.md` (not yet in the decision log); RSVP for Thu 12-03.
+- Tomorrow (Mon 11-30): continue the results walkthrough from result 1 (level curves); read `docs/configuration_lineage.md`.
 - Scheduled: personal item 10:00-11:00.
 
 ## 2026-11-26 (Thu) (written Sun 11-29)
