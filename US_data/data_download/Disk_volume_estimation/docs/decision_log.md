@@ -2,6 +2,41 @@
 
 # Decision Log
 
+## 2026-11-30 — WY-rotation stage-C hydrograph figures v2: rain bars, per-row longer window, picks shown by marker — record only
+
+**Decision (Omri, 2026-11-30, three review rounds in the control session; this text approved 2026-12-01).** The hydrograph set v002 is final. The figures illustrate only; no metric, pick or score changes.
+
+- **Rain input.** Read-only Moriah job 46977054 (glacier-02, COMPLETED 0:0, HEAD 7648426 guarded; approved by Omri 2026-11-30) extracted `mrms_qpe_1h_mm` (the precipitation the models received; basin mean, mm/h, stamped at the end of the hour) and its gap flag, for the 15 hydrograph basins and WY2021-25 only. Each basin file was cut to its water year (capped at 2025-09-30 23:00) before any value was read. No discharge, target, WY2026, holdout or California value was read. File sha256 values match between Moriah, the local copy and the manifest.
+- **Choices accepted.** Rain at its own clock time over (t − 1 h, t], not shifted by the 6 h lead; bars hanging from the top on an inverted right axis, one scale per row, flow axis to 1.6 × the row maximum; 1-px rain ticks in the full-year strip. Lines: Okabe-Ito, all solid; hue = model (baseline orange, arm 2 blue); pick = lightness, width and marker together (flood pick darker, thicker, circles; NSE pick lighter, thinner, triangles); observed black on top. Event panel: daily major and 6-hourly minor gridlines; full frame on every panel.
+- **Event window.** −1 d / +3 d around the frozen stage-C anchor. A row (basin-year) gets −3 d / +5 d exactly when its own observed-only 96 h check flags it: 25 of 75 rows in 10 basins, marked by a boxed label and a tinted panel. 6 rows stay flagged (snowmelt plateaus, diurnal cycles). Decided on the observed flow and the frozen anchor only.
+- **Gap hours (explanation, no rule change).** The history-valid rule blanks a prediction when its 120 h input window holds a forcing gap. WY2021 has 118 missing forcing hours (116 MRMS), which blank 2,209 h in every basin; plus 312 h before the package start and 125 h of first-window warm-up; USGS gaps add 0-655 h per basin. The observed line shows only the scored hours.
+- **Outputs.** `.scratch_local/wy_rotation_assessment_v001/results_figures/hydrographs_v002/`: 15 PNGs, `event_windows_v002.csv` (sha256 `4d0b6790…4743`), `gap_hours_v002.csv` (`66ed3eb7…096e`), `hydrograph_v002_meta.json` (script sha256 `c4f953a3…de1f`). Build notes: `HYDROGRAPHS_V002.md`. Built by session `local_d388e347…`; new files only.
+
+Not done (not requested): observed flow through the blanked stretches (would need a new read-only extraction); swapping v2 into the results page (it still shows v1).
+
+**Strongest argument against (recorded).** The per-row window means one figure can mix 96 h and 192 h event panels, so rows of one basin no longer share a time scale (a per-basin window avoids that). Colour now carries the model only, so in greyscale the two models can no longer be told apart.
+
+## 2026-11-29 — WY-rotation stage-C comparison C1-C4 collected, checked and laid out; build choices confirmed — record only
+
+**Decision (Omri, 2026-12-01, the four open items of the build draft, all as recommended).**
+
+| Item | Answer |
+|---|---|
+| Commit record | Accepted: the comparison record has no commit field; the commit is evidenced by the job's HEAD guard (7648426), its clean exit and Moriah's clean checkout at 7648426 afterwards. A commit field may be added in a later output format; no rerun. |
+| A8 group tests | Confirmed as built: spread = largest minus smallest group median; permutation test with 2,000 shuffles of basin labels (a basin's years kept together), seed 20261115; Holm family = the tests of one grouping, for one comparison and one quantity. |
+| A5 flashiness source | Confirmed: the 5-year Richards-Baker index of the scored observed series (WY2021-25, sealed loader, gaps not bridged), averaged over a basin's years. The main figures keep the frozen USGS-IV WY2024 index. Agreement: same quartile in 1,870 of 2,307 basins (81%), 18 basins move two or more quartiles; WY2024 alone Spearman 0.993 (`results_tables/A5_meta.json`). |
+| Hydrographs (v1 choices still in force) | Confirmed: 12 frozen reference-panel basins plus the 3 basins at the 10th/50th/90th percentile of the C1 paired flood difference; one row per assessment year (that cycle's picked checkpoints); y axis shared within a row only. The v1 event window is replaced by v2 (entry 2026-11-30). |
+
+**Run and checks.** Comparison job 46965448 (glacier-29) COMPLETED 0:0. Output and logs copied to `.scratch_local/wy_rotation_assessment_v001/evidence_job46965448/` (sha256 of all four files match Moriah; `assessment_comparison.json` `845c3eb5…7238`). `checks/comparison_checks.json`: all five cycles; inputs match the score files of job 46935449; bootstrap as decided (2,307 basins, 2,000 resamples, seed 20261115, years kept together); both counts present; below-Q98 bias guard present; 216 cells, none missing or NaN. An independent local recount matched every cell and a rerun of the C1 headline bootstrap reproduced its intervals.
+
+**Layout (numbers only, no verdict).** `RESULTS_C1_C4.md` in presentation-list order; figures in `results_figures/`, with a `_zoom75` copy (± 75th percentile of |C1|, never narrower than 1.25 × the reference ruler) after each figure whose scale comes from the ±95th/99th-percentile rule (Omri 2026-11-29: "Yes, add zoom"; 18 zooms; no number changed). Region outlines from the USGS WBD HUC02 file (downloaded with Omri's approval, `huc02_download/provenance.json`). Appendix A5 and the v1 hydrographs from read-only extraction job 46968249 (46968190 failed on a bug in the extraction script, not project code). Interactive page: https://claude.ai/artifact/Vn3z1KKYtnTETBBiZVurE6. Safety copy `.scratch_local/backups/wy_rotation_stage_c_results_20261129.tgz` (`050717da…f7089e`), also on Moriah.
+
+**Fact for the record.** Arm 2's NSE pick chose λ 0.5 in all five cycles, so C2 = "λ 0.5 vs baseline, NSE pick" in every cell; its flood pick chose λ 8 in cycles 1, 2, 3 and 5 and λ 2 in cycle 4.
+
+**Walkthrough (2026-11-29 to 11-30).** Omri accepted the readings of results 1 (level curves), 2 (paired differences; the extreme NSE tail almost vanishes when the lowest-variance tenth of basin-years is dropped) and 3 (weighting strength: a smooth trade-off with no free point; λ < 0.5 untested; the interpolated largest λ inside both reference scales is about 0.6-0.7 for the NSE pick and 0.4 for the flood pick, interpolation only). Result 4 (year by year) was offered and has no answer yet. What to conclude remains open: a research step, not a selection.
+
+**Strongest argument against (recorded).** Without a commit field the record does not carry its own provenance when copied alone. The A5 index differs from the main figures' index, so a basin can fall in different flashiness quartiles in the two. The three percentile hydrograph basins are chosen from the results (by a fixed rule), unlike the frozen panel.
+
 ## 2026-11-26 — WY-rotation stage C: assessment-year scoring built to Omri's answers, committed (7648426), run on all five cycles, checked, comparison launched (2026-11-29) — record only
 
 **Decision (Omri, 2026-11-26, answers relayed by the control session to the build session).** Stage C scores only the epochs that stages A/B picked, on each cycle's assessment water year (NeuralHydrology's `test` period), and compares the arms over the five cycles without a verdict. Answers to the stage-C questions:

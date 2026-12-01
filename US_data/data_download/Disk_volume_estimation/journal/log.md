@@ -2,6 +2,16 @@
 
 Format: date, 3-5 lines (did / output links / tomorrow). Written by `/eod`.
 
+## 2026-12-01 (Tue)
+- Brief for Wed 12-02 drafted (scheduled run; meeting confirmed on the HUJI calendar): [meetings/2026-12-02.md](meetings/2026-12-02.md); [edit] markers need Omri.
+
+## 2026-11-30 (Mon) (written Tue 12-01)
+- Walkthrough: Omri accepted the readings of result 2 (paired differences; the extreme NSE tail almost vanishes without the lowest-variance tenth) and result 3 (weighting strength: smooth trade-off, no free point; λ < 0.5 untested; interpolated sweet spot λ ≈0.4-0.7, interpolation only). Result 4 (year by year) offered, no answer yet. Notes: `.scratch_local/control_20261130/CONTROL_NOTES.md`.
+- Hydrograph figures v2 built in three review rounds and accepted as final: rain bars (read-only job 46977054), per-row longer window, picks shown by marker, gap hours explained (one missing rain hour blanks the next 5 days). Output: `.scratch_local/wy_rotation_assessment_v001/results_figures/hydrographs_v002/`. Decision-log entries for this and the stage-C comparison added on 12-01.
+- Thu 12-03 meeting with Liron and Efrat cancelled this week. The day was not closed at the time (closed 12-01).
+- Tomorrow (Tue 12-01): walkthrough result 4 onward; finish the 12-02 meeting brief.
+- Scheduled: personal from 20:30.
+
 ## 2026-11-29 (Sun)
 - Stage-C cycle job 46935449 found finished: all five cycles COMPLETED, slower than estimated (6-10 h per cycle; NeuralHydrology reloads every basin per checkpoint in the test period). All evidence checks passed (38/38 per cycle; score-blind recheck 46965202). Evidence: `.scratch_local/wy_rotation_assessment_v001/evidence_job46935449/`.
 - Comparison C1-C4 done (job 46965448) and checked; results laid out per the presentation list with all designed figures, zoom copies, hydrographs and the interactive page (`.scratch_local/wy_rotation_assessment_v001/RESULTS_C1_C4.md`; https://claude.ai/artifact/Vn3z1KKYtnTETBBiZVurE6). Safety copy local + Moriah. Headline C1 (flood pick): flood gain +0.077, ΔNSE −0.180, quiet-hours −37.5 pp, all 5/5 cycles. Walkthrough with Omri started; paused after result 1 (level curves), not yet discussed.

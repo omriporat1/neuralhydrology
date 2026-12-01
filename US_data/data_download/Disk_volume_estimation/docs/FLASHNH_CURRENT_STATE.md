@@ -1,6 +1,6 @@
 # Flash-NH Current State
 
-## Water-year rotation: both arms trained and picked; presentation list v001 fixed; 12 epochs and λ {0.5, 2, 8} kept; assessment-year scoring (stage C) committed (7648426), run on all five cycles and checked (job 46935449); comparison C1-C4 done and checked (job 46965448), results laid out per the presentation list; walkthrough with Omri started (2026-11-29)
+## Water-year rotation: both arms trained and picked; presentation list v001 fixed; 12 epochs and λ {0.5, 2, 8} kept; assessment-year scoring (stage C) committed (7648426), run on all five cycles and checked (job 46935449); comparison C1-C4 done and checked (job 46965448), results laid out per the presentation list; build choices confirmed and hydrograph figures v2 final (decision-log 2026-11-29, 2026-11-30); walkthrough at result 4 (2026-12-01)
 
 **User decision (2026-11-11).** The water-year rotation PROPOSED on 2026-10-22 (below) is adopted: five cycles over WY2021-WY2025 with the P19 120 h baseline, checkpoint choice on all 2,307 development basins, a flood-aware checkpoint pick reported for every arm, the unchanged 12-epoch / 50k-update budget, WY2026 as the protected test year, and a second magnitude-weighted-loss arm whose specification must be approved before any rotation score is seen. Full entry, cycle table and gates: `docs/decision_log.md` (2026-11-11).
 
@@ -46,7 +46,12 @@ Decisions Q1-Q3 and A-D: decision-log 2026-11-19. Decision C (acknowledgement fl
 
 **Stage-C comparison C1-C4: done, checked, laid out; no verdict (2026-11-29).** Job 46965448 COMPLETED 0:0; output copied with matching sha256 to `.scratch_local/wy_rotation_assessment_v001/evidence_job46965448/` (`assessment_comparison.json` sha256 `845c3eb5…7238`). Checks `checks/comparison_checks.json`: every required item passed; an independent local recount matched every cell. The record has no commit field; the commit is shown by the job's HEAD guard plus Moriah HEAD 7648426. Results in presentation-list order, numbers only: `.scratch_local/wy_rotation_assessment_v001/RESULTS_C1_C4.md`, figures `results_figures/` (designed figures plus `_zoom75` copies at ± the 75th percentile, Omri 2026-11-29), 15 hydrograph figures (extraction job 46968249; 46968190 failed on a script bug), appendix A5 and A8, region outlines from the USGS WBD HUC02 file (downloaded with Omri's approval; `huc02_download/provenance.json`). Interactive page: https://claude.ai/artifact/Vn3z1KKYtnTETBBiZVurE6. Safety copy: `.scratch_local/backups/wy_rotation_stage_c_results_20261129.tgz` (sha256 `050717da…f7089e`), also on Moriah under the same relative path.
 - C1 headline (arm 2 vs baseline, flood pick; pooled median, basin-bootstrap 95% interval): flood gain +0.077 [+0.072, +0.084], ΔNSE −0.180 [−0.191, −0.169], quiet-hours change −37.5 pp [−39.5, −35.7]; same sign in 5/5 cycles for all three. C2 (NSE pick = λ 0.5 in every cycle): +0.032, −0.012, −3.4 pp. Full table: `RESULTS_C1_C4.md`.
-- Draft decision-log entry, **not approved yet**: `.scratch_local/wy_rotation_assessment_v001/DECISION_LOG_DRAFT_stage_c_comparison.md`, with four items for Omri: commit evidence in place of a commit field; A8 test settings; A5 flashiness source; hydrograph choices. What to conclude is open (research, not selection).
+- Build choices confirmed by Omri 2026-12-01 (decision-log 2026-11-29): commit evidenced by the job guard and post-run checkout (no commit field); A8 test settings as built; A5 uses the 5-year index of the scored series (same quartile as the frozen WY2024 index in 81% of basins); hydrograph basins, rows and axes as built.
+- Walkthrough: Omri accepted the readings of results 1-3 (2026-11-29/30). Result 3: λ < 0.5 untested; the interpolated largest λ inside both reference scales is ≈0.6-0.7 (NSE pick) and ≈0.4 (flood pick), interpolation only. Result 4 (year by year) offered, no answer yet; results 5-6 and the appendix not yet walked. What to conclude is open (research, not selection).
+
+**Stage-C hydrograph figures v2: final (decision-log 2026-11-30).** Rain from read-only job 46977054 (HEAD 7648426); rain bars from the top; −1 d / +3 d window, −3 d / +5 d on the 25 of 75 basin-year rows the observed-only 96 h check flags; picks shown by marker; full frames. Gap explanation: one missing forcing hour blanks the next 5 days of predictions (WY2021: 118 missing hours → 2,209 h blanked in every basin). Outputs: `.scratch_local/wy_rotation_assessment_v001/results_figures/hydrographs_v002/`, notes `HYDROGRAPHS_V002.md`. The results page still shows v1.
+
+**Waiting on Omri (2026-12-01).** Answer to walkthrough result 4; results 5-6 and the appendix; the 12-02 meeting brief `[edit]` items (`journal/meetings/2026-12-02.md`); decisions for that meeting: weaker λ (0.25, 1: new compute) or report the tested range; when to open WY2026; when to close the stage. Reading `docs/configuration_lineage.md`.
 
 **W&B checkpoint-year upload (stage B display): proposed, not built.** The lock and allowed-value list exist; the uploader that sends the score files to `flashnh-wy-rotation` does not.
 
@@ -56,7 +61,7 @@ Decisions Q1-Q3 and A-D: decision-log 2026-11-19. Decision C (acknowledgement fl
 
 **Event threshold decided (decision-log 2026-11-19).** E5 (5% of the Saharia 2017 envelope) is primary and the only line used in decisions. E2 (2%) and L_train (Q98 over the cycle's training years) are secondary. All nine counting parameters are confirmed. Evidence: observed-only count job 46791118 (COMPLETED); `.scratch_local/event_threshold_design_20261119/`.
 
-**Pushed.** Everything through 4371a85 (docs close of 11-26) is on origin/master. Moriah is at 7648426 (code unchanged since).
+**Pushed.** Everything through 4371a85 (docs close of 11-26) is on origin/master; the docs closes of 11-29 (42f278b) and 11-30 are local only. Moriah is at 7648426 (code unchanged since).
 
 **Follow-up.** The panel file still cites the v001 table (`configs/wy_rotation_reference_panel_v001.json:486`); its basin selection is unchanged by v002.
 
