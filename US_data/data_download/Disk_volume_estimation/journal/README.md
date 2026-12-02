@@ -19,6 +19,8 @@ journal/
   README.md                 this page
   log.md                    daily entries, newest first
   meetings/YYYY-MM-DD.md    one file per meeting: brief -> outcome -> week plan + Gantt
+  meetings/YYYY-MM-DD_artifacts/   pages and figures shown in that meeting, one subfolder each
+                            (self-contained copy + README with the artifact link; PNGs gitignored)
 .scratch_local/meetings/YYYY-MM-DD/   transcript / recording / notes (gitignored, never committed)
 ```
 

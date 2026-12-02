@@ -1,6 +1,6 @@
 # Flash-NH Current State
 
-## Water-year rotation: both arms trained and picked; presentation list v001 fixed; 12 epochs and λ {0.5, 2, 8} kept; assessment-year scoring (stage C) committed (7648426), run on all five cycles and checked (job 46935449); comparison C1-C4 done and checked (job 46965448), results laid out per the presentation list; build choices confirmed and hydrograph figures v2 final (decision-log 2026-11-29, 2026-11-30); walkthrough results 1-5 and item 4 accepted, appendix left; event scores required, not designed (2026-12-01)
+## Water-year rotation: both arms trained and picked; presentation list v001 fixed; 12 epochs and λ {0.5, 2, 8} kept; assessment-year scoring (stage C) committed (7648426), run on all five cycles and checked (job 46935449); comparison C1-C4 done and checked (job 46965448), results laid out per the presentation list; build choices confirmed and hydrograph figures v2 final (decision-log 2026-11-29, 2026-11-30); walkthrough results 1-5 and item 4 accepted, appendix left; event scores required, not designed (2026-12-01); supervisor meeting: event scores (full scope, return-period-calibrated thresholds) first, then WY2026 opened once, then the longer-context LSTM (decision-log 2026-12-02)
 
 **User decision (2026-11-11).** The water-year rotation PROPOSED on 2026-10-22 (below) is adopted: five cycles over WY2021-WY2025 with the P19 120 h baseline, checkpoint choice on all 2,307 development basins, a flood-aware checkpoint pick reported for every arm, the unchanged 12-epoch / 50k-update budget, WY2026 as the protected test year, and a second magnitude-weighted-loss arm whose specification must be approved before any rotation score is seen. Full entry, cycle table and gates: `docs/decision_log.md` (2026-11-11).
 
@@ -49,11 +49,13 @@ Decisions Q1-Q3 and A-D: decision-log 2026-11-19. Decision C (acknowledgement fl
 - Build choices confirmed by Omri 2026-12-01 (decision-log 2026-11-29): commit evidenced by the job guard and post-run checkout (no commit field); A8 test settings as built; A5 uses the 5-year index of the scored series (same quartile as the frozen WY2024 index in 81% of basins); hydrograph basins, rows and axes as built.
 - Walkthrough: Omri accepted the readings of results 1-3 (2026-11-29/30). Result 3: λ < 0.5 untested; the interpolated largest λ inside both reference scales is ≈0.6-0.7 (NSE pick) and ≈0.4 (flood pick), interpolation only. Results 4 (year by year) and 5 (maps, groups) and item 4 (gain-vs-cost scatter, new P90 view) accepted 2026-12-01 (decision-log 2026-12-01); only the appendix is left. λ < 0.5 is not being tested: λ {0.5, 2, 8} and no new runs stand (decision-log 2026-11-26). What to conclude is open (research, not selection).
 - Item-4 P90 scatter: `results_figures/item4_scatter_C1_zoom90.png`, lose-lose and bounded-NSE notes in `results_tables/item4_loselose.json`; `RESULTS_C1_C4.md` regenerated. Bounded NSE not adopted as a view.
-- Model-side event scores (recall, precision, CSI on E5/E2/L_train events, 2026-11-19 method): required per Omri (2026-12-01), never computed; need a design note (9 open points, `.scratch_local/control_20261201/CONTROL_NOTES.md`) and a decision before any compute (~6-10 h Moriah per cycle).
+- Model-side event scores (recall, precision, CSI): required, full scope (decision-log 2026-12-02), never computed. Thresholds: envelope-curve fractions to be calibrated on the return-period information that exists for our USGS sites (2-year equivalent primary, 5-year secondary, if the calibration works), set before any event score. Then a design note (remaining open points: gap hours, 3 or 7 regions, main comparison; `.scratch_local/control_20261201/CONTROL_NOTES.md`) and a decision before any compute (~6-10 h Moriah per cycle).
+
+**Supervisor meeting 2026-12-02 (decision-log 2026-12-02).** Order: event scores on WY2021-25, then WY2026 opened once for all models and picks (hour-based and event scores), then the stage closes and work moves to the longer-context LSTM (literature review first; Claude may start it). Peak-timing statistics after WY2026. Outcome and two-week plan: `journal/meetings/2026-12-02.md`; pages shown: `journal/meetings/2026-12-02_artifacts/`.
 
 **Stage-C hydrograph figures v2: final (decision-log 2026-11-30).** Rain from read-only job 46977054 (HEAD 7648426); rain bars from the top; −1 d / +3 d window, −3 d / +5 d on the 25 of 75 basin-year rows the observed-only 96 h check flags; picks shown by marker; full frames. Gap explanation: one missing forcing hour blanks the next 5 days of predictions (WY2021: 118 missing hours → 2,209 h blanked in every basin). Outputs: `.scratch_local/wy_rotation_assessment_v001/results_figures/hydrographs_v002/`, notes `HYDROGRAPHS_V002.md`. The results page still shows v1.
 
-**Waiting on Omri (2026-12-02).** The appendix of the walkthrough; the 12-02 meeting with Efrat (`journal/meetings/2026-12-02.md`): when to open WY2026 (once), the event-score design, when to close the stage. Reading `docs/configuration_lineage.md`. Nothing is running on Moriah.
+**Waiting on Omri (2026-12-02).** The appendix of the walkthrough; reading `docs/configuration_lineage.md`; sending Efrat the Bayesian-search paragraphs (draft `.scratch_local/control_20261202/bayesian_search_summary_for_ayana.md`). Nothing is running on Moriah.
 
 **W&B checkpoint-year upload (stage B display): proposed, not built.** The lock and allowed-value list exist; the uploader that sends the score files to `flashnh-wy-rotation` does not.
 
@@ -61,18 +63,18 @@ Decisions Q1-Q3 and A-D: decision-log 2026-11-19. Decision C (acknowledgement fl
 
 **Configuration lineage table: drafted, uncommitted** (`docs/configuration_lineage.md`); Omri reads it before any commit.
 
-**Event threshold decided (decision-log 2026-11-19).** E5 (5% of the Saharia 2017 envelope) is primary and the only line used in decisions. E2 (2%) and L_train (Q98 over the cycle's training years) are secondary. All nine counting parameters are confirmed. Evidence: observed-only count job 46791118 (COMPLETED); `.scratch_local/event_threshold_design_20261119/`.
+**Event threshold decided (decision-log 2026-11-19; for the model-side event scores to be replaced by return-period-calibrated fractions if the calibration works, decision-log 2026-12-02).** E5 (5% of the Saharia 2017 envelope) is primary and the only line used in decisions. E2 (2%) and L_train (Q98 over the cycle's training years) are secondary. All nine counting parameters are confirmed. Evidence: observed-only count job 46791118 (COMPLETED); `.scratch_local/event_threshold_design_20261119/`.
 
-**Pushed.** Everything through 4371a85 (docs close of 11-26) is on origin/master; the docs closes of 11-29 (42f278b) and 11-30 are local only. Moriah is at 7648426 (code unchanged since).
+**Pushed.** Everything through 4371a85 (docs close of 11-26) is on origin/master; the docs closes of 11-29 (42f278b), 11-30 (4829e60), 12-01 (b545eda) and 12-02 are local only. Moriah is at 7648426 (code unchanged since).
 
 **Follow-up.** The panel file still cites the v001 table (`configs/wy_rotation_reference_panel_v001.json:486`); its basin selection is unchanged by v002.
 
 **Next.**
-1. Continue the results walkthrough with Omri before the Efrat meeting on Wed 12-02: paused after result 1 (level curves; not yet discussed). Order: level curves → paired differences → weighting strength → year by year → where (maps, groups) → gain vs cost per basin → hydrographs.
-2. Omri answers the four open items in the comparison draft; then add the decision-log entry.
-3. IGS 2027 poster abstract: first draft by ~12-10 (open-ended wording; the rotation results go on the poster).
-4. Omri reads `docs/configuration_lineage.md` (uncommitted).
-5. Small fix (new commit): the submit script's `squeue` check.
+1. Threshold calibration: gather the return-period information that exists for our USGS sites; fit the 2-year and 5-year envelope fractions; report whether it works (week plan `journal/meetings/2026-12-02.md`).
+2. Event-score design note (full scope) → one page to Efrat → decision-log entry → compute on WY2021-25 on Moriah.
+3. Open WY2026 once (all models and picks, hour-based and event scores); then peak-timing statistics.
+4. IGS 2027 poster abstract: first draft to Efrat by ~12-10 (open-ended wording). EYAL (IAWR) 2027 conference, 31 Mar-1 Apr 2027: abstracts open in early January.
+5. Omri: the appendix of the walkthrough; read `docs/configuration_lineage.md` (uncommitted). Small fix (new commit): the submit script's `squeue` check.
 
 The spatial holdout, California and WY2026 stay sealed, and job 45625077's test outputs stay unopened.
 

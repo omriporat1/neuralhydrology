@@ -2,6 +2,20 @@
 
 # Decision Log
 
+## 2026-12-02 — Supervisor meeting: event scores (full scope) first, then WY2026 opened once; flood threshold to be calibrated on return periods (2-year primary, 5-year secondary); peak timing after WY2026; next stage — record only
+
+**Decision (Omri with Efrat, meeting 2026-12-02; Omri's follow-up answers and approval of this text the same day).** Order of work, the event-score scope and the threshold method. No metric, pick or rule already frozen is changed by this entry.
+
+- **Order.** First the model-side event scores (hit rate, precision, CSI) on the rotation years WY2021-25. Then WY2026, the protected test year, is opened **once** for all current models and picks, with the same hour-based and event scores. Then this stage closes and work moves to the longer-context LSTM. This is option (b) of the brief's decision 1 and option (a) of its decision 3. WY2026 stays closed until the event scores on WY2021-25 are recorded.
+- **Event-score scope: full** (brief decision 2, option a): every model and pick, the same comparisons as the hour-based results. Still to settle in the design note: the gap-hour rule, 3 or 7 regions, and whether C1 is the main comparison.
+- **Flood threshold.** The 5% envelope fraction of 2026-11-19 was arbitrary. The national envelope curve stays the basis (USGS has no national threshold; NWS flood stages cover only some basins), but its fraction is to be **calibrated on the return-period information that exists for the USGS sites we use**. Efrat: the fraction may well be below 5%, since the envelope is the maximum of maxima; the target is floods of about 2-5-year return period, not much rarer. If the calibration works, the event scores use the **2-year-equivalent fraction as the primary threshold and the 5-year equivalent as the secondary**, replacing the 11-19 lines for the event scores. Whether it works at all is to be seen once the calibration starts; if it does not, the threshold comes back for a new decision. The fractions are set from return-period information only, never from model scores, and recorded before any event score is computed.
+- **Peak timing (Efrat's suggestion; Omri agreed to try).** Statistics of the time difference between observed and modelled peaks, tested against basin size and similar attributes, to see whether the delay is systematic. Done after WY2026; analysis of existing predictions, no new training runs. Omri expects little difference: in the examples so far, peak timing looks similar across models and water years.
+- **Next stage.** A literature review comes first: linking the long- and short-context LSTMs (warm start vs a deeper merge), and whether earlier work asked if a long memory helps, especially for flash floods. Claude may start it now; Omri joins later. Once a long-LSTM version exists (with and without the long memory), consider a paper (Omri: the first paper in his plan).
+
+Meeting brief and outcome: `journal/meetings/2026-12-02.md`.
+
+**Strongest argument against (recorded).** Waiting for event scores delays the first look at WY2026 by about two weeks. And the event definition changes after the hour-based rotation results were seen; the protection is that the fractions are set from return-period information alone, before any event score exists.
+
 ## 2026-12-01 — WY-rotation stage-C item-4 scatter: P90 view with named corners; walkthrough results 4-5 and item 4 accepted — record only
 
 **Decision (Omri, 2026-12-01, two review rounds in the control session; this text approved 2026-12-02).** The figure illustrates only. It changes no metric, pick, rule or headline number.

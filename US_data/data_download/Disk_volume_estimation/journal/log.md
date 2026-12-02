@@ -2,6 +2,13 @@
 
 Format: date, 3-5 lines (did / output links / tomorrow). Written by `/eod`.
 
+## 2026-12-02 (Wed)
+- Brief for today's meeting updated (12-01 walkthrough added; weaker λ dropped as already settled 11-26; event scores added as a decision and a goal): [meetings/2026-12-02.md](meetings/2026-12-02.md).
+- Meeting with Efrat held: event scores (full scope) first, then WY2026 opened once, then the longer-context LSTM (literature review first; Claude may start it). The 5% threshold was arbitrary: calibrate the envelope fraction on existing USGS return-period information, 2-year equivalent primary and 5-year secondary if it works. Peak-timing statistics after WY2026. Decision-log entry 2026-12-02 (approved). Outcome and two-week plan: [meetings/2026-12-02.md](meetings/2026-12-02.md); pages shown: [meetings/2026-12-02_artifacts/](meetings/2026-12-02_artifacts/README.md).
+- Bayesian-search paragraphs for Ayana (via Efrat) drafted, Omri to edit and send: `.scratch_local/control_20261202/bayesian_search_summary_for_ayana.md`. EYAL (IAWR) 2027 conference noted: 31 Mar-1 Apr 2027, abstracts open early January.
+- Tomorrow (Thu 12-03): threshold calibration (find the return-period information for our USGS sites); send the Bayesian note to Efrat. Sun 12-06: email the lab-meeting reminder.
+- Scheduled: Thu 12-03 early morning busy.
+
 ## 2026-12-01 (Tue) (written Wed 12-02 morning)
 - Late, about 3 h. 11-30 closed (4829e60). Walkthrough: result 4 (year by year) and result 5 (maps and groups) accepted. Omri's take-away: a clear, consistent trade-off between flood gain and normal-flow / quiet-hour accuracy, whichever year is held out. Notes: `.scratch_local/control_20261201/CONTROL_NOTES.md`.
 - Item 4 (gain-vs-cost scatter) accepted after two rounds: new P90 view with named corners and a flashiness ramp, `.scratch_local/wy_rotation_assessment_v001/results_figures/item4_scatter_C1_zoom90.png`; `RESULTS_C1_C4.md` regenerated. Bounded NSE checked (signs unchanged), not adopted as a view. Decision-log entry 2026-12-01 (approved 12-02).

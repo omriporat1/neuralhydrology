@@ -1,0 +1,465 @@
+<meta charset="utf-8">
+<title>Rotation Results, 2 Dec</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&family=IBM+Plex+Sans+Condensed:wght@500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: one reading column of numbered figure "plates", each = what it shows, main message, points to dive into. */
+:root {
+  --bg: #f6f8f9;
+  --surface: #ffffff;
+  --ink: #17232b;
+  --muted: #55646d;
+  --rule: #d9e1e5;
+  --accent: #1d5f86;       /* river blue */
+  --accent-soft: #e4eef4;
+  --gain: #1d5f86;
+  --cost: #b4532a;
+  --plate: #ffffff;        /* figures are drawn on white, keep them on white */
+  --font-head: "IBM Plex Sans Condensed", "Arial Narrow", system-ui, sans-serif;
+  --font-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #11181d; --surface: #182229; --ink: #e3eaee; --muted: #9aaab3; --rule: #2a3740;
+    --accent: #7db8dc; --accent-soft: #1c2f3b; --gain: #7db8dc; --cost: #e48a62; --plate: #f4f6f7;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #11181d; --surface: #182229; --ink: #e3eaee; --muted: #9aaab3; --rule: #2a3740;
+  --accent: #7db8dc; --accent-soft: #1c2f3b; --gain: #7db8dc; --cost: #e48a62; --plate: #f4f6f7;
+  color-scheme: dark;
+}
+body {
+  background: var(--bg); color: var(--ink);
+  font-family: var(--font-body); font-size: 16px; line-height: 1.55;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 28px 64px;
+}
+.wrap { max-width: 1040px; margin: 0 auto; display: grid; gap: 40px; }
+h1, h2, h3 { font-family: var(--font-head); text-wrap: balance; margin: 0; line-height: 1.2; }
+h1 { font-size: clamp(1.7rem, 4vw, 2.3rem); font-weight: 600; }
+h2 { font-size: 1.45rem; font-weight: 600; }
+h3 { font-size: 0.78rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); }
+p { margin: 0; max-width: 68ch; }
+ul { margin: 0; padding-left: 1.2em; display: grid; gap: 6px; max-width: 70ch; }
+code, .num { font-family: var(--font-mono); font-size: 0.92em; font-variant-numeric: tabular-nums; }
+a { color: var(--accent); }
+a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+header { display: grid; gap: 12px; }
+.eyebrow { font-family: var(--font-mono); font-size: 0.82rem; color: var(--muted); }
+.lede { color: var(--muted); }
+
+.key { background: var(--surface); border: 1px solid var(--rule); border-radius: 8px; padding: 18px 20px; display: grid; gap: 14px; }
+.key dl { margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; }
+.key dt { font-weight: 600; }
+.key dd { margin: 0; min-width: 0; }
+.numbers { overflow-x: auto; }
+table { border-collapse: collapse; font-variant-numeric: tabular-nums; min-width: 520px; }
+th, td { text-align: left; padding: 6px 14px 6px 0; border-bottom: 1px solid var(--rule); vertical-align: top; }
+th { font-family: var(--font-head); font-weight: 600; font-size: 0.9rem; color: var(--muted); }
+td.n { font-family: var(--font-mono); text-align: right; }
+.g { color: var(--gain); } .c { color: var(--cost); }
+
+nav ol { margin: 0; padding-left: 1.4em; columns: 2 260px; column-gap: 32px; }
+nav li { margin-bottom: 4px; break-inside: avoid; }
+
+.plate { display: grid; gap: 14px; scroll-margin-top: 16px; }
+.plate-head { display: flex; align-items: baseline; gap: 12px; }
+.plate-no { font-family: var(--font-mono); font-size: 0.95rem; color: var(--accent); font-weight: 500; }
+figure { margin: 0; background: var(--plate); border: 1px solid var(--rule); border-radius: 6px; padding: 10px; }
+figure img { display: block; width: 100%; height: auto; }
+figure figcaption { font-size: 0.82rem; color: #4f5d66; padding-top: 6px; }
+.pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
+.pair > * { min-width: 0; }
+.msg { border-left: 3px solid var(--accent); background: var(--accent-soft); padding: 12px 16px; border-radius: 0 6px 6px 0; }
+.msg p { font-weight: 500; }
+.dive { display: grid; gap: 8px; }
+.shows { color: var(--muted); }
+
+.hydro-legend { display: flex; flex-wrap: wrap; gap: 8px 18px; font-size: 0.88rem; }
+.sw { display: inline-flex; align-items: center; gap: 6px; }
+.sw i { display: inline-block; width: 22px; height: 3px; border-radius: 2px; }
+.basin { display: grid; gap: 10px; padding-top: 6px; }
+.basin h4 { margin: 0; font-family: var(--font-head); font-size: 1.1rem; font-weight: 600; }
+.basin .tag { font-family: var(--font-mono); font-size: 0.82rem; color: var(--muted); font-weight: 400; }
+
+.foot { border-top: 1px solid var(--rule); padding-top: 16px; color: var(--muted); font-size: 0.92rem; display: grid; gap: 8px; }
+@media (max-width: 560px) {
+  .key dl { grid-template-columns: 1fr; gap: 2px; }
+  .key dd { margin-bottom: 8px; }
+}
+
+/* Full-size viewer: one deliberately dark look in both themes, so the white figures stand out. */
+:root { --v-bg: #0d1317; --v-bar: #182229; --v-fg: #e3eaee; --v-muted: #9aaab3; --v-btn: #26343d; --v-btn-hover: #34464f; }
+figure a { cursor: zoom-in; display: block; }
+#viewer[hidden] { display: none !important; }
+#viewer { position: fixed; inset: 0; z-index: 50; background: var(--v-bg); color: var(--v-fg); display: flex; flex-direction: column; }
+.v-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; background: var(--v-bar);
+  padding-top: calc(8px + env(safe-area-inset-top, 0px)); padding-bottom: 8px;
+  padding-left: max(12px, env(safe-area-inset-left, 0px)); padding-right: max(12px, env(safe-area-inset-right, 0px)); }
+.v-cap { flex: 1 1 260px; min-width: 0; font-size: 0.9rem; }
+.v-cap small { display: block; color: var(--v-muted); font-size: 0.78rem; }
+.v-tools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.v-tools button { font: 500 0.88rem var(--font-body); color: var(--v-fg); background: var(--v-btn); border: 0; border-radius: 6px; padding: 7px 11px; cursor: pointer; min-width: 38px; }
+.v-tools button:hover { background: var(--v-btn-hover); }
+.v-tools button:focus-visible { outline: 2px solid var(--v-fg); outline-offset: 2px; }
+.v-zoom { font-family: var(--font-mono); font-size: 0.85rem; min-width: 4.5em; text-align: center; color: var(--v-muted); }
+.v-stage { position: relative; flex: 1; min-height: 0; overflow: auto; touch-action: none; padding-bottom: env(safe-area-inset-bottom, 0px); }
+.v-stage img { display: block; margin: auto; max-width: none; background: #fff; user-select: none; -webkit-user-drag: none; }
+#viewer.fit .v-stage { overflow: hidden; }
+#viewer.fit .v-stage img { position: absolute; inset: 0; max-width: calc(100% - 24px); max-height: calc(100% - 24px); cursor: zoom-in; }
+#viewer:not(.fit) .v-stage img { cursor: grab; }
+#viewer.dragging .v-stage img { cursor: grabbing; }
+</style>
+
+<div class="wrap">
+
+<header>
+  <div class="eyebrow">Flash-NH · water-year rotation · meeting with Efrat, Wed 2 Dec 2026</div>
+  <h1>Rotation results: seven figures and four hydrographs</h1>
+  <p class="lede">The figures we walked through on 30 Nov and 1 Dec, in the order I would show them. Each one has what it shows, its main message, and the points worth stopping on. These are numbers only, with no pass/fail verdict, as agreed on 18 Nov. WY2026 is still closed. Click any figure to open it full screen; click it again for full resolution, then drag to move around. Arrow keys step through the figures, Esc closes.</p>
+</header>
+
+<section class="key" aria-labelledby="howto">
+  <h2 id="howto">How to read every figure</h2>
+  <dl>
+    <dt>Arm 2</dt><dd>The flood-weighted loss. Each hour's error counts more when the flow is high, with weight strength λ = 0.5, 2 or 8 (figure 1). The baseline is the plain NSE loss.</dd>
+    <dt>Two picks</dt><dd>From each run we keep one checkpoint, chosen on the checkpoint year. The <b>flood pick</b> takes the best flood score; the <b>NSE pick</b> takes the best NSE.</dd>
+    <dt>C1, C2</dt><dd><b>C1</b> = arm 2 against baseline, both with the flood pick (arm 2 mostly picked λ 8). <b>C2</b> = the same with the NSE pick (it chose λ 0.5 in all five cycles).</dd>
+    <dt>Flood score</dt><dd>Normalised error on each basin's top 2% of hours (Q98-nRMSE). The flood gain is how much this error falls. <b>Quiet hours</b> = absolute bias on flows below Q98.</dd>
+    <dt>Sign</dt><dd>In every figure, <b>positive = arm 2 better</b>. Each score is per basin and assessment year (WY2021-25), and medians are taken over basin-years.</dd>
+  </dl>
+  <div class="numbers">
+    <table>
+      <thead><tr><th>Median change, arm 2 vs baseline</th><th>Flood gain</th><th>ΔNSE</th><th>Quiet hours</th><th>Same sign in</th></tr></thead>
+      <tbody>
+        <tr><td>C1 · flood pick (mostly λ 8)</td><td class="n g">+0.077</td><td class="n c">−0.180</td><td class="n c">−37.5 pp</td><td class="n">5 of 5 years</td></tr>
+        <tr><td>C2 · NSE pick (λ 0.5)</td><td class="n g">+0.032</td><td class="n c">−0.012</td><td class="n c">−3.4 pp</td><td class="n">5/5 flood, 4/5 NSE</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<nav aria-label="Figures">
+  <ol>
+    <li><a href="#f1">What arm 2 does to the loss</a></li>
+    <li><a href="#f2">The trade-off across weight strengths</a></li>
+    <li><a href="#f3">Year by year</a></li>
+    <li><a href="#f4">The whole distribution</a></li>
+    <li><a href="#f5">Where on the map</a></li>
+    <li><a href="#f6">Which kinds of basin</a></li>
+    <li><a href="#f7">Gain against cost, basin by basin</a></li>
+    <li><a href="#f8">Four hydrographs</a></li>
+  </ol>
+</nav>
+
+<!-- 1 -->
+<section class="plate" id="f1">
+  <div class="plate-head"><span class="plate-no">1</span><h2>What arm 2 does to the loss</h2></div>
+  <figure><a href="fig/arm2_weight_vs_q_over_q98.png"><img src="fig/arm2_weight_vs_q_over_q98.png" alt="Arm 2 loss weight against flow divided by the basin's training Q98, for lambda 0.5, 2 and 8, capped at 5 times Q98" loading="lazy"></a></figure>
+  <p class="shows">The weight each hour gets in the loss, against flow as a multiple of the basin's training Q98. The lab asked for this picture.</p>
+  <div class="msg"><h3>Main message</h3><p>The weight is 1 + λ·min(q/Q98, 5). It grows linearly with flow and stops growing at 5×Q98. At the cap an hour counts 3.5× (λ 0.5), 11× (λ 2) or 41× (λ 8) as much as a zero-flow hour.</p></div>
+  <div class="dive"><h3>Worth diving into</h3><ul>
+    <li>The weights are then divided by each basin's mean weight, so every basin still counts equally in the loss. Only the hours within a basin are re-weighted.</li>
+    <li>Even λ 0.5 already doubles the weight of an hour at 2×Q98. The step from λ 2 to λ 8 is very large, which matches the jump in cost in figure 2.</li>
+  </ul></div>
+</section>
+
+<!-- 2 -->
+<section class="plate" id="f2">
+  <div class="plate-head"><span class="plate-no">2</span><h2>The trade-off across weight strengths</h2></div>
+  <figure><a href="fig/item5_weighting_strength.png"><img src="fig/item5_weighting_strength.png" alt="Flood gain against NSE cost for lambda 0.5, 2 and 8 under both checkpoint picks" loading="lazy"></a></figure>
+  <p class="shows">Median flood gain against median NSE cost for each weight strength, under both picks.</p>
+  <div class="msg"><h3>Main message</h3><p>The curve bends: each step up in λ buys less flood gain per unit of NSE lost. No weight gives a gain for free. The best gain per unit of cost is at the low end, λ 0.5: +0.032 flood gain for −0.012 NSE (the NSE pick).</p></div>
+  <div class="dive"><h3>Worth diving into</h3><ul>
+    <li>The diamond is the flood pick's own choice of λ in each cycle (mostly λ 8, λ 2 in WY2024). It is not a fourth weight.</li>
+    <li>λ 0.5 gives about 40% of the strong weight's flood gain for about 1/15 of its NSE cost.</li>
+    <li>Weights below 0.5 were not tested (decided 26 Nov), so 0.5 sits on the edge of the range. By interpolation only, both frozen reference scales would hold near λ 0.4-0.7.</li>
+  </ul></div>
+</section>
+
+<!-- 3 -->
+<section class="plate" id="f3">
+  <div class="plate-head"><span class="plate-no">3</span><h2>Year by year</h2></div>
+  <figure><a href="fig/item6_per_cycle.png"><img src="fig/item6_per_cycle.png" alt="Median flood gain, NSE change and quiet-hours change for each assessment year WY2021 to WY2025" loading="lazy"></a></figure>
+  <p class="shows">The same medians, split by assessment year. Each year is held out in its own rotation cycle.</p>
+  <div class="msg"><h3>Main message</h3><p>The sign is the same in every year: C1 gains on floods and loses NSE in 5 of 5 years. The size changes about 3-5× between years: the C1 flood gain is +0.148, +0.098, +0.043, +0.027 and +0.085 for WY2021-25.</p></div>
+  <div class="dive"><h3>Worth diving into</h3><ul>
+    <li>WY2024 has the smallest C1 cost (−0.062). In that cycle the flood pick chose λ 2, not λ 8, so part of the difference is the weight, not the year.</li>
+    <li>C2's NSE change is negative in 4 of 5 years. WY2021 is +0.001, so it is effectively zero.</li>
+    <li>The sensitivity checks agree with these per-year signs.</li>
+  </ul></div>
+</section>
+
+<!-- 4 -->
+<section class="plate" id="f4">
+  <div class="plate-head"><span class="plate-no">4</span><h2>The whole distribution, not just the median</h2></div>
+  <figure><a href="fig/item1a_level_curves.png"><img src="fig/item1a_level_curves.png" alt="Cumulative curves of flood score, NSE and flood-hour volume bias for the four model and pick combinations" loading="lazy"></a></figure>
+  <p class="shows">Cumulative curves of each score over all basin-years, for the four combinations (two losses × two picks).</p>
+  <div class="msg"><h3>Main message</h3><p>The flood-score curves barely separate, so the flood gain is a small, broad shift. The NSE cost sits in the tail: with the arm-2 flood pick about 20% of basin-years have NSE below −1 (2,288 basin-years, against 892 for the baseline flood pick). The two NSE-pick curves are almost on top of each other.</p></div>
+  <div class="dive"><h3>Worth diving into</h3><ul>
+    <li>Flood-hour volume: the baseline underestimates it (median about −45%). The arm-2 flood pick reduces this to about −30%.</li>
+    <li>That comes with a longer over-prediction tail: 514 basin-years above +100% volume, against 247 for the baseline.</li>
+    <li>So the median gain and the tail damage are two separate stories. Which one matters more is a question for the event scores (decision 2).</li>
+  </ul></div>
+</section>
+
+<!-- 5 -->
+<section class="plate" id="f5">
+  <div class="plate-head"><span class="plate-no">5</span><h2>Where on the map</h2></div>
+  <figure><a href="fig/item2_maps_2x2_zoom75.png"><img src="fig/item2_maps_2x2_zoom75.png" alt="Four maps of per-basin median flood gain and NSE change for C1 and C2" loading="lazy"></a>
+    <figcaption>Colour scale clipped at the 75th percentile of |change| so that small values are visible. <a href="fig/item2_maps_2x2.png" data-caption="Maps of flood gain and NSE change, C1 and C2 (full colour scale)">Full-scale version</a>.</figcaption></figure>
+  <p class="shows">Per-basin median over its years. Rows are C1 and C2; columns are flood gain and NSE change. Blue = arm 2 better.</p>
+  <div class="msg"><h3>Main message</h3><p>The flood gain is broad across the East and the Plains. The NSE cost clusters in the interior West and the Great Plains. With the NSE pick (bottom row) most of the map is pale: small changes everywhere.</p></div>
+  <div class="dive"><h3>Worth diving into</h3><ul>
+    <li>Red in the flood-gain map (arm 2 worse on floods) shows up in south Texas and the dry West.</li>
+    <li>Read clusters of filled dots, not single dots. About a third of the basins would be filled by chance.</li>
+  </ul></div>
+</section>
+
+<!-- 6 -->
+<section class="plate" id="f6">
+  <div class="plate-head"><span class="plate-no">6</span><h2>Which kinds of basin</h2></div>
+  <div class="pair">
+    <figure><a href="fig/item3_groups_dryness.png"><img src="fig/item3_groups_dryness.png" alt="Flood gain and NSE change by dryness tercile for C1 and C2" loading="lazy"></a><figcaption>By dryness tercile</figcaption></figure>
+    <figure><a href="fig/item3_groups_macro_region.png"><img src="fig/item3_groups_macro_region.png" alt="Flood gain and NSE change by macro region for C1 and C2" loading="lazy"></a><figcaption>By macro region</figcaption></figure>
+  </div>
+  <p class="shows">Group medians with their spread. Dark circles = C1 (flood pick), grey squares = C2 (NSE pick); hollow = fewer than 30 basins.</p>
+  <div class="msg"><h3>Main message</h3><p>The flood gain is about the same in wet and dry basins (+0.075, +0.089, +0.070 from driest to wettest). The NSE cost is not: −0.362 in the driest third, −0.189 in the middle third, −0.104 in the wettest third. That is about three times larger in the driest third.</p></div>
+  <div class="dive"><h3>Worth diving into</h3><ul>
+    <li>Colorado/Great Basin: the flood gain disappears (+0.002) and NSE falls by 1.68. This is the clearest place where the strong weight does harm only.</li>
+    <li>Snow-affected basins: ΔNSE −0.558.</li>
+    <li>Small, very flashy basins have the largest C1 gain: +0.181, for −0.376 NSE.</li>
+    <li>The C2 cost is small in every group (−0.065 at most).</li>
+  </ul></div>
+</section>
+
+<!-- 7 -->
+<section class="plate" id="f7">
+  <div class="plate-head"><span class="plate-no">7</span><h2>Gain against cost, basin by basin</h2></div>
+  <figure><a href="fig/item4_scatter_C1_zoom90.png"><img src="fig/item4_scatter_C1_zoom90.png" alt="Per-basin flood gain against NSE change and against quiet-hours change for C1, coloured by flashiness quartile, with corner counts" loading="lazy"></a>
+    <figcaption>C1 only. Axes are zoomed to the 90th percentile; basins beyond the zoom are drawn hollow on the grey edge band.</figcaption></figure>
+  <p class="shows">Each dot is one basin (median over its valid years; 2,301 basins). Left: flood gain against ΔNSE. Right: flood gain against quiet-hours change. Colour = flashiness quartile. Bars underneath: corner shares per quartile.</p>
+  <div class="msg"><h3>Main message</h3><p>Most basins trade: 64.9% get better floods and worse NSE. 26.2% get worse on both, 8.3% better on both and 0.6% the reverse trade. The flashiest quarter sits further up and to the left (median about +0.15 flood gain, −0.33 NSE), and 73% of it is in the trade corner.</p></div>
+  <div class="dive"><h3>Worth diving into</h3><ul>
+    <li>Basins worse on both are linked to a poor baseline. Of the 306 basins with baseline NSE below 0, 165 are in that corner. NSE is fragile when flow barely varies.</li>
+    <li>The quiet-hours panel tells the same story (68.4% in the trade corner).</li>
+    <li>Bounded NSE (which stops single bad years from dominating) changes no sign and no corner count. It is a check only.</li>
+  </ul></div>
+</section>
+
+<!-- 8 -->
+<section class="plate" id="f8">
+  <div class="plate-head"><span class="plate-no">8</span><h2>Four hydrographs</h2></div>
+  <p class="shows">One row per assessment year, each centred on that year's largest observed peak. Rain (MRMS, hourly) hangs from the top as bars. The window is 1 day before to 3 days after the peak; pink-tinted rows use 3 days before to 5 days after. Blank stretches are hours without a prediction: one missing input hour blanks the next 5 days (WY2021 lost about a quarter of the year this way). <b>For illustration only:</b> these do not replace the aggregate scores.</p>
+  <div class="hydro-legend" aria-label="Line legend">
+    <span class="sw"><i style="background:#000"></i>observed</span>
+    <span class="sw"><i style="background:#d55e00"></i>baseline, flood pick (●)</span>
+    <span class="sw"><i style="background:#e69f00"></i>baseline, NSE pick (▲)</span>
+    <span class="sw"><i style="background:#0b3c78"></i>arm 2, flood pick (●)</span>
+    <span class="sw"><i style="background:#56b4e9"></i>arm 2, NSE pick (▲)</span>
+  </div>
+
+  <div class="basin">
+    <h4>Ohio, flashy small basin <span class="tag">USGS 03237280</span></h4>
+    <figure><a href="fig/hydrograph_03237280.png"><img src="fig/hydrograph_03237280.png" alt="Hydrographs for USGS 03237280, one row per year WY2021 to WY2025" loading="lazy"></a></figure>
+    <ul>
+      <li>Every model misses the peak by 2-3× and peaks late: observed 20-51 m³/s, models 8-24.</li>
+      <li>The rain ends 1-2 h before the observed peak. The response is faster than any model reproduces.</li>
+      <li>The arm-2 flood pick adds false spikes and raises flow in quiet months. This is the quiet-hours cost seen in one basin.</li>
+    </ul>
+  </div>
+
+  <div class="basin">
+    <h4>Missouri, Plains, 651 km² <span class="tag">USGS 06918460</span></h4>
+    <figure><a href="fig/hydrograph_06918460.png"><img src="fig/hydrograph_06918460.png" alt="Hydrographs for USGS 06918460, one row per year WY2021 to WY2025" loading="lazy"></a></figure>
+    <ul>
+      <li>The arm-2 flood pick overshoots badly: about 280 against about 95 m³/s observed in WY2023, and about 250 against about 120 in WY2025. This is the over-prediction tail of figure 4.</li>
+      <li>In WY2022 the observed series stops at the peak (a gap in the admitted flow hours), so that peak cannot be scored.</li>
+    </ul>
+  </div>
+
+  <div class="basin">
+    <h4>Wyoming, snowmelt <span class="tag">USGS 09196500 · Colorado/Great Basin</span></h4>
+    <figure><a href="fig/hydrograph_09196500.png"><img src="fig/hydrograph_09196500.png" alt="Hydrographs for USGS 09196500, one row per year WY2021 to WY2025" loading="lazy"></a></figure>
+    <ul>
+      <li>All models miss the melt peak by about 2×.</li>
+      <li>The arm-2 flood pick produces a noisy summer flow, about 15-25 m³/s against about 3 observed. This is the regional NSE cost from figure 6 in one basin.</li>
+      <li>All rows use the longer window, because the melt peak is broad.</li>
+    </ul>
+  </div>
+
+  <div class="basin">
+    <h4>Washington, rain-driven winter floods <span class="tag">USGS 12079000</span></h4>
+    <figure><a href="fig/hydrograph_12079000.png"><img src="fig/hydrograph_12079000.png" alt="Hydrographs for USGS 12079000, one row per year WY2021 to WY2025" loading="lazy"></a></figure>
+    <ul>
+      <li>All models underpredict the big winter peaks: about 45 against 130 m³/s observed in WY2021, about 100 against 200 in WY2022.</li>
+      <li>The arm-2 flood pick comes closest in WY2025. In WY2024 all models overpredict, and in WY2023 all fit well.</li>
+      <li>No model closes the gap on the largest peaks, whichever loss or pick.</li>
+    </ul>
+  </div>
+</section>
+
+<footer class="foot">
+  <p><b>Not on this page.</b> Event scores (hit rate, precision, CSI) have not been computed on model output yet (decision 2 in the brief). WY2026 is still closed (decision 1). Every run uses one seed, so seed-to-seed spread is not measured.</p>
+  <p>Source: <code>.scratch_local/wy_rotation_assessment_v001/RESULTS_C1_C4.md</code> and <code>results_figures/</code> (Flash-NH). Stage-C scoring, commit 7648426.</p>
+</footer>
+
+</div>
+
+<div id="viewer" class="fit" hidden role="dialog" aria-modal="true" aria-labelledby="v-title">
+  <div class="v-bar">
+    <div class="v-cap"><span id="v-title"></span><small id="v-meta"></small></div>
+    <div class="v-tools">
+      <button type="button" id="v-prev" aria-label="Previous figure">←</button>
+      <button type="button" id="v-next" aria-label="Next figure">→</button>
+      <button type="button" id="v-out" aria-label="Zoom out">−</button>
+      <span class="v-zoom" id="v-zoom" aria-live="polite">Fit</span>
+      <button type="button" id="v-in" aria-label="Zoom in">+</button>
+      <button type="button" id="v-fit">Fit</button>
+      <button type="button" id="v-full">100%</button>
+      <button type="button" id="v-fs">Full screen</button>
+      <button type="button" id="v-close">Close ✕</button>
+    </div>
+  </div>
+  <div class="v-stage" id="v-stage"><img id="v-img" alt=""></div>
+</div>
+
+<script>
+(function () {
+  var links = Array.prototype.slice.call(document.querySelectorAll('a[href^="fig/"]'));
+  var v = document.getElementById('viewer'), stage = document.getElementById('v-stage'), img = document.getElementById('v-img');
+  var title = document.getElementById('v-title'), meta = document.getElementById('v-meta'), zl = document.getElementById('v-zoom');
+  var fsBtn = document.getElementById('v-fs');
+  var STEPS = [0.5, 0.75, 1, 1.5, 2, 3];
+  var idx = 0, scale = 0, lastFocus = null; // scale 0 = fit to screen
+
+  function label(a) {
+    var im = a.querySelector('img');
+    if (im && im.alt) return im.alt;
+    return a.getAttribute('data-caption') || a.textContent.trim();
+  }
+  function fitScale() {
+    if (!img.naturalWidth) return 1;
+    return Math.min((stage.clientWidth - 24) / img.naturalWidth, (stage.clientHeight - 24) / img.naturalHeight, 1);
+  }
+  function apply(px, py) {
+    if (scale === 0) {
+      v.classList.add('fit'); img.style.width = '';
+      zl.textContent = 'Fit ' + Math.round(fitScale() * 100) + '%';
+      return;
+    }
+    // keep the point under (px, py) in place while zooming
+    var r = img.getBoundingClientRect(), s = stage.getBoundingClientRect();
+    if (px == null) { px = s.left + s.width / 2; py = s.top + s.height / 2; }
+    var fx = r.width ? (px - r.left) / r.width : 0.5, fy = r.height ? (py - r.top) / r.height : 0.5;
+    fx = Math.min(Math.max(fx, 0), 1); fy = Math.min(Math.max(fy, 0), 1);
+    v.classList.remove('fit');
+    img.style.width = Math.round(img.naturalWidth * scale) + 'px';
+    stage.scrollLeft = img.offsetLeft + fx * img.offsetWidth - (px - s.left);
+    stage.scrollTop = img.offsetTop + fy * img.offsetHeight - (py - s.top);
+    zl.textContent = Math.round(scale * 100) + '%';
+  }
+  function load() {
+    var a = links[idx];
+    scale = 0; v.classList.add('fit'); img.style.width = '';
+    title.textContent = label(a);
+    meta.textContent = 'Figure file ' + (idx + 1) + ' of ' + links.length + ' · loading…';
+    img.alt = label(a);
+    img.src = a.getAttribute('href');
+  }
+  img.addEventListener('load', function () {
+    meta.textContent = 'Figure file ' + (idx + 1) + ' of ' + links.length + ' · ' + img.naturalWidth + ' × ' + img.naturalHeight + ' px';
+    apply();
+  });
+  function open(i) {
+    idx = i; lastFocus = document.activeElement;
+    v.hidden = false; document.documentElement.style.overflow = 'hidden';
+    load(); document.getElementById('v-close').focus();
+  }
+  function close() {
+    if (document.fullscreenElement && document.exitFullscreen) { document.exitFullscreen().catch(function () {}); }
+    v.hidden = true; document.documentElement.style.overflow = '';
+    if (lastFocus && lastFocus.focus) lastFocus.focus();
+  }
+  function step(d) { idx = (idx + d + links.length) % links.length; load(); }
+  function zoom(dir, px, py) {
+    var cur = scale === 0 ? fitScale() : scale, next;
+    if (dir > 0) { next = STEPS.filter(function (s) { return s > cur + 0.001; })[0] || STEPS[STEPS.length - 1]; }
+    else { var lower = STEPS.filter(function (s) { return s < cur - 0.001; }); next = lower.length ? lower[lower.length - 1] : 0; if (next !== 0 && next <= fitScale()) next = 0; }
+    scale = next; apply(px, py);
+  }
+
+  links.forEach(function (a, i) {
+    a.addEventListener('click', function (e) { e.preventDefault(); open(i); });
+  });
+  document.getElementById('v-prev').onclick = function () { step(-1); };
+  document.getElementById('v-next').onclick = function () { step(1); };
+  document.getElementById('v-in').onclick = function () { zoom(1); };
+  document.getElementById('v-out').onclick = function () { zoom(-1); };
+  document.getElementById('v-fit').onclick = function () { scale = 0; apply(); };
+  document.getElementById('v-full').onclick = function () { scale = 1; apply(); };
+  document.getElementById('v-close').onclick = close;
+  if (!document.fullscreenEnabled || !v.requestFullscreen) { fsBtn.hidden = true; }
+  fsBtn.onclick = function () {
+    try {
+      var p = document.fullscreenElement ? document.exitFullscreen() : v.requestFullscreen();
+      if (p && p.catch) p.catch(function () { fsBtn.hidden = true; });
+    } catch (err) { fsBtn.hidden = true; }
+  };
+  document.addEventListener('fullscreenchange', function () {
+    fsBtn.textContent = document.fullscreenElement ? 'Exit full screen' : 'Full screen';
+    if (scale === 0) apply();
+  });
+  window.addEventListener('resize', function () { if (!v.hidden && scale === 0) apply(); });
+
+  // click toggles fit <-> full resolution at the clicked point; drag pans when zoomed
+  var drag = null, moved = false;
+  stage.addEventListener('pointerdown', function (e) {
+    if (e.button !== 0) return;
+    moved = false;
+    if (scale === 0) return;
+    drag = { x: e.clientX, y: e.clientY, sl: stage.scrollLeft, st: stage.scrollTop };
+    stage.setPointerCapture(e.pointerId);
+  });
+  stage.addEventListener('pointermove', function (e) {
+    if (!drag) return;
+    var dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    if (Math.abs(dx) + Math.abs(dy) > 4) { moved = true; v.classList.add('dragging'); }
+    stage.scrollLeft = drag.sl - dx; stage.scrollTop = drag.st - dy;
+  });
+  function endDrag() { drag = null; v.classList.remove('dragging'); }
+  stage.addEventListener('pointerup', endDrag);
+  stage.addEventListener('pointercancel', endDrag);
+  img.addEventListener('click', function (e) {
+    if (moved) { moved = false; return; }
+    if (scale === 0) { scale = Math.max(1, fitScale() * 1.5 > 1 ? 1.5 : 1); apply(e.clientX, e.clientY); }
+    else { scale = 0; apply(); }
+  });
+  stage.addEventListener('wheel', function (e) {
+    if (!e.ctrlKey) return; // plain wheel scrolls; ctrl + wheel zooms
+    e.preventDefault(); zoom(e.deltaY < 0 ? 1 : -1, e.clientX, e.clientY);
+  }, { passive: false });
+
+  document.addEventListener('keydown', function (e) {
+    if (v.hidden) return;
+    var k = e.key;
+    if (k === 'Escape') { if (!document.fullscreenElement) close(); }
+    else if (k === 'ArrowRight') { step(1); }
+    else if (k === 'ArrowLeft') { step(-1); }
+    else if (k === '+' || k === '=') { zoom(1); }
+    else if (k === '-') { zoom(-1); }
+    else if (k === '0') { scale = 0; apply(); }
+    else if (k === '1') { scale = 1; apply(); }
+    else if (k === 'f' && !fsBtn.hidden) { fsBtn.click(); }
+    else return;
+    e.preventDefault();
+  });
+})();
+</script>
