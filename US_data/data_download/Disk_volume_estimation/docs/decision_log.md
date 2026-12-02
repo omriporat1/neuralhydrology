@@ -2,6 +2,22 @@
 
 # Decision Log
 
+## 2026-12-01 — WY-rotation stage-C item-4 scatter: P90 view with named corners; walkthrough results 4-5 and item 4 accepted — record only
+
+**Decision (Omri, 2026-12-01, two review rounds in the control session; this text approved 2026-12-02).** The figure illustrates only. It changes no metric, pick, rule or headline number.
+
+- **New figure.** `.scratch_local/wy_rotation_assessment_v001/results_figures/item4_scatter_C1_zoom90.png` (sha256 `12aaddcb…ba1591e2`), built by `results_build/build_item4_p90.py` (`89885a37…d81ffefa`) from the sha-checked per-basin rows, with the same per-basin median rule (n ≥ 3 valid years) as `build_results.py`. Summary `results_tables/item4_scatter_zoom90_summary.json` (`c15200cc…0d4f40bc`). The designed P99 figure and its `_zoom75` copy are unchanged.
+- **Choices.** Zoom = ± the 90th percentile of |C1 per-basin median|, one value per axis (flood gain ±0.357, ΔNSE ±1.31, quiet hours ±234 pp), for this figure only; the P75 rule for the other zoom copies (2026-11-29) is unchanged. Basins beyond the zoom are drawn hollow in a grey band past a dashed limit line (370 in the NSE panel, 343 in the quiet-hours panel). Each corner has a box with its name, definition, count and percentage, in strips outside the frame; the build checks that no box overlaps a panel, an axis label or another box. Flashiness on a viridis ramp (light = calmest) with a median diamond per quartile; "both better" changed from green to blue. A bar row shows the corner shares per flashiness quartile, including basins beyond the zoom.
+- **Two caption notes, numbers only** (`results_build/item4_loselose.py` → `results_tables/item4_loselose.json`, `fdac0bfc…721d976b`). Lose-lose against a negative baseline NSE: 306 of 2,301 basins (13.3%) have a negative baseline NSE; 165 of them are lose-lose (27.4% of that corner, against 8.7% of the trade corner); the lose-lose share by baseline NSE band is U-shaped (53.9% below 0, 17.5% at 0–0.3, 36.5% at 0.7 and above). Bounded NSE: on NSE/(2−NSE) the C1 basin-year difference has the same sign in all 11,490 pairs, so every corner and sign count is unchanged.
+- **Not adopted.** Bounded NSE (C2M or NNSE) as an official added view; shown as a check only.
+- **Results page.** `RESULTS_C1_C4.md` regenerated with `write_results_md.py` (sha256 `8e24cc5b…30eb39f7`); the generator reproduced the old page byte for byte before the edit, and the only change is the new figure and two caption paragraphs under item 4 (backup `.scratch_local/control_20261201/RESULTS_C1_C4.before_item4p90.md`).
+- **Walkthrough status.** Result 4 (year by year) accepted. Omri's reading: a clear and consistent trade-off between flood gain and normal-flow or quiet-hour accuracy, the same whichever water year was held out. Result 5 (maps and groups) accepted. Item 4 accepted. Left: the appendix.
+- **Event scores.** Omri considers model-side event scores (recall, precision, CSI) required. The core method is fixed by the 2026-11-19 decision; a short design note and a recorded decision are needed before any compute (open points: control notes `.scratch_local/control_20261201/CONTROL_NOTES.md`).
+
+Still open (not requested): the same view for C2 (appendix A6); the interactive results page still shows the P99 and P75 scatters.
+
+**Strongest argument against (recorded).** A per-figure P90 zoom gives this figure a different scale from every other zoom copy (P75), so item 4 cannot be compared by eye with items 1-3.
+
 ## 2026-11-30 — WY-rotation stage-C hydrograph figures v2: rain bars, per-row longer window, picks shown by marker — record only
 
 **Decision (Omri, 2026-11-30, three review rounds in the control session; this text approved 2026-12-01).** The hydrograph set v002 is final. The figures illustrate only; no metric, pick or score changes.

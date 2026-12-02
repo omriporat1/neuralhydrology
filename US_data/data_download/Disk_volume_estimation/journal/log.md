@@ -2,8 +2,12 @@
 
 Format: date, 3-5 lines (did / output links / tomorrow). Written by `/eod`.
 
-## 2026-12-01 (Tue)
-- Brief for Wed 12-02 drafted (scheduled run; meeting confirmed on the HUJI calendar): [meetings/2026-12-02.md](meetings/2026-12-02.md); [edit] markers need Omri.
+## 2026-12-01 (Tue) (written Wed 12-02 morning)
+- Late, about 3 h. 11-30 closed (4829e60). Walkthrough: result 4 (year by year) and result 5 (maps and groups) accepted. Omri's take-away: a clear, consistent trade-off between flood gain and normal-flow / quiet-hour accuracy, whichever year is held out. Notes: `.scratch_local/control_20261201/CONTROL_NOTES.md`.
+- Item 4 (gain-vs-cost scatter) accepted after two rounds: new P90 view with named corners and a flashiness ramp, `.scratch_local/wy_rotation_assessment_v001/results_figures/item4_scatter_C1_zoom90.png`; `RESULTS_C1_C4.md` regenerated. Bounded NSE checked (signs unchanged), not adopted as a view. Decision-log entry 2026-12-01 (approved 12-02).
+- Omri considers model-side event scores (recall, precision, CSI) required; a design note (9 open points) and a decision come before any compute. Only the appendix is left in the walkthrough. Brief for 12-02 drafted by the scheduled run: [meetings/2026-12-02.md](meetings/2026-12-02.md).
+- Tomorrow (Wed 12-02): finish the brief and meet Efrat, then /debrief.
+- Scheduled: seminar 11:00-12:00 (skipped), institute event 11:45-12:45, meeting with Efrat 13:30-14:30.
 
 ## 2026-11-30 (Mon) (written Tue 12-01)
 - Walkthrough: Omri accepted the readings of result 2 (paired differences; the extreme NSE tail almost vanishes without the lowest-variance tenth) and result 3 (weighting strength: smooth trade-off, no free point; λ < 0.5 untested; interpolated sweet spot λ ≈0.4-0.7, interpolation only). Result 4 (year by year) offered, no answer yet. Notes: `.scratch_local/control_20261130/CONTROL_NOTES.md`.
