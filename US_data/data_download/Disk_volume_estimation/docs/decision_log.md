@@ -2,6 +2,121 @@
 
 # Decision Log
 
+## 2026-12-03 — Event scores (recall, precision, CSI) on WY2021-25: per-basin 2-year and 5-year thresholds, rule for hours with no prediction, comparison statistic, regions, roles, compute — record only
+
+**Decision (Omri, 2026-12-03, on the design note `.scratch_local/event_score_design_20261203/DESIGN_NOTE_event_scores.md`; this text approved the same day).** This sets how the model-side event scores of the 2026-12-02 meeting (full scope) are computed and reported. It carries over the event rule of 2026-11-19 and the threshold of 2026-12-03 (with its addendum). No metric, pick or rule already frozen is changed, and no event score exists yet.
+
+**Thresholds (from 2026-12-03, restated).**
+- Two lines only. Main: each basin's 2-year flood. Secondary: its 5-year flood. Both come from the basin's own hourly observed record, with at least 15 usable water years, as in the 2026-12-03 entry.
+- One observed threshold per basin, applied to both observed and predicted flow.
+- Dry-basin floor: threshold = max(own flood, floor × area). There is one national floor in mm/h, and the same rule holds for both lines. **The floor value is set after the data download, from observed thresholds only, before any event score. It is recorded in its own entry.**
+- Basins below the 15-year minimum are left out of the event scores only, and they are counted.
+- The 2026-11-19 lines E5 and E2 (5% and 2% of the Saharia envelope curve) are no longer used for event scores. The per-basin 2-year flood replaces the envelope basis proposed at the 2026-12-02 meeting. The 11-19 rule "decision rules use E5 only" becomes "use the 2-year line only", if a rule is ever added.
+- The third line L_train (Q98 of each cycle's three training years) is dropped. Frequent high flows are already covered by the hour-based results on each basin's own Q98 hours (stage C).
+
+**Carried over unchanged from 2026-11-19.**
+- Merge gap (MIT) 24 h; matching window τ = ±6 h; minimum duration 1 h.
+- One-to-one greedy matching, smallest peak-time difference first.
+- recall = H/(H+M), precision = H/(H+F), CSI = H/(H+M+F). Relative peak error and peak-time error on hits.
+- Events are counted within each scored water year, split at 1 October.
+- Predicted events are taken at the target-valid time, with the lead already aligned.
+- H, M and F are pooled over the basins of a region and cycle.
+- The 30-event minimum, below which a region-cycle reports counts only.
+- Snow-affected basins (`frac_snow ≥ 0.3`) are shown separately.
+
+**New choices.**
+1. **Hours with no prediction.** The gap rule now runs on the union of two kinds of hour: missing observed hours, and hours with no prediction (history-valid blanking). An event whose span, widened by 1 h on each side, touches ≥ 3 consecutive such hours is dropped from both lists.
+   - "No prediction" means no prediction in **any** of the compared models. A later model with a longer look-back (the Long+Short LSTM) blanks more hours. Under this rule both models are still scored on the same events.
+   - Here the blanking depends only on the model inputs, which are the same for all runs. So it is the same for every model, and it is taken from the inputs (as in eligibility table v002), not from any prediction.
+   - The number of dropped events is reported per year (and per region-year).
+2. **Order and freezing.** Before any prediction file is opened, three things are written as files with a manifest and sha256:
+   - the threshold table (both lines, floor applied, with flags for floor-lifted and excluded basins);
+   - the observed event lists per basin-year, after the drops of point 1;
+   - their counts per region-cycle.
+3. **Comparison statistic.** The difference in CSI, recall and precision, arm minus reference, on the same observed events. It is shown nationally pooled and per region-cycle, with k of 5 cycles agreeing in sign. The 95% interval comes from 2,000 basin resamples, years kept together, seed 20261115, as for the hour-based results.
+4. **Roles.** C1 (arm 2 vs baseline, both at the flood pick) is the headline. C2 (arm 2 vs baseline at the NSE pick) stands beside it in the main text, as in the hour-based results. C3 and the three C4 rows are in the same table. The headline orders the report and decides nothing.
+5. **Regions.** The 7 macro-regions of the hour-based results, plus snow basins shown apart.
+6. **Few events.** The 30-event minimum stays. A region-cycle below 30 on a line reports counts only. If the frozen counts (point 2) show many cells below 30, a fallback goes back to Omri before any score is computed. The fallback is one rate per region, pooled over all five cycles.
+7. **Low but well-timed peaks (known limitation).** One observed threshold counts a well-timed peak that stays just under the threshold as a miss. This is accepted. Two descriptive checks are reported as distributions, with no cut-off and no role in any rule:
+   - for each miss, the highest predicted flow within the event's ±τ window, divided by the threshold;
+   - for each false alarm, the highest observed flow within its ±τ window, divided by the threshold.
+   Both are kept for now and may be dropped later.
+8. **Compute.**
+   - A CPU job reads the NeuralHydrology result files that stage C (job 46935449) kept in the run folders.
+   - It reads them and converts to m³/s with the same qualified code stage C used (`src/baseline/wy_rotation_assessment.py`). No new conversion code is written.
+   - Before use, the job checks each file's sha256 against the stage-C score files. It stops on any mismatch (fail closed).
+   - A read-only listing on 2026-12-03 found all 39 expected files: 8 per cycle, and 7 in cycle 4, where the λ 2 run's flood and NSE picks share epoch 8. Together they are 18.6 GB, dated 2026-11-26/27.
+   - Expected run time is about 2 h wall for five cycles, with no GPU.
+   - The event code is project code, with tests and one fresh review before the launch. The launch itself needs Omri's approval.
+9. **Use in decisions.** Event scores are reported as numbers with no verdict, as the hour-based results are. No decision rule here uses them. A decision criterion that uses event scores, if any, is set in the Long+Short LSTM plan, before its results.
+
+**Not adopted.**
+- A model-side threshold fitted to each model's own series (Nearing et al. 2024; rejected 2026-12-03).
+- The national envelope curve with a calibrated fraction (direction of 2026-12-02; replaced by the per-basin floods).
+- The third line L_train, even as a descriptive line.
+- Counting hours with no prediction as "no flood predicted". Every flood in a radar outage would then become a miss for every model.
+- The 3 regions of 2026-11-19 (HUC 10U and 13-16; HUC 17; rest), alone or beside the 7.
+- Medians over basin-years, because most basin-years hold 0-1 events.
+- A per-region-cycle comparison with no national pooled value.
+- Rerunning NeuralHydrology on the picked checkpoints (6-10 GPU hours per cycle). It is needed only if the checksum check fails.
+- The five-cycle pooled rate for cells under 30. It is held in reserve, not adopted (point 6).
+
+**Strongest argument against (recorded).**
+- The event scores are designed after the hour-based results were seen. The protection is that thresholds and observed event lists come from observed flow and inputs only, and are frozen before any prediction is opened. No model score enters any choice.
+- The rule for hours with no prediction (point 1) drops about a quarter of WY2021's hours. That year therefore contributes fewer events, and they are not a random sample: the dropped stretches follow the radar outages.
+- One observed threshold makes event scores sensitive to peak size. A model biased low (the baseline, on floods) turns well-timed peaks into misses, so event scores may reward amplitude more than timing. The checks of point 7 show how often this happens, but do not correct it.
+- Pooled scores weight basins with many floods. A few humid basins with several peaks a year can dominate a region.
+- The 3-region split was fixed on 2026-11-19, before any score. The 7 regions come from the hour-based results and add cells, which gives more room to quote a convenient one.
+- At the 5-year line, the smallest regions may fall under 30 events per cycle, so the secondary line may report mostly counts.
+- Reading the kept files ties the event scores to one copy on one cluster disk. A checksum mismatch would force a GPU rerun of about 6-10 h per cycle.
+
+Evidence:
+- the design note above;
+- thresholds in `.scratch_local/threshold_calibration_20261203/` (after the download);
+- the result-file listing `.scratch_local/control_20261203/moriah_stagec_listing/listing.tsv` (39/39, 2026-12-03);
+- stage-C result-file checksums in `.scratch_local/wy_rotation_assessment_v001/evidence_job46935449/`;
+- extraction job 46968249, which read the kept files for all five cycles in 16 min on CPU.
+
+## 2026-12-03 — Configuration lineage: three historical points recorded after the fact (sequence length in the v2 search; raw statics; one-layer embeddings) — record only
+
+**Decision (Omri, 2026-12-03, in review of `docs/configuration_lineage.md`; this text approved the same day).** These lines record past choices that the log left implicit. No current setting changes.
+
+- **Sequence length joined the v2 search (2026-08-26).** Explicit decision by Omri and Efrat. Sequence length was first treated as a user choice rather than a tuned hyperparameter (the 2026-08-19 Phase-B design fixed it at 72 h). After Sequence-Length-A (2026-08-15) showed it has a significant effect on the results, it was tuned within the HPO, because it may interact with the other tuned hyperparameters. This is the reason behind the "2026-08-26 six-axis scientific design mandate" already cited in the log.
+- **Raw statics (473 attributes concatenated, no embedding).** Never formally closed after the 2026-08-04 entry left it "explicitly not resolved". Omri's view: settled in practice, because the learned embedding gave slightly better results with fewer learned parameters; from 2026-08-05 on only embedded shapes were compared. Recorded as Omri's reading, not as a new comparison.
+- **One-layer `[64]` and `[128]` embeddings.** Approved for a 25k batch on 2026-08-04, but no record shows them running; the 2026-08-05 screen used two-layer `[64,32]`, `[128,32]`, `[256,64]` against `[128,64]` instead. **Reason: not recorded** (Omri, 2026-12-03).
+
+**Strongest argument against (recorded).** These lines are written months later and from memory; they explain past choices but are not contemporaneous evidence. They change no setting and no result.
+
+## 2026-12-03 — Flood-event threshold: per-basin 2-year and 5-year floods from our own hourly observed flow; at least 15 usable years; one observed threshold for both series; held-out basins downloaded sealed
+
+**Decision (Omri, 2026-12-03, control session; based on the threshold-calibration session's source inventory and three checks; this text approved the same day).** This sets how the flood threshold for the event scores (hit rate, precision, CSI) is computed. It replaces the envelope-fraction route of 2026-12-02 for the event scores, and it overrides the 2026-11-18 line "No return-period estimates of our own". No metric, pick or rule already frozen is changed, and no event score exists yet.
+
+- **Threshold per basin, not a national fraction.** Each basin gets its own 2-year flood (primary threshold) and 5-year flood (secondary threshold), computed from that basin's water-year maxima. The national envelope curve is no longer used to set the threshold.
+- **Data: hourly observed flow built exactly like the training series.** The USGS 15-minute record (parameter 00060), turned into hourly values by the same code (`scripts/recover_usgs_iv_full_period_hourly.py`): the reading at HH:00 UTC, else the nearest within ±15 min, else missing; no averaging or filling; negative values set to missing, as in the target package. No instantaneous peaks and no instantaneous-to-hourly factor. The thresholds and the scored flows are therefore the same kind of quantity. They are not directly comparable with published USGS 2-year floods, which use instantaneous peaks.
+- **Record window.** The whole online 15-minute record up to the end of WY2025 (2025-09-30 23:00 UTC). Nothing from WY2026 is requested. WY2021 is downloaded again in full, because the training series lacks 1–13 October 2020.
+- **Usable year.** A water year counts only if at least 90% of its hours have a value.
+- **Minimum record: 15 usable water years.** The metadata suggest about 2,248 of the 2,307 development sites pass on span. The exact count is known only after the download, once usable years are counted. Basis: Bulletin 17C recommends at least 10 years (England et al. 2019, USGS TM 4-B5, p. 29). The single-site rule of the UK Flood Estimation Handbook (record longer than twice the return period, cited via EA LIT 11832 §4.2) asks for more than 10 years for the 5-year flood. **No published source names 15 years**: it is a round margin above both rules, and the design note says so.
+- **Sites below the minimum.** They are left out of the flood-event scores only. They stay in every other metric. Their number is reported.
+- **2-year flood** = the median of the usable water-year maxima. **5-year flood** = the value exceeded in 20% of years, taken from the data with the Weibull plotting position i/(n+1) (with 30 years, about 6 maxima lie above it). A log-Pearson III fit (station skew) is reported as a cross-check only.
+- **Checks, reported only (they change no threshold):** a trend test on each basin's annual maxima, and the same thresholds recomputed from the most recent 15 usable years.
+- **Dry and ephemeral basins** are kept, with a minimum threshold (a floor). They are expected to bridge to the drier California and Israeli data later. The value of the floor is set in the design note, before any event score.
+- **One observed threshold per basin is applied to both observed and predicted flow.** The closest precedent (Nearing et al. 2024, Nature 627:559–563) fits a separate threshold to the model's own series. Ours is the stricter test: a model biased low misses events instead of being rescaled. A model-side fit is not possible here anyway, since predictions exist only for WY2021–25.
+- **Protection.** Thresholds are set from observed flow only, never from model scores, and are frozen and recorded before any event score is computed.
+- **Download (approved by Omri 2026-12-03).** The development sites are downloaded on h2o with the existing pipeline: about 73,000 station-years, about 7 hours with 8 parallel streams, about 20–25 GB of raw data. **The raw data are kept on h2o** (not deleted). Before launch, the retirement date of the legacy USGS service `waterservices.usgs.gov/nwis/iv/` is checked.
+- **Held-out basins (random spatial holdout and California).** The code is frozen first. Their records are then downloaded now, into a separate sealed folder, to guard against later USGS revisions. Only checksums and row counts are recorded; no value is read and nothing is computed until those scopes are opened by a separate decision. WY2026 is not downloaded.
+
+Evidence: `.scratch_local/threshold_calibration_20261203/SOURCES.md` (source inventory) and `CHECKS_20261203.md` (how the training series was built; record length per site; citations), with `iv_record_years*.csv` and the 1.3 MB metadata pull in `nwis_series_catalog_20261203/` (`provenance.json`).
+
+**Strongest argument against (recorded).** The 15-year cut follows how long USGS keeps 15-minute data online, not the quality of the flood record: 56 of the 59 sites it removes had 15 or more years of daily record by 2009. The larger risk is at the long end. With a median of 34 years, most thresholds rest on 1987–2025 floods, and dams (713 sites have a major dam upstream), urban growth and climate change may have moved the flood regime away from the WY2021–25 years that are scored. The trend check and the recent-15-years rerun show the size of this, but they do not correct it.
+
+**Addendum (Omri, 2026-12-03, later the same day).** Two changes to the entry above.
+- **New downloader.** The old USGS service (`waterservices.usgs.gov`) now takes about 60 s per station-year, against 2.2 s in June 2026. It shuts down on 2027-02-22, with outages planned for January 2027. The fetch therefore uses a new reader for the USGS Water Data API (`api.waterdata.usgs.gov`), at about 6 s per station-year. Its 15-minute data go through the **unchanged** on-the-hour step, so "built exactly like the training series" now means the same hourly rule, not the same download code. Condition (Omri): **the outcome must be identical.** Before the code is frozen, two checks are run:
+  - about 20 development sites, WY2021–25, compared hour by hour with the training hourly files;
+  - about 5 sites, a few pre-2020 years each, downloaded through both services and compared.
+
+  Pass = same timestamps, same missing hours, values equal at float32 precision. Every difference must be explained (for example, a documented later USGS revision). Any unexplained or systematic difference stops the fetch. The result is recorded here.
+- **Dry-basin floor.** The form is fixed now: threshold = the larger of the basin's own flood and floor × basin area, with one national floor in mm/h. The same rule applies to the 2-year and 5-year thresholds. The value is chosen after the fetch, from observed thresholds only and before any event score: the lowest value that removes the zero or near-zero thresholds. The number of sites it lifts is reported, and the results are shown for two or three floor values. This does not wait for Efrat's approval; it is reported at the next meeting.
+
 ## 2026-12-02 — Supervisor meeting: event scores (full scope) first, then WY2026 opened once; flood threshold to be calibrated on return periods (2-year primary, 5-year secondary); peak timing after WY2026; next stage — record only
 
 **Decision (Omri with Efrat, meeting 2026-12-02; Omri's follow-up answers and approval of this text the same day).** Order of work, the event-score scope and the threshold method. No metric, pick or rule already frozen is changed by this entry.

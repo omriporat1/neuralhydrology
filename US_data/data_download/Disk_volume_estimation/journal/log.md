@@ -2,6 +2,13 @@
 
 Format: date, 3-5 lines (did / output links / tomorrow). Written by `/eod`.
 
+## 2026-12-03 (Thu)
+- Flood threshold for event scores decided: each basin's own 2-year flood (main) and 5-year flood (secondary) from its hourly USGS record, at least 15 usable years, one observed threshold for observed and predicted flow, dry-basin floor set after the fetch. Addendum: the old USGS service is slowed (≈60 s per station-year), so a new reader for the new API is used, on condition the outcome is identical (checks 2a/2b running on h2o, nothing fetched yet). Work: `.scratch_local/threshold_calibration_20261203/`.
+- Event-score design decided, question by question (Q1-Q10; Q11, sending the note to Efrat, open until 12-16): `.scratch_local/event_score_design_20261203/DESIGN_NOTE_event_scores.md`. Read-only Moriah listing: all 39 kept stage-C result files present (18.6 GB), so scoring is ~2 h CPU with no GPU rerun. Decision-log entries 2026-12-03 (threshold + addendum, event scores).
+- Configuration lineage reviewed and committed (402543b). Literature review on long vs short context done by its session (`.scratch_local/lit_review_long_context_20261203/`), waiting for Omri to read it. Bayesian-search paragraphs sent to Efrat.
+- Tomorrow (Fri 12-04): read the h2o check results (2a/2b) and, if they pass, record them and start the dev-site fetch; then the floor value once the data are in.
+- Scheduled: Fri 12-04 busy 08:00-09:00, personal 12:00-15:00. Sun 12-06: email the lab-meeting reminder.
+
 ## 2026-12-02 (Wed)
 - Brief for today's meeting updated (12-01 walkthrough added; weaker λ dropped as already settled 11-26; event scores added as a decision and a goal): [meetings/2026-12-02.md](meetings/2026-12-02.md).
 - Meeting with Efrat held: event scores (full scope) first, then WY2026 opened once, then the longer-context LSTM (literature review first; Claude may start it). The 5% threshold was arbitrary: calibrate the envelope fraction on existing USGS return-period information, 2-year equivalent primary and 5-year secondary if it works. Peak-timing statistics after WY2026. Decision-log entry 2026-12-02 (approved). Outcome and two-week plan: [meetings/2026-12-02.md](meetings/2026-12-02.md); pages shown: [meetings/2026-12-02_artifacts/](meetings/2026-12-02_artifacts/README.md).
