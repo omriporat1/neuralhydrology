@@ -1,0 +1,816 @@
+"""Event scores of the water-year rotation (``src/baseline/wy_rotation_event_scores.py``).
+
+Synthetic data only: the split contract is built in memory, the package NetCDFs, threshold file,
+basin table, stage-C score summaries and NH run folders are written here by the test. No real result
+file, prediction or score is opened; no sealed scope is read.
+
+Fixture: a four-basin population on a package spanning WY2021-WY2025 hourly. Each basin has a flood
+bump every 80 h with heights cycling through 4, 6, 9, 30, 70 m^3/s (2-year flood 5, 5-year flood 50),
+one package gap hour in WY2023 (the 120 h input-history rule blanks 120 target hours after it), a short
+missing-target block in basin 01's WY2022, and basin 07 has no threshold row and no target in WY2022.
+Observed events are recomputed here with plain loops from the package flows and the analytic admission
+rule, independently of the module.
+"""
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import pickle
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+import xarray as xr
+import yaml
+
+from src.baseline import nh_raw_space_evaluation as nre
+from src.baseline import wy_rotation_assessment as wa
+from src.baseline import wy_rotation_event_scores as ev
+from src.baseline import wy_rotation_scoring as sc
+from src.baseline import wy_rotation_split as wy
+from src.baseline.nh_seed_evaluation import period_results_path
+from src.baseline.units import runoff_mm_per_h_to_discharge_m3s
+
+ROOT = Path(__file__).resolve().parents[1]
+TARGET = sc.TARGET
+POP = ["01010101", "03030303", "05050505", "07070707"]
+AREAS = {"01010101": 120.0, "03030303": 800.0, "05050505": 60.0, "07070707": 35.5}
+HUC02 = {"01010101": "01", "03030303": "03", "05050505": "05", "07070707": "05"}
+SNOW = {"01010101": 0.1, "03030303": 0.0, "05050505": 0.5, "07070707": 0.2}
+Q2, Q5 = 5.0, 50.0
+FLOOR = 0.05  # mm/h: 0.05 * 800 / 3.6 = 11.1 m^3/s lifts basin 03's 2-year line (and only that one)
+HEIGHTS = (4.0, 6.0, 9.0, 30.0, 70.0)
+PERIOD_H = 80
+PKG_FIRST = wy.PACKAGE_FIRST_HOUR
+GAP_HOUR = pd.Timestamp("2023-03-01 00:00")
+PKG_GAPS_BYTES = json.dumps([GAP_HOUR.strftime("%Y-%m-%dT%H:%M:%SZ")]).encode()
+PKG_LAST = pd.Timestamp("2025-09-30 23:00")
+# basin 01's missing target: 5 issue hours that blank the 5 target hours right after a 70 m^3/s bump in
+# WY2022 from its last bump hour on (bump at k * 80 h + 10 h from the package start; k % 5 == 4 is the 70 m^3/s height), so the gap
+# rule drops that event on both lines
+_K01 = next(k for k in range(10_000) if k % 5 == 4
+            and PKG_FIRST + pd.Timedelta(hours=10 + 80 * k) >= pd.Timestamp("2022-02-10"))
+_T01 = PKG_FIRST + pd.Timedelta(hours=10 + 80 * _K01)
+NAN_BLOCK_01 = pd.date_range(_T01 - pd.Timedelta(hours=4), periods=5, freq="h")
+NO_TARGET_07 = (pd.Timestamp("2021-10-01 00:00"), pd.Timestamp("2022-09-30 17:00"))
+SELECTION_POLICY = ROOT / ev.DEFAULT_SELECTION_POLICY
+
+
+def _sha(path) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def _safe_read_run_config(run_dir):
+    path = Path(run_dir) / "config.yml"
+    return (yaml.safe_load(path.read_text(encoding="utf-8")) or {}) if path.is_file() else {}
+
+
+# ============================================================================ pure functions
+
+def test_runs_gives_inclusive_starts_and_ends():
+    s, e = ev.runs([0, 1, 1, 0, 0, 1, 0, 1, 1, 1])
+    assert s.tolist() == [1, 5, 7] and e.tolist() == [2, 5, 9]
+    s, e = ev.runs([False, False])
+    assert s.size == 0 and e.size == 0
+
+
+def test_events_use_an_inclusive_threshold_and_merge_runs_under_24_h_apart():
+    v = np.zeros(200)
+    v[10] = 5.0                       # exactly at T: an event
+    v[34] = 6.0                       # 23 h between 10 and 34 -> merged with the first
+    v[59] = 7.0                       # 24 h between 34 and 59 -> a new event
+    v[100:103] = [8.0, 9.0, 9.0]      # tie at the peak: the first hour
+    assert ev.build_events(v, 5.0) == [(10, 34, 34, 6.0), (59, 59, 59, 7.0), (100, 102, 101, 9.0)]
+    assert ev.build_events(v, 5.0000001)[0] == (34, 34, 34, 6.0)
+
+
+def test_events_skip_missing_hours_and_refuse_a_bad_threshold():
+    v = np.full(50, np.nan)
+    v[5:8] = [6.0, np.nan, 7.0]
+    assert ev.build_events(v, 5.0) == [(5, 7, 7, 7.0)]
+    for bad in (0.0, -1.0, np.nan, np.inf):
+        with pytest.raises(ev.WyRotationEventScoreError):
+            ev.build_events(v, bad)
+
+
+def test_bad_runs_keep_runs_of_at_least_three_hours():
+    bad = np.zeros(30, dtype=bool)
+    bad[2:4] = True      # 2 h: not a gap run
+    bad[10:13] = True    # 3 h
+    bad[20:30] = True    # to the grid edge
+    assert ev.bad_runs(bad) == [(10, 12), (20, 29)]
+
+
+def test_gap_rule_drops_an_event_whose_span_widened_by_one_hour_touches_a_run():
+    events = [(5, 7, 6, 9.0), (15, 16, 15, 9.0), (25, 30, 27, 9.0)]
+    kept, dropped = ev.split_gap_events(events, [(9, 11)])   # 7+1 = 8 < 9: kept; 15-1 = 14 > 11: kept
+    assert kept == events and dropped == []
+    kept, dropped = ev.split_gap_events(events, [(8, 10)])   # touches 7+1
+    assert kept == events[1:] and dropped == events[:1]
+    kept, dropped = ev.split_gap_events(events, [(12, 14)])  # touches 15-1
+    assert dropped == [events[1]]
+    kept, dropped = ev.split_gap_events(events, [(26, 28)])  # inside the span
+    assert dropped == [events[2]]
+
+
+def test_matching_widens_both_spans_by_six_hours():
+    obs = [(10, 12, 11, 9.0)]
+    assert ev.match_events(obs, [(25, 26, 25, 9.0)]) == []           # 12 + 6 = 18 < 25 - 6 = 19
+    assert ev.match_events(obs, [(24, 26, 25, 9.0)]) == [(0, 0)]     # 18 == 24 - 6
+    assert ev.match_events(obs, [(-4, -2, -3, 9.0)]) == [(0, 0)]     # -2 + 6 = 4 == 10 - 6
+
+
+def test_matching_is_one_to_one_by_smallest_peak_time_difference():
+    obs = [(10, 14, 12, 9.0), (30, 34, 32, 9.0)]
+    sim = [(20, 22, 21, 9.0), (31, 33, 33, 9.0)]
+    # sim0 is a candidate for both (dt 9 to obs0, 11 to obs1); sim1 only for obs1 (dt 1)
+    assert ev.match_events(obs, sim) == [(0, 0), (1, 1)]
+    # one predicted event between two observed ones at equal distance: the first observed wins the tie
+    assert ev.match_events([(10, 10, 10, 9.0), (20, 20, 20, 9.0)], [(15, 15, 15, 9.0)]) == [(0, 0)]
+
+
+def test_basin_year_counts_hit_errors_and_near_threshold_ratios():
+    n = 300
+    obs = np.ones(n)
+    sim = np.ones(n)
+    obs[50:53] = [6, 10, 7]       # hit: sim peaks 2 h late at 8
+    sim[51:55] = [6, 7, 8, 6]
+    obs[150] = 12                 # miss: sim reaches 4 within +-6 h
+    sim[155] = 4.0
+    sim[220] = 9.0                # false alarm: obs reaches 2.5 within +-6 h
+    obs[214] = 2.5
+    sim[280:283] = 9.0            # predicted event touching a gap run: dropped, not a false alarm
+    obs_events = ev.build_events(obs, 5.0)
+    r = ev.score_basin_year(obs, sim, 5.0, obs_events, [(283, 290)])
+    assert (r["H"], r["M"], r["F"], r["n_sim_events"], r["n_sim_dropped_gap"]) == (1, 1, 1, 2, 1)
+    assert r["hits"] == [[0, 0, pytest.approx((8 - 10) / 10), 2]]
+    assert r["miss_ratio"] == [pytest.approx(4 / 5)] and r["fa_ratio"] == [pytest.approx(2.5 / 5)]
+
+
+def test_near_threshold_window_is_clipped_to_the_grid():
+    v = np.array([3.0, np.nan, np.nan])
+    assert ev._window_max(v, 2, 2) == 3.0
+    assert ev._window_max(np.full(4, np.nan), 1, 2) is None
+
+
+def test_rates_are_undefined_without_a_denominator():
+    assert ev.rates(2, 1, 1) == {"csi": 0.5, "recall": pytest.approx(2 / 3), "precision": pytest.approx(2 / 3)}
+    assert ev.rates(0, 0, 3) == {"csi": 0.0, "recall": None, "precision": 0.0}
+    assert ev.rates(0, 0, 0) == {"csi": None, "recall": None, "precision": None}
+
+
+def test_grid_index_places_target_times_and_refuses_off_grid_or_outside():
+    first, n = ev.water_year_grid(2022)
+    assert n == 8760 and str(first)[:16] == "2021-10-01T00:00"
+    issue = np.array(["2021-10-01T00:00", "2021-10-01T03:00", "2022-09-30T17:00"], dtype="datetime64[ns]")
+    assert ev.grid_index(issue, grid_first=first, n_hours=n, lead_hours=6).tolist() == [6, 9, 8759]
+    with pytest.raises(ev.WyRotationEventScoreError, match="outside"):
+        ev.grid_index(np.array(["2022-09-30T18:00"], dtype="datetime64[ns]"), grid_first=first, n_hours=n,
+                      lead_hours=6)
+    with pytest.raises(ev.WyRotationEventScoreError, match="hourly"):
+        ev.grid_index(np.array(["2021-10-02T00:30"], dtype="datetime64[ns]"), grid_first=first, n_hours=n,
+                      lead_hours=6)
+
+
+def test_bootstrap_weights_follow_the_stage_c_sequence_and_are_deterministic():
+    w = ev.bootstrap_weights(7, n_boot=50)
+    rng = np.random.default_rng(wa.BOOTSTRAP_SEED)
+    for i in range(50):
+        assert w[i].tolist() == np.bincount(rng.integers(0, 7, 7), minlength=7).tolist()
+    assert np.array_equal(w, ev.bootstrap_weights(7, n_boot=50))
+    assert (w.sum(axis=1) == 7).all()
+    assert wa.BOOTSTRAP_SEED == 20261115 and wa.N_BOOT == 2000
+
+
+def test_bootstrap_interval_equals_a_plain_loop():
+    rng = np.random.default_rng(3)
+    arm = rng.integers(0, 6, (6, 3))
+    ref = rng.integers(0, 6, (6, 3))
+    ref[:, :2] = arm[:, :2]
+    ref[:, 0] = np.maximum(arm[:, 0] - 1, 0)
+    ref[:, 1] = arm[:, 0] + arm[:, 1] - ref[:, 0]   # same observed events per basin
+    mask = np.array([1, 1, 0, 1, 1, 1])
+    w = ev.bootstrap_weights(6, n_boot=300)
+    got = ev.bootstrap_rate_difference(arm, ref, w, mask)
+    for name in ev.RATES:
+        diffs = []
+        for row in w:
+            sa = sum(row[b] * arm[b] for b in range(6) if mask[b])
+            sr = sum(row[b] * ref[b] for b in range(6) if mask[b])
+            ra, rr = ev.rates(*sa)[name], ev.rates(*sr)[name]
+            if ra is not None and rr is not None:
+                diffs.append(ra - rr)
+        assert got[name]["n_undefined"] == 300 - len(diffs)
+        assert got[name]["interval"] == pytest.approx([np.percentile(diffs, 2.5), np.percentile(diffs, 97.5)])
+
+
+# ============================================================================ thresholds
+
+def _write_inputs(d: Path, *, thr_rows=None, meta_basins=POP):
+    d.mkdir(parents=True, exist_ok=True)
+    if thr_rows is None:
+        thr_rows = [{"STAID": "01010101", "n_usable": 30, "eligible": True, "q2_m3s": Q2, "q5_m3s": Q5},
+                    {"STAID": "03030303", "n_usable": 25, "eligible": True, "q2_m3s": Q2, "q5_m3s": Q5},
+                    {"STAID": "05050505", "n_usable": 20, "eligible": True, "q2_m3s": Q2, "q5_m3s": Q5}]
+    thr = d / "flood_thresholds_by_site.csv"
+    pd.DataFrame(thr_rows).to_csv(thr, index=False)
+    meta = d / "basin_meta.csv"
+    pd.DataFrame([{"STAID": b, "DRAIN_SQKM": AREAS[b], "HUC02": HUC02[b], "STATE": "XX", "frac_snow": SNOW[b]}
+                  for b in meta_basins]).to_csv(meta, index=False)
+    return thr, meta
+
+
+def _region_map():
+    from src.baseline.compact_selection import build_macro_region_map, load_selection_policy
+
+    return build_macro_region_map(load_selection_policy(SELECTION_POLICY))
+
+
+def test_thresholds_apply_the_floor_and_the_exclusions(tmp_path):
+    rows = [{"STAID": "01010101", "n_usable": 30, "q2_m3s": Q2, "q5_m3s": Q5},
+            {"STAID": "03030303", "n_usable": 25, "q2_m3s": Q2, "q5_m3s": np.nan},
+            {"STAID": "05050505", "n_usable": 14, "q2_m3s": Q2, "q5_m3s": Q5}]
+    thr, meta = _write_inputs(tmp_path, thr_rows=rows)
+    t = ev.load_thresholds(thr, expected_sha256=_sha(thr), floor_mm_h=FLOOR, basin_meta=meta,
+                           basin_meta_sha256=_sha(meta), population=POP, region_map=_region_map())
+    r = t["rows"]
+    assert r["01010101"]["q2_T_m3s"] == Q2 and not r["01010101"]["q2_floor_lifted"]
+    lifted = runoff_mm_per_h_to_discharge_m3s(FLOOR, 800.0)
+    assert r["03030303"]["q2_T_m3s"] == pytest.approx(lifted) and r["03030303"]["q2_floor_lifted"]
+    assert r["03030303"]["q5_excluded"] == ev.EXCLUDED_NONFINITE and r["03030303"]["q5_T_m3s"] is None
+    assert r["05050505"]["q2_excluded"] == ev.EXCLUDED_FEW_YEARS
+    assert r["07070707"]["q2_excluded"] == ev.EXCLUDED_NO_ROW and r["07070707"]["n_usable"] is None
+    assert r["01010101"]["region"] == "northeast_mid_atlantic" and r["03030303"]["region"] == "southeast"
+    assert r["05050505"]["snow"] and not r["01010101"]["snow"]
+    assert t["counts"]["q2"] == {"n_scored_line": 2, "n_floor_lifted": 1,
+                                 "excluded": {ev.EXCLUDED_FEW_YEARS: 1, ev.EXCLUDED_NO_ROW: 1}}
+
+
+def test_thresholds_refuse_a_wrong_sha256_or_a_mismatched_population(tmp_path):
+    thr, meta = _write_inputs(tmp_path)
+    kw = dict(floor_mm_h=FLOOR, basin_meta=meta, basin_meta_sha256=_sha(meta), population=POP,
+              region_map=_region_map())
+    with pytest.raises(ev.WyRotationEventScoreError, match="threshold file .* sha256"):
+        ev.load_thresholds(thr, expected_sha256="0" * 64, **kw)
+    with pytest.raises(ev.WyRotationEventScoreError, match="sha256"):
+        ev.load_thresholds(thr, expected_sha256=_sha(thr), **{**kw, "basin_meta_sha256": "f" * 64})
+    with pytest.raises(ev.WyRotationEventScoreError, match="development population"):
+        ev.load_thresholds(thr, expected_sha256=_sha(thr), **{**kw, "population": POP[:3]})
+    with pytest.raises(ev.WyRotationEventScoreError, match="floor"):
+        ev.load_thresholds(thr, expected_sha256=_sha(thr), **{**kw, "floor_mm_h": -1.0})
+
+
+# ============================================================================ synthetic package
+
+def _flow(basin: str, times: pd.DatetimeIndex) -> np.ndarray:
+    """Package flow (m^3/s) at ``times``: base 1 with a 3 h bump every 80 h."""
+    i = POP.index(basin)
+    h = ((times - PKG_FIRST) // pd.Timedelta(hours=1)).to_numpy() - (10 + 7 * i)
+    q = np.ones(len(times))
+    k, pos = np.divmod(h, PERIOD_H)
+    height = np.asarray(HEIGHTS)[k % len(HEIGHTS)]
+    for p, f in ((0, 0.6), (1, 1.0), (2, 0.7)):
+        sel = (h >= 0) & (pos == p)
+        q[sel] = height[sel] * f
+    return q
+
+
+def _write_package(data_dir: Path) -> None:
+    ts = data_dir / "time_series"
+    ts.mkdir(parents=True, exist_ok=True)
+    (data_dir / "masks").mkdir(exist_ok=True)
+    (data_dir / sc.GAP_TIMESTAMPS_RELATIVE).write_bytes(PKG_GAPS_BYTES)
+    dates = pd.date_range(PKG_FIRST, PKG_LAST, freq="h")
+    for b in POP:
+        q = _flow(b, dates)
+        target = np.full(len(dates), np.nan)
+        target[:-6] = 3.6 * q[6:] / AREAS[b]
+        if b == "01010101":
+            target[dates.isin(NAN_BLOCK_01)] = np.nan
+        if b == "07070707":
+            target[(dates >= NO_TARGET_07[0]) & (dates <= NO_TARGET_07[1])] = np.nan
+        xr.Dataset({TARGET: (("date",), target), "qobs_m3s": (("date",), q)},
+                   coords={"date": dates}).to_netcdf(ts / f"{b}.nc")
+
+
+def _expected_admitted(basin: str, cycle: int) -> tuple[pd.DatetimeIndex, np.ndarray]:
+    """Target-time grid of the cycle's water year and the analytic admitted mask."""
+    awy = wa.assessment_wy(cycle)
+    grid = pd.date_range(pd.Timestamp(f"{awy - 1}-10-01 00:00"), pd.Timestamp(f"{awy}-09-30 23:00"), freq="h")
+    issue = grid - pd.Timedelta(hours=6)
+    first_issue = PKG_FIRST if cycle == 1 else pd.Timestamp(f"{awy - 1}-10-01 00:00")
+    ok = np.asarray(issue >= first_issue)
+    ok &= ~np.asarray((issue >= GAP_HOUR) & (issue <= GAP_HOUR + pd.Timedelta(hours=119)))
+    ok &= np.asarray(issue - pd.Timedelta(hours=119) >= PKG_FIRST)  # history clipped at the package start
+    if basin == "01010101":
+        ok &= ~np.asarray(issue.isin(NAN_BLOCK_01))
+    if basin == "07070707":
+        ok &= ~np.asarray((issue >= NO_TARGET_07[0]) & (issue <= NO_TARGET_07[1]))
+    return grid, ok
+
+
+def _loop_events(q: np.ndarray, ok: np.ndarray, t: float):
+    """Plain-loop event rule and gap rule (independent of the module)."""
+    n = len(q)
+    runs_, i = [], 0
+    while i < n:
+        if ok[i] and q[i] >= t:
+            j = i
+            while j + 1 < n and ok[j + 1] and q[j + 1] >= t:
+                j += 1
+            runs_.append([i, j])
+            i = j + 1
+        else:
+            i += 1
+    merged = []
+    for a, b in runs_:
+        if merged and a - merged[-1][1] - 1 < 24:
+            merged[-1][1] = b
+        else:
+            merged.append([a, b])
+    gaps, i = [], 0
+    while i < n:
+        if not ok[i]:
+            j = i
+            while j + 1 < n and not ok[j + 1]:
+                j += 1
+            if j - i + 1 >= 3:
+                gaps.append((i, j))
+            i = j + 1
+        else:
+            i += 1
+    kept, dropped = [], []
+    for a, b in merged:
+        peak = max(range(a, b + 1), key=lambda k: (q[k] if ok[k] else -1, -k))
+        touch = any(g0 <= b + 1 and g1 >= a - 1 for g0, g1 in gaps)
+        (dropped if touch else kept).append((a, b, peak))
+    return kept, dropped
+
+
+@pytest.fixture(scope="module")
+def world(tmp_path_factory):
+    """Contract, package, inputs and the module patches shared by the integration tests."""
+    root = tmp_path_factory.mktemp("evroot")
+    contract = wy.write_split_contract(root / "split_contract_v001.json", wy.build_split_contract())
+    data_dir = root / "package"
+    _write_package(data_dir)
+    thr, meta = _write_inputs(root / "inputs")
+    mp = pytest.MonkeyPatch()
+    mp.setattr(nre, "_read_run_config", _safe_read_run_config)
+    mp.setattr(ev.wy, "verify_basin_population", lambda contract, project_root: list(POP))
+    yield {"root": root, "contract": contract, "data_dir": data_dir, "thr": thr, "meta": meta, "mp": mp}
+    mp.undo()
+
+
+def _freeze(world, out, **kw):
+    args = dict(project_root=world["root"], contract_path=world["contract"], data_dir=world["data_dir"],
+                thresholds_path=world["thr"], thresholds_sha256=_sha(world["thr"]), floor_mm_h=FLOOR,
+                basin_meta=world["meta"], basin_meta_sha256=_sha(world["meta"]), out_dir=out,
+                selection_policy=SELECTION_POLICY, workers=1)
+    args.update(kw)
+    return ev.freeze(**args)
+
+
+@pytest.fixture(scope="module")
+def frozen(world):
+    def no_predictions(*a, **k):
+        raise AssertionError("freeze opened a prediction")
+
+    mp = pytest.MonkeyPatch()
+    mp.setattr(sc, "sealed_period_series", no_predictions)
+    mp.setattr(sc, "load_period_results", no_predictions)
+    try:
+        r = _freeze(world, world["root"] / "out" / "frozen")
+    finally:
+        mp.undo()
+    return {"dir": world["root"] / "out" / "frozen", **r}
+
+
+# ============================================================================ freeze
+
+def test_freeze_writes_the_frozen_files_and_a_manifest_citing_them(frozen):
+    d, m = frozen["dir"], frozen["manifest"]
+    assert frozen["manifest_sha256"] == _sha(d / ev.FROZEN_MANIFEST)
+    names = {ev.FROZEN_THRESHOLDS_JSON, ev.FROZEN_THRESHOLDS_CSV, ev.FROZEN_COUNTS_CSV} | {
+        ev.FROZEN_EVENTS_TEMPLATE.format(cycle=k) for k in range(1, 6)}
+    assert set(m["outputs"]) == names
+    for name, sha in m["outputs"].items():
+        assert _sha(d / name) == sha
+    # the manifest is written last
+    assert all((d / ev.FROZEN_MANIFEST).stat().st_mtime_ns >= (d / n).stat().st_mtime_ns for n in names)
+    assert m["population"]["n_basins"] == 4 and m["constants"]["floor_mm_h"] == FLOOR
+    assert m["constants"]["merge_gap_h"] == 24 and m["constants"]["match_tau_h"] == 6
+    assert m["status_counts_per_cycle"]["2"] == {ev.STATUS_NO_FINITE_TARGET: 1, ev.STATUS_SCORED: 3}
+    assert m["inputs"]["gap_timestamps_sha256"] == hashlib.sha256(PKG_GAPS_BYTES).hexdigest()
+
+
+def test_frozen_observed_events_equal_a_plain_loop_on_the_package_flows(frozen):
+    thr = json.loads((frozen["dir"] / ev.FROZEN_THRESHOLDS_JSON).read_text())["rows"]
+    n_dropped = 0
+    for k in range(1, 6):
+        rec = json.loads((frozen["dir"] / ev.FROZEN_EVENTS_TEMPLATE.format(cycle=k)).read_text())
+        assert rec["water_year"] == 2020 + k and rec["n_grid_hours"] in (8760, 8784)
+        for b in POP:
+            e = rec["basins"][b]
+            if b == "07070707" and k == 2:
+                assert e == {"status": ev.STATUS_NO_FINITE_TARGET}
+                assert rec["no_finite_target"] == ["07070707"]
+                continue
+            grid, ok = _expected_admitted(b, k)
+            assert e["status"] == ev.STATUS_SCORED and e["area_km2"] == pytest.approx(AREAS[b], rel=1e-9)
+            assert e["n_admitted"] == int(ok.sum())
+            q = _flow(b, grid)
+            for line in ev.LINES:
+                t = thr[b][f"{line}_T_m3s"]
+                if t is None:
+                    assert e["lines"][line] is None
+                    continue
+                kept, dropped = _loop_events(q, ok, t)
+                assert [tuple(x[:3]) for x in e["lines"][line]["kept"]] == kept
+                assert [tuple(x[:3]) for x in e["lines"][line]["dropped"]] == dropped
+                assert [x[3] for x in e["lines"][line]["kept"]] == pytest.approx([q[p] for _, _, p in kept])
+                n_dropped += len(dropped)
+    assert n_dropped >= 2  # basin 01's missing block drops its WY2022 bump on both lines
+
+
+def test_frozen_counts_flag_cells_under_thirty_events(frozen):
+    counts = pd.read_csv(frozen["dir"] / ev.FROZEN_COUNTS_CSV)
+    nat = counts[(counts.group == "national") & (counts.line == "q2")]
+    assert (nat.n_events >= 30).all() and (nat.n_basins == 3).all()
+    assert counts.below_min_events.any()
+    assert frozen["manifest"]["n_small_cells"] == int(counts.below_min_events.sum())
+    snow = counts[(counts.group == "snow") & (counts.line == "q2")]
+    assert (snow.n_basins == 1).all()  # 05050505 is the only basin with frac_snow >= 0.3
+    q5_south = counts[(counts.group == "region:southeast") & (counts.line == "q5")]
+    assert q5_south.below_min_events.all()  # one basin, about 22 five-year events a year
+
+
+def test_freeze_is_written_once(world, frozen):
+    with pytest.raises(ev.WyRotationEventScoreError, match="written once"):
+        _freeze(world, frozen["dir"])
+
+
+def test_freeze_refuses_a_wrong_threshold_sha256_before_writing(world):
+    out = world["root"] / "out" / "frozen_bad_sha"
+    with pytest.raises(ev.WyRotationEventScoreError, match="threshold file"):
+        _freeze(world, out, thresholds_sha256="1" * 64)
+    assert not out.exists()
+
+
+def test_freeze_refuses_a_basin_without_a_package_series(world, tmp_path_factory):
+    d = tmp_path_factory.mktemp("pkg_missing")
+    _write_package(d)
+    (d / "time_series" / "05050505.nc").unlink()
+    with pytest.raises(ev.WyRotationEventScoreError, match="no package NetCDF"):
+        _freeze(world, world["root"] / "out" / "frozen_missing_pkg", data_dir=d)
+
+
+def test_freeze_refuses_an_output_folder_outside_the_project_root(world, tmp_path):
+    with pytest.raises(ev.WyRotationEventScoreError, match="not below the project root"):
+        _freeze(world, tmp_path / "elsewhere")
+
+
+def test_parallel_freeze_writes_the_same_files(world, frozen):
+    out = world["root"] / "out" / "frozen_parallel"
+    r = _freeze(world, out, workers=2)
+    for name, sha in frozen["manifest"]["outputs"].items():
+        assert r["manifest"]["outputs"][name] == sha
+
+
+# ============================================================================ score
+
+RUNS = ("base", "l0.5", "l2", "l8")
+ROLE_EVAL = {"base_nse": ("base", 1), "base_flood": ("base", 2), "magw_nse": ("l2", 1), "magw_flood": ("l8", 2)}
+for _lam, _name in ((0.5, "l0.5"), (2.0, "l2"), (8.0, "l8")):
+    ROLE_EVAL[wa.lambda_role(_lam, "nse")] = (_name, 1)
+    ROLE_EVAL[wa.lambda_role(_lam, "flood")] = (_name, 2)
+FACTOR = {("base", 1): 0.75, ("base", 2): 0.95, ("l0.5", 1): 0.8, ("l0.5", 2): 1.0, ("l2", 1): 0.85,
+          ("l2", 2): 1.05, ("l8", 1): 0.9, ("l8", 2): 1.2}
+
+
+def _sim_m3s(run: str, epoch: int, basin: str, cycle: int, obs: np.ndarray) -> np.ndarray:
+    seed = 7 * RUNS.index(run) + 3 * epoch + 11 * POP.index(basin) + 101 * cycle
+    rng = np.random.default_rng(seed)
+    sim = obs * FACTOR[(run, epoch)] * (0.55 + 0.9 * rng.random(obs.size))
+    fa = rng.choice(obs.size, size=12, replace=False)
+    sim[fa] = 20.0
+    return sim
+
+
+class FakeNH:
+    """Stands in for the stage-C reading code: admitted series rebuilt from the package (NH's observed
+    series equals the package target) with a synthetic prediction per (run, epoch)."""
+
+    def __init__(self, world):
+        self.world = world
+        self.ctx = ev._FreezeContext(world["root"], world["contract"], world["data_dir"])
+        self.cache = {}
+        self.obs_edit = None
+        self.area_excluded = []
+        self.sim_nan = False
+
+    def base(self, basin, cycle, area):
+        key = (basin, cycle)
+        if key not in self.cache:
+            from src.baseline import wy_rotation_runs as rot
+
+            c = self.ctx.cycles[cycle]
+            dates, values = rot.read_admissible_period_targets(rot.package_series_path(self.ctx.data_dir, basin),
+                                                               sealing=c["sealing"], target=TARGET, period="test")
+            adm = np.isfinite(values) & c["history"].at(dates)
+            self.cache[key] = (dates[adm], runoff_mm_per_h_to_discharge_m3s(values[adm], area))
+        return self.cache[key]
+
+    def __call__(self, *, run_dir, period, epoch, package_root, basin_ids, target_variable, lead_hours):
+        assert period == "test" and target_variable == TARGET and lead_hours == 6
+        cfg = _safe_read_run_config(run_dir)
+        cycle, run = int(cfg[nre.ROTATION_CYCLE_CONFIG_KEY]), cfg["fake_run"]
+        series = {}
+        for b in basin_ids:
+            if b in self.area_excluded:
+                continue
+            area = self.frozen_area[(b, cycle)]
+            dates, obs = self.base(b, cycle, area)
+            obs = np.array(obs, dtype=np.float64)
+            if self.obs_edit:
+                obs = self.obs_edit(b, cycle, obs)
+            sim = _sim_m3s(run, epoch, b, cycle, obs)
+            if self.sim_nan:
+                sim[0] = np.nan
+            series[b] = sc.SealedBasinSeries(basin_id=b, freq="1h", area_km2=area, dates=dates, obs_m3s=obs,
+                                             sim_m3s=sim, n_total=dates.size, n_admitted=dates.size,
+                                             n_sim_nonfinite_at_admitted=int((~np.isfinite(sim)).sum()),
+                                             sealed_metrics={})
+        return {"sealed": {"area_derivation_excluded": [{"basin_id": b, "freq": "1h", "reason": "x"}
+                                                        for b in self.area_excluded]},
+                "series": series, "results_keys": sorted(basin_ids)}
+
+
+def _stage_c(world, cycle: int, *, seq_length=120, results_sha_edit=None, g1=None, g3=None) -> Path:
+    """NH run folders (config + a result-file stand-in) and a stage-C summary for one cycle."""
+    base = world["root"] / "stagec" / f"c{cycle}_s{seq_length}_{results_sha_edit}_{g1}_{g3}"
+    if (base / "assessment_scores.json").is_file():
+        return base / "assessment_scores.json"
+    receipts, shas = {}, {}
+    for run in RUNS:
+        nh = base / run / "runs" / "exp"
+        nh.mkdir(parents=True)
+        cfg = {"dataset": "flashnh", nre.SPLIT_CONTRACT_CONFIG_KEY: Path(world["contract"]).as_posix(),
+               nre.ROTATION_CYCLE_CONFIG_KEY: cycle, "data_dir": Path(world["data_dir"]).as_posix(),
+               "seq_length": seq_length, "predict_last_n": 1, "fake_run": run}
+        (nh / "config.yml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+        for epoch in (1, 2):
+            p = period_results_path(nh, "test", epoch)
+            p.parent.mkdir(parents=True)
+            p.write_bytes(pickle.dumps({"run": run, "epoch": epoch, "cycle": cycle}))
+            shas[(run, epoch)] = _sha(p)
+        receipts[f"wyrot-c{cycle}-{run}"] = {"nh_run_dir": str(nh)}
+    roles = {}
+    for role, (run, epoch) in ROLE_EVAL.items():
+        sha = shas[(run, epoch)]
+        if results_sha_edit == role:
+            sha = "0" * 64
+        roles[role] = {"run_id": f"wyrot-c{cycle}-{run}", "epoch": epoch,
+                       "per_basin": {"file": "x", "results_sha256": sha, "sha256": "y"}}
+    no_target = ["07070707"] if cycle == 2 else []
+    summary = {"cycle": cycle, "water_year": 2020 + cycle, "population_basin_ids": list(POP),
+               "population_sha256": wa.population_sha256(POP), "n_population": len(POP),
+               "gates": {"G1_missing_explained": no_target if g1 is None else g1,
+                         "G3_area_excluded": [] if g3 is None else g3},
+               "run_receipts": receipts, "roles": roles,
+               "evaluations": [{"run_id": f"wyrot-c{cycle}-{r}", "epoch": e} for r in RUNS for e in (1, 2)]}
+    path = base / "assessment_scores.json"
+    path.write_text(json.dumps(summary), encoding="utf-8")
+    return path
+
+
+@pytest.fixture(scope="module")
+def fake_nh(world, frozen):
+    fake = FakeNH(world)
+    fake.frozen_area = {}
+    for k in range(1, 6):
+        rec = json.loads((frozen["dir"] / ev.FROZEN_EVENTS_TEMPLATE.format(cycle=k)).read_text())
+        for b, e in rec["basins"].items():
+            if e["status"] == ev.STATUS_SCORED:
+                fake.frozen_area[(b, k)] = e["area_km2"]
+    mp = pytest.MonkeyPatch()
+    mp.setattr(sc, "sealed_period_series", fake)
+    mp.setattr(wa, "_load_assessment", lambda path: (json.loads(Path(path).read_text()), {}))
+    yield fake
+    mp.undo()
+    fake.obs_edit, fake.area_excluded, fake.sim_nan = None, [], False
+
+
+def _ack(frozen):
+    return frozen["manifest"]["outputs"][ev.FROZEN_COUNTS_CSV]
+
+
+def _score(world, frozen, cycle, out, **kw):
+    args = dict(cycle=cycle, frozen_dir=frozen["dir"], frozen_manifest_sha256=frozen["manifest_sha256"],
+                assessment_scores=_stage_c(world, cycle), out_dir=out, project_root=world["root"],
+                small_cells_ack=_ack(frozen))
+    args.update(kw)
+    return ev.score_cycle(**args)
+
+
+@pytest.fixture(scope="module")
+def scored(world, frozen, fake_nh):
+    out = world["root"] / "out" / "scores"
+    return {k: _score(world, frozen, k, out) for k in range(1, 6)}
+
+
+def test_score_refuses_small_cells_without_the_acknowledgement(world, frozen, fake_nh):
+    with pytest.raises(ev.WyRotationEventScoreError, match="fewer than 30"):
+        _score(world, frozen, 1, world["root"] / "out" / "s_noack", small_cells_ack=None)
+    with pytest.raises(ev.WyRotationEventScoreError, match="fewer than 30"):
+        _score(world, frozen, 1, world["root"] / "out" / "s_badack", small_cells_ack="a" * 64)
+
+
+def test_score_refuses_a_wrong_frozen_manifest_or_a_changed_frozen_file(world, frozen, fake_nh, tmp_path):
+    with pytest.raises(ev.WyRotationEventScoreError, match="frozen manifest"):
+        _score(world, frozen, 1, tmp_path, frozen_manifest_sha256="2" * 64)
+    copy_dir = world["root"] / "out" / "frozen_tampered"
+    copy_dir.mkdir()
+    for p in frozen["dir"].iterdir():
+        (copy_dir / p.name).write_bytes(p.read_bytes())
+    name = ev.FROZEN_EVENTS_TEMPLATE.format(cycle=3)
+    rec = json.loads((copy_dir / name).read_text())
+    rec["basins"]["01010101"]["lines"]["q2"]["kept"].pop()
+    (copy_dir / name).write_text(json.dumps(rec))
+    with pytest.raises(ev.WyRotationEventScoreError, match=f"frozen file {name}"):
+        _score(world, frozen, 3, tmp_path, frozen_dir=copy_dir)
+
+
+def test_score_refuses_a_result_file_whose_sha256_differs_from_stage_c(world, frozen, fake_nh, tmp_path):
+    path = _stage_c(world, 1, results_sha_edit="magw_flood")
+    with pytest.raises(ev.WyRotationEventScoreError, match="sha256"):
+        _score(world, frozen, 1, tmp_path, assessment_scores=path)
+
+
+def test_score_refuses_stage_c_gates_that_differ_from_the_frozen_ones(world, frozen, fake_nh, tmp_path):
+    with pytest.raises(ev.WyRotationEventScoreError, match="explained-missing"):
+        _score(world, frozen, 1, tmp_path, assessment_scores=_stage_c(world, 1, g1=["07070707"]))
+    with pytest.raises(ev.WyRotationEventScoreError, match="area exclusions"):
+        _score(world, frozen, 1, tmp_path, assessment_scores=_stage_c(world, 1, g3=["01010101"]))
+
+
+def test_score_refuses_another_history_length(world, frozen, fake_nh, tmp_path):
+    with pytest.raises(ev.WyRotationEventScoreError, match="seq_length"):
+        _score(world, frozen, 1, tmp_path, assessment_scores=_stage_c(world, 1, seq_length=336))
+
+
+def test_score_refuses_observed_events_that_differ_from_the_frozen_ones(world, frozen, fake_nh, tmp_path):
+    def raise_one_hour(b, cycle, obs):
+        if b == "05050505":
+            obs = obs.copy()
+            obs[int(np.argmin(obs))] = 99.0   # a new above-threshold hour
+        return obs
+
+    fake_nh.obs_edit = raise_one_hour
+    try:
+        with pytest.raises(ev.WyRotationEventScoreError, match="observed events rebuilt"):
+            _score(world, frozen, 4, tmp_path)
+    finally:
+        fake_nh.obs_edit = None
+
+
+def test_score_tolerates_float32_rounding_of_the_observations(world, frozen, fake_nh, tmp_path):
+    fake_nh.obs_edit = lambda b, c, obs: obs.astype(np.float32).astype(np.float64)
+    try:
+        r = _score(world, frozen, 5, tmp_path)
+    finally:
+        fake_nh.obs_edit = None
+    assert all(e["n_obs_bit_identical"] < e["n_basins"] for e in r["record"]["evaluations"].values())
+
+
+def test_score_refuses_non_finite_predictions(world, frozen, fake_nh, tmp_path):
+    fake_nh.sim_nan = True
+    try:
+        with pytest.raises(ev.WyRotationEventScoreError, match="non-finite"):
+            _score(world, frozen, 1, tmp_path)
+    finally:
+        fake_nh.sim_nan = False
+
+
+def test_score_counts_equal_a_plain_loop(world, frozen, fake_nh, scored):
+    thr = json.loads((frozen["dir"] / ev.FROZEN_THRESHOLDS_JSON).read_text())["rows"]
+    rec = scored[3]["record"]
+    assert rec["frozen_manifest_sha256"] == frozen["manifest_sha256"]
+    assert set(rec["roles"]) == set(ROLE_EVAL) and len(rec["evaluations"]) == 8
+    ev_ = rec["evaluations"]["wyrot-c3-l8:2"]
+    assert ev_["roles"] == sorted(["magw_flood", wa.lambda_role(8.0, "flood")])
+    assert ev_["n_obs_bit_identical"] == ev_["n_basins"] == 4  # 07070707 is scored too (no line)
+    n_hits = 0
+    for b in ("01010101", "03030303", "05050505"):
+        grid, ok = _expected_admitted(b, 3)
+        obs = _flow(b, grid)
+        _, base_obs = fake_nh.base(b, 3, fake_nh.frozen_area[(b, 3)])
+        sim = np.full(grid.size, np.nan)
+        sim[ok] = _sim_m3s("l8", 2, b, 3, base_obs)
+        t = thr[b]["q2_T_m3s"]
+        o_k, _ = _loop_events(obs, ok, t)
+        s_k, s_d = _loop_events(sim, ok, t)
+        h = 0
+        used_o, used_s = set(), set()
+        cand = sorted((abs(s[2] - o[2]), i, j) for i, o in enumerate(o_k) for j, s in enumerate(s_k)
+                      if o[0] - 6 <= s[1] + 6 and s[0] - 6 <= o[1] + 6)
+        for _, i, j in cand:
+            if i not in used_o and j not in used_s:
+                used_o.add(i)
+                used_s.add(j)
+                h += 1
+        got = ev_["per_basin"][b]["q2"]
+        assert (got["H"], got["M"], got["F"], got["n_sim_dropped_gap"]) == (h, len(o_k) - h, len(s_k) - h, len(s_d))
+        n_hits += h
+    assert n_hits > 0
+
+
+def test_score_files_are_written_once(world, frozen, fake_nh, scored):
+    again = _score(world, frozen, 2, world["root"] / "out" / "scores")   # identical rerun: same bytes, accepted
+    assert again["sha256"] == scored[2]["sha256"]
+    other = _stage_c(world, 2, g3=[])   # the same stage-C content at another path: the record differs
+    with pytest.raises(sc.WyRotationScoringError, match="written once"):
+        _score(world, frozen, 2, world["root"] / "out" / "scores", assessment_scores=other)
+
+
+# ============================================================================ compare
+
+@pytest.fixture(scope="module")
+def compared(world, frozen, scored):
+    out = world["root"] / "out" / "compare"
+    r = ev.compare(frozen_dir=frozen["dir"], frozen_manifest_sha256=frozen["manifest_sha256"],
+                   score_paths=[scored[k]["path"] for k in range(1, 6)], out_dir=out)
+    return {"out": out, **r}
+
+
+def test_compare_pools_counts_and_reports_c1_first_without_a_verdict(compared, scored):
+    rec = compared["record"]
+    assert list(rec["comparisons"])[:3] == ["C1", "C2", "C3"]
+    nat = rec["comparisons"]["C1"]["lines"]["q2"]["national"]
+    # the pooled counts equal the sum of the five cycles' per-basin counts
+    hmf_arm = np.zeros(3, dtype=int)
+    for k in range(1, 6):
+        e = scored[k]["record"]["evaluations"][f"wyrot-c{k}-l8:2"]
+        for v in e["per_basin"].values():
+            if v["q2"] is not None:
+                hmf_arm += (v["q2"]["H"], v["q2"]["M"], v["q2"]["F"])
+    assert nat["pooled"]["arm_HMF"] == hmf_arm.tolist()
+    assert nat["pooled"]["difference"]["csi"] == pytest.approx(
+        ev.rates(*nat["pooled"]["arm_HMF"])["csi"] - ev.rates(*nat["pooled"]["ref_HMF"])["csi"])
+    assert nat["k5"]["csi"]["n_cycles_with_value"] == 5
+    lo, hi = nat["bootstrap"]["csi"]["interval"]
+    assert lo <= hi
+    md = (compared["out"] / ev.COMPARISON_MD).read_text(encoding="utf-8")
+    assert md.index("C1 diff") < md.index("C2 diff")
+    for word in ("better", "worse", "verdict:", "wins", "adopt"):
+        assert word not in md.lower().replace("no verdict", "")
+
+
+def test_compare_marks_small_cells_counts_only(compared):
+    q5 = compared["record"]["comparisons"]["C1"]["lines"]["q5"]
+    # one basin: about 22 five-year events a cycle (counts only), about 110 over five cycles (rates)
+    for g in ("snow", "region:southeast"):
+        for v in q5[g]["per_cycle"].values():
+            assert v["counts_only"] and v["difference"] is None and v["n_obs_events"] < 30
+        assert not q5[g]["pooled"]["counts_only"] and q5[g]["bootstrap"] is not None
+        assert q5[g]["k5"]["csi"]["n_cycles_with_value"] == 0
+
+
+def test_compare_reports_near_threshold_checks_and_hit_errors(compared):
+    near = compared["record"]["near_threshold"]["magw_flood"]["q2"]
+    assert near["miss_ratio"]["histogram"]["n"] > 0 and near["fa_ratio"]["histogram"]["n"] > 0
+    assert compared["record"]["hit_errors"]["base_flood"]["q2"]["n_hits"] > 0
+
+
+def test_compare_is_deterministic(world, frozen, scored, compared):
+    out = world["root"] / "out" / "compare_again"
+    r = ev.compare(frozen_dir=frozen["dir"], frozen_manifest_sha256=frozen["manifest_sha256"],
+                   score_paths=[scored[k]["path"] for k in range(1, 6)], out_dir=out)
+    a = json.loads((compared["out"] / ev.COMPARISON_JSON).read_text())
+    b = json.loads((out / ev.COMPARISON_JSON).read_text())
+    a.pop("score_files"), b.pop("score_files")
+    assert a == b
+
+
+def test_compare_needs_all_five_cycles_from_one_frozen_manifest(world, frozen, scored, tmp_path):
+    with pytest.raises(ev.WyRotationEventScoreError, match="all 5 cycles"):
+        ev.compare(frozen_dir=frozen["dir"], frozen_manifest_sha256=frozen["manifest_sha256"],
+                   score_paths=[scored[k]["path"] for k in range(1, 5)], out_dir=tmp_path)
+    rec = copy.deepcopy(scored[5]["record"])
+    rec["frozen_manifest_sha256"] = "3" * 64
+    other = tmp_path / "cycle5_other.json"
+    other.write_text(json.dumps(rec))
+    with pytest.raises(ev.WyRotationEventScoreError, match="another frozen manifest"):
+        ev.compare(frozen_dir=frozen["dir"], frozen_manifest_sha256=frozen["manifest_sha256"],
+                   score_paths=[scored[k]["path"] for k in range(1, 5)] + [other], out_dir=tmp_path)
+
+
+# ============================================================================ submit script
+
+def test_submit_script_refuses_when_squeue_fails():
+    text = (ROOT / "scripts" / "wy_rotation_event_scores_submit.sh").read_text(encoding="utf-8")
+    assert 'if ! queued=$(squeue -u "${USER}" -h -o \'%j\'); then' in text
+    assert "squeue failed" in text
+    assert "EXPECTED_COMMIT" in text and "git pull --ff-only" in text
