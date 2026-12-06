@@ -167,6 +167,9 @@ def raw_space_metrics_for_run_period(
     try:
         sealing = read_run_rotation_sealing(run_dir) if run_dir is not None else None
         if sealing is not None:
+            if sealing.opening is not None and period != "test":
+                raise NHSeedEvaluationError(
+                    f"an opening-mode run is scored on the test period only, not {period!r}")
             verify_run_sealing_receipts(run_dir, sealing, ("train", period))
     except RawSpaceEvaluationError as exc:
         raise NHSeedEvaluationError(str(exc)) from exc
@@ -177,6 +180,7 @@ def raw_space_metrics_for_run_period(
             raise NHSeedEvaluationError(
                 f"lead_hours {lead_hours} differs from the split contract lead {sealing.lead_hours}")
         period_windows = sealing.readable_windows(period)
+        area_windows, area_bound = sealing.area_observation_windows()
         cutoff = None
     else:
         cutoff = resolve_run_observation_cutoff(run_dir, observation_cutoff)
@@ -220,8 +224,8 @@ def raw_space_metrics_for_run_period(
                     min_samples=min_area_samples,
                     max_relative_mad=max_relative_mad,
                     observation_cutoff=cutoff,
-                    readable_windows=None if sealing is None else sealing.training_windows,
-                    observation_upper_bound=None if sealing is None else sealing.upper_bound,
+                    readable_windows=None if sealing is None else area_windows,
+                    observation_upper_bound=None if sealing is None else area_bound,
                 )
             except RawSpaceEvaluationError as exc:
                 area_derivation_excluded.append({"basin_id": basin_id, "freq": freq, "reason": str(exc)})
@@ -241,7 +245,8 @@ def raw_space_metrics_for_run_period(
 
             if sealing is not None:
                 _check_scored_observations_readable(xr_ds[obs_key], basin_id=basin_id, lead_hours=lead_hours,
-                                                    windows=period_windows, upper_bound=sealing.upper_bound)
+                                                    windows=period_windows,
+                                                    upper_bound=sealing.upper_bound_for(period))
             obs_mm_per_h = xr_ds[obs_key].values.reshape(-1)
             sim_mm_per_h = xr_ds[sim_key].values.reshape(-1)
             basin_metrics = evaluate_basin_raw_space(

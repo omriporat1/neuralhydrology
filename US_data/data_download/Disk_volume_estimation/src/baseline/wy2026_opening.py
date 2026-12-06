@@ -2,10 +2,10 @@
 
 Design note: ``.scratch_local/wy2026_setup_20261206/DESIGN_WY2026.md``.
 PREPARED FOR REVIEW ONLY -- nothing here reads a WY2026 flow or prediction
-value, and nothing here lifts the loader seal: the shared sealing code
-(``nh_dataset.py``, ``nh_raw_space_evaluation.py``) still refuses WY2026 test
-dates. Teaching it the opening contract is a proposal awaiting Omri (design
-note question Q3).
+value. The loader reads WY2026 (test period only) solely in the opening mode
+of the shared sealing code (``nh_raw_space_evaluation.SEALED_OPENING_CONFIG_KEY``,
+Omri 2026-12-06, Q3 = B-Q3 = (a)), which re-derives this contract and checks
+its pinned checksum; :func:`opening_run_folder_plan` sets that key.
 
 What is here:
 
@@ -34,7 +34,9 @@ What is here:
   test dates and (held-out slots) test basin list rewritten; the real run
   folders are only read;
 * :func:`event_score_inputs` -- what the later event-score run must verify,
-  per slot.
+  per slot. Omri 2026-12-06, question (f) = (b): event scores run after the
+  opening is finalised, as a separate small CPU job on the locked predictions;
+  hour-based scores stay inside the opening job.
 """
 from __future__ import annotations
 
@@ -88,12 +90,19 @@ if {v["scope_id"] for v in EVALUATION_SLOTS.values()} != set(sealed.SEALED_SCOPE
     raise ImportError("evaluation slots do not cover exactly the sealed scopes")
 
 RUN_FOLDER_MANIFEST_NAME = "wy2026_run_folder_manifest.json"
+# Event scores (question (f) = (b)): written once, next to (never inside) the
+# finalised opening folder, whose outputs manifest is already sealed.
+EVENT_SCORES_DIR = "event_scores"
+EVENT_SCORES_RECORD_NAME = "EVENT_SCORES_WRITTEN.json"
 TRAIN_DATA = "train_data"
 SCALER_FILE = "train_data/train_data_scaler.yml"
 TRAIN_SEALING_RECEIPT = "train_data/flashnh_split_sealing_train.json"
 MAGNITUDE_WEIGHTS = "train_data/flashnh_magnitude_weights.json"
 # Config entries the opening rewrites; everything else is kept byte-for-value.
-REWRITTEN_CONFIG_KEYS = ("test_start_date", "test_end_date", "data_dir", "run_dir", "train_dir", "img_log_dir")
+# ``flashnh_sealed_opening`` names the slot: the loader reads the opened test
+# period only under it (nh_raw_space_evaluation.SEALED_OPENING_CONFIG_KEY).
+REWRITTEN_CONFIG_KEYS = ("test_start_date", "test_end_date", "data_dir", "run_dir", "train_dir", "img_log_dir",
+                         "flashnh_sealed_opening")
 # Config entries no caller-supplied extra may touch (model, data, split and training identity).
 PROTECTED_CONFIG_KEYS = frozenset({
     "train_start_date", "train_end_date", "validation_start_date", "validation_end_date",
@@ -192,7 +201,8 @@ def build_opening_contract(split_contract: Optional[dict] = None) -> dict:
         "schema_version": OPENING_SCHEMA_VERSION,
         "status": OPENING_STATUS,
         "decision_ref": "docs/decision_log.md 2026-11-18 and 2026-12-02 (WY2026 opened once); "
-                        "design note .scratch_local/wy2026_setup_20261206/DESIGN_WY2026.md (pending approval)",
+                        "design note .scratch_local/wy2026_setup_20261206/DESIGN_WY2026.md, approved by Omri "
+                        "2026-12-06 (Q1-Q12; entry drafted in DECISION_LOG_DRAFT_wy2026_setup.md)",
         "frozen_split_contract": {"contract_id": frozen["contract_id"],
                                   "checksum_sha256": frozen["checksum_sha256"]},
         "lead_hours": lead,
@@ -539,8 +549,9 @@ def opening_run_folder_plan(run: Mapping, *, slot: str, stage_id: str, package_d
     required for the held-out slots (the 250 held-out ids, checked by count and
     membership sha256), refused for the development slot (which keeps the
     run's own list, checked against the frozen development population when
-    the folder is made). ``extra_config``: the loader's opening keys once Q3
-    is decided; may not touch protected keys."""
+    the folder is made). The plan sets the loader's opening key
+    (``flashnh_sealed_opening`` = ``slot``). ``extra_config``: any further
+    config entries; may not touch protected keys."""
     contract_sha = _check_checksum(opening_contract, "opening contract")
     spec = _slot_spec(slot)
     staging = sealed.scope_staging_dir(stage_id, spec["scope_id"])
@@ -601,7 +612,8 @@ def _plan(run: Mapping, *, slot: str, stage_id: str, staging: Path, package_dir:
     if run["family"] == "magw":
         required.append(MAGNITUDE_WEIGHTS)
     overrides = {**dates, **basins, "data_dir": package_dir, "run_dir": dst.as_posix(),
-                 "train_dir": (dst / TRAIN_DATA).as_posix(), "img_log_dir": (dst / "img_log").as_posix(), **extra}
+                 "train_dir": (dst / TRAIN_DATA).as_posix(), "img_log_dir": (dst / "img_log").as_posix(),
+                 "flashnh_sealed_opening": slot, **extra}
     return {"slot": slot, "scope_id": spec["scope_id"], "stage_id": stage_id, "run_id": run["run_id"],
             "cycle": run["cycle"], "epochs": list(run["epochs"]), "source_dir": src.as_posix(),
             "opening_dir": dst.as_posix(),
@@ -675,14 +687,26 @@ def materialise_opening_run_folder(plan: Mapping, *, opening_contract: Mapping, 
 # --------------------------------------------------------------------------- event-score plug-in
 
 def event_score_inputs(manifest: Mapping, *, stage_id: str, slot: str) -> dict:
-    """What the later event-score run reads for one slot. Its first call must
-    be ``sealed_scope_opening.verify_scope_for_scoring(stage_id, scope_id,
+    """What the event-score job reads for one slot.
+
+    Omri 2026-12-06, question (f) = (b): the event scores run **after** the
+    opening is finalised, as a separate small CPU job (the hour-based scores
+    stay inside the opening job). Its first call must be
+    ``sealed_scope_opening.verify_scope_for_scoring(stage_id, scope_id,
     scoring_procedure=..., entry_point=...)``, which refuses unless the scope
     was claimed, the scoring files equal the frozen procedure and the frozen
-    threshold table is unchanged, and writes a scoring record. Then it must
-    check the rest of ``must_verify``. Each scope has its own opening (opened
-    when ready, independently of the other scope); the two are reported
-    separately, never pooled."""
+    threshold table is unchanged, and writes a scoring record. Then it checks
+    the rest of ``must_verify`` and reads only the checksummed predictions in
+    the finalised ``opening/`` folder.
+
+    It writes its outputs once only, into ``<scope>/event_scores/`` (beside
+    ``opening/``, never inside it), with a record of HEAD, the procedure
+    sha256 and every output's sha256. A failed event-score job is a technical
+    rerun on the same locked predictions, not a second opening, provided it
+    wrote no event-score output; once any output exists, the folder is never
+    written again. Each scope has its own opening (opened when ready,
+    independently of the other scope); the two are reported separately, never
+    pooled."""
     if slot not in EVALUATION_SLOTS:
         raise Wy2026OpeningError(f"unknown evaluation slot {slot!r}")
     scope = EVALUATION_SLOTS[slot]["scope_id"]
@@ -692,6 +716,12 @@ def event_score_inputs(manifest: Mapping, *, stage_id: str, slot: str) -> dict:
     return {
         "slot": slot, "scope_id": scope, "stage_id": stage_id,
         "first_call": "sealed_scope_opening.verify_scope_for_scoring",
+        "runs_after": "finalise_scope_opening (separate CPU job; question (f) = (b))",
+        "event_scores_dir": (root / EVENT_SCORES_DIR).as_posix(),
+        "event_scores_record": (root / EVENT_SCORES_DIR / EVENT_SCORES_RECORD_NAME).as_posix(),
+        "event_scores_record_fields": ["head", "procedure_sha256", "outputs_sha256"],
+        "rerun_rule": "a failed job reruns on the same locked predictions only if event_scores_dir holds no "
+                      "output file; otherwise it refuses",
         "receipt": (root / sealed.RECEIPT_NAME).as_posix(),
         "thresholds_record": (root / sealed.THRESHOLDS_NAME).as_posix(),
         "outputs_manifest": (root / sealed.FINAL_NAME / sealed.OUTPUTS_MANIFEST_NAME).as_posix(),
@@ -700,7 +730,9 @@ def event_score_inputs(manifest: Mapping, *, stage_id: str, slot: str) -> dict:
                         "receipt names the manifest sha256 below",
                         "opening finalised (final folder present, staging absent)",
                         "every prediction file sha256 equals the outputs manifest",
-                        "eligibility table sha256 equals the outputs manifest"],
+                        "eligibility table sha256 equals the outputs manifest",
+                        "event_scores_dir holds no output file before writing; outputs written once, "
+                        "with the record (HEAD, procedure sha256, output sha256s)"],
         "manifest_sha256": manifest["checksum_sha256"],
         "predictions": [{"evaluation_id": r["evaluation_id"], "roles": r["roles"],
                          "path": (base / "runs" / runs[(r["cycle"], r["run_id"])] / "test"

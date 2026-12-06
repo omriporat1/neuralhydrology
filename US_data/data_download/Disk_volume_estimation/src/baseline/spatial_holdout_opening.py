@@ -7,8 +7,9 @@ pooled ("skill for never-seen basins", over several years). The opening is
 independent in time of WY2026's. Design note: ``.scratch_local/wy2026_setup_20261206/DESIGN_WY2026.md``
 part B. PREPARED FOR REVIEW ONLY: nothing here reads a held-out flow, forcing
 or prediction value; it reads basin ids (the tracked split lists) only. The
-loader still refuses every basin outside the development population; lifting
-that for the NH test period is the same pending proposal as for WY2026 (Q3).
+loader reads held-out basins (NH test period only) solely in the opening mode
+of the shared sealing code (Omri 2026-12-06, Q3 = B-Q3 = (a)), which checks
+this list's count and membership sha256.
 
 * :func:`verify_holdout_membership` -- the 250 ids: count, uniqueness,
   membership sha256 as recorded at the 2026-07-16 promotion, disjoint from the
@@ -120,7 +121,8 @@ def build_holdout_scope_contract(project_root, *, scored_periods: Sequence[str] 
         "schema_version": SCHEMA_VERSION,
         "status": "ONE_TIME_OPENING",
         "decision_ref": "Omri 2026-12-06 (control-session draft DECISION_LOG_DRAFT_sealed_scopes_opening.md); "
-                        "design note .scratch_local/wy2026_setup_20261206/DESIGN_WY2026.md part B (pending): "
+                        "design note .scratch_local/wy2026_setup_20261206/DESIGN_WY2026.md part B, approved by Omri "
+                        "2026-12-06 (B-Q1-B-Q7): "
                         "opened independently of WY2026, scored identically",
         "frozen_split_contract": {"contract_id": frozen["contract_id"],
                                   "checksum_sha256": frozen["checksum_sha256"]},

@@ -423,7 +423,8 @@ def test_run_folder_copies_verified_and_source_untouched(O):
     assert cfg["run_dir"] == dst.as_posix() and cfg["train_dir"] == (dst / "train_data").as_posix()
     assert cfg["img_log_dir"] == (dst / "img_log").as_posix() and cfg["data_dir"] == O.v003.resolve().as_posix()
     assert cfg["flashnh_wy2026_opening"] == "x.json"
-    orig = yaml.safe_load((src / "config.yml").read_text())
+    assert cfg["flashnh_sealed_opening"] == "dev_wy2026"
+    orig =yaml.safe_load((src / "config.yml").read_text())
     for key in ("train_start_date", "train_end_date", "validation_start_date", "validation_end_date",
                 "seq_length", "experiment_name", "flashnh_rotation_cycle", "test_basin_file"):
         assert cfg[key] == orig[key]
@@ -452,7 +453,18 @@ def test_held_out_slots_rewrite_basins_and_dates_only(O, slot, start, end, folde
     assert cfg["test_end_date"] == (end or frozen["test_end_date"])
     changed = sorted(k for k in set(cfg) | set(orig) if cfg.get(k) != orig.get(k))
     assert set(changed) <= {"test_basin_file", "data_dir", "run_dir", "train_dir", "img_log_dir",
-                            "test_start_date", "test_end_date"}
+                            "test_start_date", "test_end_date", "flashnh_sealed_opening"}
+    assert cfg["flashnh_sealed_opening"] == slot
+
+
+def test_the_opening_key_is_rewritten_and_protected(O):
+    O.claim(WY)
+    run = _magw_run(O.tmp)
+    O.source(run)
+    assert "flashnh_sealed_opening" in w.PROTECTED_CONFIG_KEYS
+    with pytest.raises(w.Wy2026OpeningError, match="protected"):
+        O.plan(run, "dev_wy2026", extra_config={"flashnh_sealed_opening": "holdout_wy2026"})
+    assert O.plan(run, "dev_wy2026")["config_overrides"]["flashnh_sealed_opening"] == "dev_wy2026"
 
 
 def test_a_plan_needs_the_claim_of_its_scope(O):
@@ -583,6 +595,12 @@ def test_event_score_inputs_list_every_evaluation_per_slot(tmp_path, slot):
     assert spec["first_call"] == "sealed_scope_opening.verify_scope_for_scoring"
     assert spec["receipt"] == f"{root}/{sealed.RECEIPT_NAME}"
     assert spec["thresholds_record"] == f"{root}/{sealed.THRESHOLDS_NAME}"
+    # question (f) = (b): after finalise, outputs once, beside (never inside) the opening folder
+    assert spec["runs_after"].startswith("finalise_scope_opening")
+    assert spec["event_scores_dir"] == f"{root}/{w.EVENT_SCORES_DIR}"
+    assert spec["event_scores_record"].startswith(spec["event_scores_dir"] + "/")
+    assert not spec["event_scores_dir"].startswith(f"{root}/{sealed.FINAL_NAME}/")
+    assert set(spec["event_scores_record_fields"]) == {"head", "procedure_sha256", "outputs_sha256"}
     assert len(spec["predictions"]) == 39 and len({p["path"] for p in spec["predictions"]}) == 39
     assert all(p["path"].startswith(f"{root}/{sealed.FINAL_NAME}/{w.SLOT_DIRS[slot]}/runs/c")
                and p["path"].endswith(sealed.PREDICTION_FILE_NAME) for p in spec["predictions"])

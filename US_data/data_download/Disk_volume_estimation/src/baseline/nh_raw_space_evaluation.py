@@ -35,7 +35,7 @@ generic evidence-reporting idiom used by every other Stage 1 audit module.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Mapping, Optional, Sequence
 
@@ -64,6 +64,10 @@ __all__ = [
     "SEALED_DATASET_KEY",
     "SPLIT_SEALING_RECEIPT_TEMPLATE",
     "FROZEN_SPLIT_CONTRACT_CHECKSUMS",
+    "SEALED_OPENING_CONFIG_KEY",
+    "FROZEN_OPENING_CONTRACT_CHECKSUMS",
+    "HOLDOUT_TEST_POPULATION",
+    "OPENING_SLOTS",
     "split_sealing_receipt_path",
     "run_has_split_sealing_receipts",
     "verify_run_sealing_receipts",
@@ -198,9 +202,37 @@ FROZEN_SPLIT_CONTRACT_CHECKSUMS = {
     "flashnh_wy_rotation_split_v001": "125b071b261fcc8a0bbb50254dc3babf9ad0eb2cb3b15e804910ff66d7422983",
 }
 #: Receipt fields that identify the sealing (the contract path is excluded:
-#: it legitimately differs between machines).
+#: it legitimately differs between machines). ``sealed_opening`` is absent
+#: (``None``) on every receipt outside the one-time opening mode.
 _RECEIPT_IDENTITY_KEYS = ("contract_id", "contract_checksum_sha256", "rotation_cycle", "lead_hours",
-                          "observation_upper_bound_utc", "readable_observation_windows")
+                          "observation_upper_bound_utc", "readable_observation_windows", "sealed_opening")
+
+# One-time opening mode (Omri 2026-12-06, Q3 = B-Q3 = (a)). Additive: a config
+# without this key loads exactly as before. With it, only the NH test period
+# of an evaluation load is allowed, and it reads one opening slot's test
+# observations: WY2026 (contract ``flashnh_wy2026_opening_v001``, derived from
+# the frozen split contract and pinned below) and/or the 250 held-out basins
+# (count and membership sha256 below). Training and validation stay sealed
+# exactly as in the frozen contract, including its upper bound. The opening
+# run folders are made by ``src.baseline.wy2026_opening``, which sets this key.
+#: NH config key naming the opening slot (one of :data:`OPENING_SLOTS`).
+SEALED_OPENING_CONFIG_KEY = "flashnh_sealed_opening"
+#: Pinned checksums of the opening contracts this code accepts.
+FROZEN_OPENING_CONTRACT_CHECKSUMS = {
+    "flashnh_wy2026_opening_v001": "19a8d571ec88380aeef8950e1f22b73d7db923b38efd52b0c6205f6ab14a9863",
+}
+#: The spatial-holdout test population (sorted unique ids, LF; portable sha256).
+HOLDOUT_TEST_POPULATION = {
+    "name": "spatial_holdout", "path": "config/stage1_baseline_splits_v001/spatial_holdout_nonca.txt",
+    "count": 250, "membership_sha256": "76d1c546e703b1b5aa8f4a3ead971327de0151dae4fcce0c90b1272da0f587b7",
+}
+#: Opening slot -> (test period, test basin population). ``assessment_year``
+#: keeps the cycle's frozen test dates, windows and bound.
+OPENING_SLOTS = {
+    "dev_wy2026": ("wy2026", "development"),
+    "holdout_rotation_year": ("assessment_year", "spatial_holdout"),
+    "holdout_wy2026": ("wy2026", "spatial_holdout"),
+}
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
@@ -307,7 +339,13 @@ def observation_times_outside_windows(times, *, windows, upper_bound) -> "np.nda
 class RotationSealing:
     """One rotation run's sealing identity, resolved from its config and the
     verified frozen contract. ``windows_by_period`` maps each NH period
-    (train / validation / test) to its readable observation windows."""
+    (train / validation / test) to its readable observation windows.
+
+    In the one-time opening mode (``opening`` set) the test period's windows,
+    NH dates and bound (``test_upper_bound``) are the opening slot's;
+    ``upper_bound`` stays the frozen bound (every other period and every
+    training-window read) and ``frozen`` is the run's normal sealing, which
+    its training receipt records."""
 
     contract_path: str
     contract_id: str
@@ -317,23 +355,51 @@ class RotationSealing:
     upper_bound: "pd.Timestamp"
     windows_by_period: Mapping
     nh_dates: Mapping
+    opening: Optional[Mapping] = None
+    test_upper_bound: Optional["pd.Timestamp"] = None
+    frozen: Optional["RotationSealing"] = None
 
     def readable_windows(self, period: str) -> tuple:
         if period not in self.windows_by_period:
             raise RawSpaceEvaluationError(f"unknown NH period {period!r}")
         return self.windows_by_period[period]
 
+    def upper_bound_for(self, period: str) -> "pd.Timestamp":
+        """The observation upper bound of ``period``: the opening's test bound
+        for the test period in the opening mode, the frozen bound otherwise."""
+        self.readable_windows(period)
+        if period == "test" and self.test_upper_bound is not None:
+            return self.test_upper_bound
+        return self.upper_bound
+
     @property
     def training_windows(self) -> tuple:
         return self.windows_by_period["train"]
 
+    def area_observation_windows(self) -> tuple:
+        """``(windows, upper bound)`` a basin-area derivation may read: the
+        training windows under the frozen bound, except in an opening slot of
+        the held-out basins, whose observations are readable only in the
+        opened test period (their training-year observations stay sealed)."""
+        if self.opening is not None and self.opening["test_basin_population"]["name"] != "development":
+            return self.readable_windows("test"), self.upper_bound_for("test")
+        return self.training_windows, self.upper_bound
+
     def receipt(self) -> dict:
-        return {"split_contract": self.contract_path, "contract_id": self.contract_id,
-                "contract_checksum_sha256": self.contract_checksum_sha256, "rotation_cycle": self.cycle,
-                "lead_hours": self.lead_hours, "observation_upper_bound_utc": self.upper_bound.isoformat(),
-                "readable_observation_windows": {
-                    p: [[w.first.isoformat(), w.last.isoformat()] for w in ws]
-                    for p, ws in self.windows_by_period.items()}}
+        out = {"split_contract": self.contract_path, "contract_id": self.contract_id,
+               "contract_checksum_sha256": self.contract_checksum_sha256, "rotation_cycle": self.cycle,
+               "lead_hours": self.lead_hours, "observation_upper_bound_utc": self.upper_bound.isoformat(),
+               "readable_observation_windows": {
+                   p: [[w.first.isoformat(), w.last.isoformat()] for w in ws]
+                   for p, ws in self.windows_by_period.items()}}
+        if self.opening is not None:
+            out["sealed_opening"] = dict(self.opening)
+        return out
+
+    def training_identity_receipt(self) -> dict:
+        """The receipt of the run's normal (frozen) sealing: what its train and
+        validation receipts record, in or out of the opening mode."""
+        return (self.frozen or self).receipt()
 
 
 def _unset(value) -> bool:
@@ -386,12 +452,69 @@ def parse_rotation_sealing(config: Mapping, *, project_root=None) -> Optional[Ro
     bound = OBSERVATION_UPPER_BOUND
     if contract["observation_upper_bound_utc"] != bound.strftime("%Y-%m-%dT%H:%M:%SZ"):
         raise RawSpaceEvaluationError("contract observation upper bound differs from the frozen value")
-    return RotationSealing(
+    sealing = RotationSealing(
         contract_path=str(path), contract_id=contract["contract_id"],
         contract_checksum_sha256=contract["checksum_sha256"], cycle=cycle.cycle,
         lead_hours=int(contract["conventions"]["lead_hours"]), upper_bound=bound,
         windows_by_period={p: readable_observation_windows(cycle, p) for p in NH_PERIODS},
         nh_dates=cycle_nh_dates(cycle))
+    slot = config.get(SEALED_OPENING_CONFIG_KEY)
+    if _unset(slot):
+        return sealing
+    return _opening_sealing(sealing, contract, slot)
+
+
+def _opening_sealing(base: RotationSealing, contract: dict, slot) -> RotationSealing:
+    """``base`` in the one-time opening mode of ``slot`` (see
+    :data:`OPENING_SLOTS`). Re-derives the WY2026 opening contract from the
+    verified frozen contract and checks its pinned checksum (also for the
+    rotation-year slot, so every opening load names the same contract)."""
+    import pandas as pd
+
+    from .wy_rotation_split import TimeWindow, WyRotationSplitError
+    from . import wy2026_opening
+
+    if not isinstance(slot, str) or slot not in OPENING_SLOTS:
+        raise RawSpaceEvaluationError(f"{SEALED_OPENING_CONFIG_KEY} {slot!r} is not an opening slot "
+                                      f"{sorted(OPENING_SLOTS)}")
+    try:
+        opening = wy2026_opening.build_opening_contract(contract)
+    except (wy2026_opening.Wy2026OpeningError, WyRotationSplitError) as exc:
+        raise RawSpaceEvaluationError(f"opening contract refused: {exc}") from exc
+    pinned = FROZEN_OPENING_CONTRACT_CHECKSUMS.get(opening["contract_id"])
+    if pinned is None or opening["checksum_sha256"] != pinned:
+        raise RawSpaceEvaluationError(f"opening contract {opening['contract_id']!r} (checksum "
+                                      f"{opening['checksum_sha256']}) is not a pinned opening contract")
+    cyc = next((c for c in opening["cycles"] if c["cycle"] == base.cycle), None)
+    if cyc is None:
+        raise RawSpaceEvaluationError(f"opening contract has no cycle {base.cycle}")
+
+    def windows(items) -> tuple:
+        return tuple(TimeWindow(pd.Timestamp(w["first_utc"].rstrip("Z")), pd.Timestamp(w["last_utc"].rstrip("Z")))
+                     for w in items)
+
+    for period in ("train", "validation"):
+        if windows(cyc[f"{period}_readable_observation_windows"]) != tuple(base.windows_by_period[period]):
+            raise RawSpaceEvaluationError(f"opening contract {period} windows differ from the frozen contract")
+    period, population = OPENING_SLOTS[slot]
+    windows_by_period, nh_dates, test_bound = dict(base.windows_by_period), dict(base.nh_dates), base.upper_bound
+    if period == "wy2026":
+        test = opening["test_period"]
+        windows_by_period["test"] = windows(test["readable_observation_windows"])
+        nh_dates.update(test["nh_dates"])
+        test_bound = pd.Timestamp(test["observation_upper_bound_utc"].rstrip("Z"))
+        if dict(cyc["opening_nh_dates"]) != nh_dates:
+            raise RawSpaceEvaluationError("opening contract NH dates differ from the derived opening dates")
+    if population == "development":
+        pop = {"name": "development", **{k: contract["basin_population"][k]
+                                          for k in ("path", "count", "membership_sha256")}}
+    else:
+        pop = dict(HOLDOUT_TEST_POPULATION)
+    record = {"slot": slot, "test_period": period, "opening_contract_id": opening["contract_id"],
+              "opening_contract_checksum_sha256": opening["checksum_sha256"],
+              "test_observation_upper_bound_utc": test_bound.isoformat(), "test_basin_population": pop}
+    return replace(base, windows_by_period=windows_by_period, nh_dates=nh_dates, opening=record,
+                   test_upper_bound=test_bound, frozen=base)
 
 
 def _read_run_config(run_dir) -> dict:
@@ -448,11 +571,14 @@ def read_run_rotation_sealing(run_dir, *, project_root=None) -> Optional[Rotatio
 def verify_run_sealing_receipts(run_dir, sealing: RotationSealing, periods) -> None:
     """Fail closed unless the sealed loader left a receipt for every one of
     ``periods`` in ``run_dir`` whose sealing identity (contract id, checksum,
-    cycle, lead, upper bound, readable windows) equals ``sealing``'s."""
+    cycle, lead, upper bound, readable windows, opening slot) equals
+    ``sealing``'s. In the opening mode only the test receipt records the
+    opening; every other period's receipt must record the run's normal
+    sealing (:meth:`RotationSealing.training_identity_receipt`)."""
     import json
 
-    want = sealing.receipt()
     for period in dict.fromkeys(periods):
+        want = sealing.receipt() if period == "test" else sealing.training_identity_receipt()
         path = split_sealing_receipt_path(run_dir, period)
         if not path.is_file():
             raise RawSpaceEvaluationError(
@@ -464,7 +590,7 @@ def verify_run_sealing_receipts(run_dir, sealing: RotationSealing, periods) -> N
             raise RawSpaceEvaluationError(f"unreadable split-sealing receipt {path}: {exc}") from exc
         if not isinstance(got, dict) or got.get("period") != period:
             raise RawSpaceEvaluationError(f"split-sealing receipt {path} is not for the {period} period")
-        differs = [k for k in _RECEIPT_IDENTITY_KEYS if got.get(k) != want[k]]
+        differs = [k for k in _RECEIPT_IDENTITY_KEYS if got.get(k) != want.get(k)]
         if differs:
             raise RawSpaceEvaluationError(
                 f"split-sealing receipt {path} does not match the run's declared sealing: {differs}")

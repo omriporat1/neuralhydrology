@@ -7,10 +7,12 @@ accidentally mutate NeuralHydrology's global dataset registry.
 
 Registration also adds the read-only NH ``Config`` properties
 ``flashnh_common_support_file``, ``flashnh_observation_cutoff``,
-``flashnh_split_contract`` and ``flashnh_rotation_cycle`` (``None`` when unset)
+``flashnh_split_contract``, ``flashnh_rotation_cycle`` and
+``flashnh_sealed_opening`` (the one-time opening mode; ``None`` when unset)
 so that NH's unknown-key check accepts those FlashNHDataset keys; configs
 without them are unaffected. It also chains a check onto that key check that
-refuses the split-contract keys under any ``dataset`` other than ``flashnh``
+refuses the split-contract keys (and the opening key without them) under any
+``dataset`` other than ``flashnh``
 (:func:`check_split_contract_dataset`), so such a run stops at launch, and
 re-runs that check on the merged config after ``Config.update_config``
 (continue-training / finetune overlays).
@@ -35,6 +37,7 @@ COMMON_SUPPORT_CONFIG_KEY = "flashnh_common_support_file"
 OBSERVATION_CUTOFF_CONFIG_KEY = "flashnh_observation_cutoff"
 SPLIT_CONTRACT_CONFIG_KEY = "flashnh_split_contract"
 ROTATION_CYCLE_CONFIG_KEY = "flashnh_rotation_cycle"
+SEALED_OPENING_CONFIG_KEY = "flashnh_sealed_opening"
 MAGNITUDE_STRENGTH_CONFIG_KEY = mwl.STRENGTH_CONFIG_KEY
 
 _registered = False
@@ -51,7 +54,7 @@ def register_flashnh_dataset() -> None:
 
     register_dataset(FLASHNH_DATASET_KEY, FlashNHDataset)
     for key in (COMMON_SUPPORT_CONFIG_KEY, OBSERVATION_CUTOFF_CONFIG_KEY, SPLIT_CONTRACT_CONFIG_KEY,
-                ROTATION_CYCLE_CONFIG_KEY):
+                ROTATION_CYCLE_CONFIG_KEY, SEALED_OPENING_CONFIG_KEY):
         if not isinstance(getattr(Config, key, None), property):
             setattr(Config, key, property(lambda self, _key=key: self._cfg.get(_key, None)))
     if not isinstance(getattr(Config, MAGNITUDE_STRENGTH_CONFIG_KEY, None), property):
@@ -137,10 +140,15 @@ def check_split_contract_dataset(cfg: dict, *, partial: bool = False) -> None:
     ``dataset`` key; the merged config is checked after the update instead."""
     if partial and "dataset" not in cfg:
         return
-    keys = [k for k in (SPLIT_CONTRACT_CONFIG_KEY, ROTATION_CYCLE_CONFIG_KEY) if cfg.get(k) is not None]
+    keys = [k for k in (SPLIT_CONTRACT_CONFIG_KEY, ROTATION_CYCLE_CONFIG_KEY, SEALED_OPENING_CONFIG_KEY)
+            if cfg.get(k) is not None]
     if keys and cfg.get("dataset") != FLASHNH_DATASET_KEY:
         raise ValueError(f"{keys} set under dataset {cfg.get('dataset')!r}: a water-year rotation split contract "
                          f"is applied only by the {FLASHNH_DATASET_KEY!r} dataset, so this run would load unsealed")
+    if cfg.get(SEALED_OPENING_CONFIG_KEY) is not None and any(
+            cfg.get(k) is None for k in (SPLIT_CONTRACT_CONFIG_KEY, ROTATION_CYCLE_CONFIG_KEY)):
+        raise ValueError(f"{SEALED_OPENING_CONFIG_KEY} is allowed only with a water-year rotation split contract "
+                         f"({SPLIT_CONTRACT_CONFIG_KEY} + {ROTATION_CYCLE_CONFIG_KEY})")
 
 
 def _install_split_contract_dataset_check(config_cls) -> None:

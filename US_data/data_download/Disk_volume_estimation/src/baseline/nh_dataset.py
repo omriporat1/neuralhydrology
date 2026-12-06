@@ -243,13 +243,13 @@ def _verified_sealing_and_population(cfg_dict: dict):
     (:class:`FlashNHDatasetError`) as ``parse_rotation_sealing`` and
     ``verify_basin_population`` do."""
     from src.baseline.nh_raw_space_evaluation import (
-        OBSERVATION_CUTOFF_CONFIG_KEY, ROTATION_CYCLE_CONFIG_KEY, SPLIT_CONTRACT_CONFIG_KEY, RawSpaceEvaluationError,
-        parse_rotation_sealing,
+        HOLDOUT_TEST_POPULATION, OBSERVATION_CUTOFF_CONFIG_KEY, ROTATION_CYCLE_CONFIG_KEY, SEALED_OPENING_CONFIG_KEY,
+        SPLIT_CONTRACT_CONFIG_KEY, RawSpaceEvaluationError, parse_rotation_sealing,
     )
     from src.baseline.wy_rotation_split import WyRotationSplitError, verify_basin_population
 
     key = tuple(repr(cfg_dict.get(k)) for k in (SPLIT_CONTRACT_CONFIG_KEY, ROTATION_CYCLE_CONFIG_KEY,
-                                                OBSERVATION_CUTOFF_CONFIG_KEY))
+                                                OBSERVATION_CUTOFF_CONFIG_KEY, SEALED_OPENING_CONFIG_KEY))
     cached = _SEALING_VERIFICATION_CACHE.get(key)
     if cached is not None:
         sealing, population_path, stamps, population = cached
@@ -269,9 +269,24 @@ def _verified_sealing_and_population(cfg_dict: dict):
     try:
         contract_stamp = _file_stamp(sealing.contract_path)
         contract = _load_contract_json(sealing.contract_path)
-        population_path = _PROJECT_ROOT / contract["basin_population"]["path"]
-        population_stamp = _file_stamp(population_path)
-        population = frozenset(verify_basin_population(contract, _PROJECT_ROOT))
+        if sealing.opening is not None and sealing.opening["test_basin_population"]["name"] != "development":
+            # Opening of the held-out basins: they, and only they, are the
+            # test population (count, membership sha256, disjoint from the
+            # development and California lists).
+            from src.baseline.spatial_holdout_opening import SpatialHoldoutOpeningError, verify_holdout_membership
+
+            if sealing.opening["test_basin_population"] != HOLDOUT_TEST_POPULATION:
+                raise FlashNHDatasetError(f"{where}: unexpected opening test population")
+            population_path = _PROJECT_ROOT / HOLDOUT_TEST_POPULATION["path"]
+            population_stamp = _file_stamp(population_path)
+            try:
+                population = frozenset(verify_holdout_membership(_PROJECT_ROOT, contract))
+            except SpatialHoldoutOpeningError as exc:
+                raise FlashNHDatasetError(f"{where}: held-out population refused: {exc}") from exc
+        else:
+            population_path = _PROJECT_ROOT / contract["basin_population"]["path"]
+            population_stamp = _file_stamp(population_path)
+            population = frozenset(verify_basin_population(contract, _PROJECT_ROOT))
     except (WyRotationSplitError, OSError, KeyError, TypeError) as exc:
         raise FlashNHDatasetError(f"{where}: basin population refused: {exc}") from exc
     _SEALING_VERIFICATION_CACHE[key] = (sealing, population_path, (contract_stamp, population_stamp), population)
@@ -572,6 +587,9 @@ class FlashNHDataset(GenericDataset):
 
         if self.period not in sealing.windows_by_period:
             raise FlashNHDatasetError(f"{where}: unknown period {self.period!r}")
+        if sealing.opening is not None and (self.is_train or self.period != "test"):
+            raise FlashNHDatasetError(f"{where}: opening slot {sealing.opening['slot']!r} allows only an evaluation "
+                                      f"load of the test period (got period {self.period!r}, is_train={self.is_train})")
         lead_hours = _parse_lead_hours(self.cfg.target_variables)
         if lead_hours != sealing.lead_hours:
             raise FlashNHDatasetError(
@@ -664,7 +682,8 @@ class FlashNHDataset(GenericDataset):
             forcing = inputs + [str(v) for v in ds.data_vars if str(v) in approved_gap_flags and str(v) not in inputs]
             try:
                 sealed = select_readable_observations(ds, windows=windows, coordinate=coordinate,
-                                                      forcing_variables=forcing, upper_bound=sealing.upper_bound)
+                                                      forcing_variables=forcing,
+                                                      upper_bound=sealing.upper_bound_for(self.period))
             except RawSpaceEvaluationError as exc:
                 raise FlashNHDatasetError(f"basin {basin}: {exc}") from exc
             return sealed.to_dataframe()
@@ -695,7 +714,10 @@ class FlashNHDataset(GenericDataset):
         # which is stale for a moved/copied run (and may be a path of another
         # machine). Never create it; write only next to a training receipt of
         # the same sealing, so a receipt cannot land in an unrelated folder.
-        # When skipped, the raw-space scorer refuses the run (fail closed).
+        # When skipped, the raw-space scorer refuses the run (fail closed). In
+        # the opening mode the training receipt keeps the run's frozen sealing
+        # and this test receipt adds the opening record, so it overwrites a
+        # test receipt left by an earlier frozen evaluation.
         def identity(p: Path):
             try:
                 got = json.loads(p.read_text(encoding="utf-8"))
@@ -703,9 +725,10 @@ class FlashNHDataset(GenericDataset):
                 return None
             return tuple(got.get(k) for k in _RECEIPT_IDENTITY_KEYS) if isinstance(got, dict) else None
 
-        want = tuple(receipt[k] for k in _RECEIPT_IDENTITY_KEYS)
+        want = tuple(receipt.get(k) for k in _RECEIPT_IDENTITY_KEYS)
+        train_want = tuple(sealing.training_identity_receipt().get(k) for k in _RECEIPT_IDENTITY_KEYS)
         train_receipt = train_dir / SPLIT_SEALING_RECEIPT_TEMPLATE.format(period="train")
-        if identity(train_receipt) != want:
+        if identity(train_receipt) != train_want:
             LOGGER.warning("split-sealing receipt for the %s period not written: no matching training receipt in "
                            "%s (cfg.train_dir may be stale for a moved run); raw-space scoring will refuse it",
                            self.period, train_dir)
@@ -813,6 +836,18 @@ class FlashNHDataset(GenericDataset):
         except mwl.MagnitudeWeightError as exc:
             raise FlashNHDatasetError(str(exc)) from exc
         self._calculate_per_basin_std(xr)
+        if sealing.opening is not None:
+            # One-time opening (evaluation of the test period only): the saved
+            # training constants are bound to the frozen data package and cover
+            # only the development basins, so the NH test loss here is
+            # unweighted (weight 1 for every hour). It is a training
+            # diagnostic only; the official scores are the raw-space ones.
+            LOGGER.info("Flash-NH: opening slot %r: magnitude weights are neutral (weight 1) in this load",
+                        sealing.opening["slot"])
+            self._flashnh_magnitude_constants = {"basins": {str(b): {"status": "opening_neutral"}
+                                                            for b in self.basins}}
+            self._flashnh_magnitude_constants_path = None
+            return
         train_dir = getattr(self.cfg, "train_dir", None)
         if train_dir is None:
             raise FlashNHDatasetError(f"loss {self.cfg.loss!r}: cfg.train_dir is unset, so the training weight "
