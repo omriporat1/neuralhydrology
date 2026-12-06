@@ -298,14 +298,15 @@ class Opening:
     def __init__(self, tmp_path, tmp_path_factory, monkeypatch):
         self.tmp = tmp_path
         self.repo = tmp_path_factory.mktemp("g") / "p"  # short: the fixed folders nest deep
-        for rel, text in {"src/scores.py": "def score(): return 1\n", "src/events.py": "def ev(): return 2\n"}.items():
+        for rel, text in {"src/scores.py": "def score(): return 1\n", "src/events.py": "def ev(): return 2\n",
+                          sealed.LEDGER_REL: "\t".join(sealed.LEDGER_COLUMNS) + "\n"}.items():
             (self.repo / rel).parent.mkdir(parents=True, exist_ok=True)
             (self.repo / rel).write_bytes(text.encode("utf-8"))
         _git(self.repo, "init", "-q")
         for key, value in (("user.name", "synthetic"), ("user.email", "synthetic@example.invalid"),
                            ("core.autocrlf", "false"), ("commit.gpgsign", "false")):
             _git(self.repo, "config", key, value)
-        _git(self.repo, "add", "src")
+        _git(self.repo, "add", "src", sealed.LEDGER_REL)
         _git(self.repo, "commit", "-q", "-m", "synthetic")
         monkeypatch.setattr(sealed, "_PROJECT_ROOT", self.repo)
         self.head = _git(self.repo, "rev-parse", "HEAD")

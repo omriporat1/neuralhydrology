@@ -1,0 +1,13 @@
+# Sealed-set opening ledger (append-only, tracked).
+# Omri, 2026-12-06 (Q4 = both): every opening of a sealed set (WY2026 on the
+# development basins, or the held-out basins outside California) is recorded
+# twice -- the receipt in the stage's fixed folder on Moriah, and one line here,
+# committed right after the launch. The claim refuses if either record shows the
+# set already opened in this stage (or with the same checkpoint manifest).
+#
+# Add a line only with:  python scripts/record_sealed_opening.py <copy of the receipt>
+# Never edit or delete a line. kind is "opening", or "technical_retry" for a
+# code-checked retry of a crashed attempt that left no prediction or score file
+# (Q5); a retry names the crashed attempt's receipt sha256 in the last column
+# ("-" for an opening). Columns are tab-separated; times are UTC.
+scope_id	stage_id	manifest_sha256	claimed_at_utc	receipt_sha256	kind	supersedes_receipt_sha256

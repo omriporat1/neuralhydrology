@@ -17,7 +17,8 @@ held-out basins beyond their ids; writes nothing. It:
 5. with ``--open-scope``, prints each scope's opening state in the stage's
    fixed folder, scans this project's ``.scratch_local`` for an earlier
    receipt of that scope (same stage, or same checkpoint manifest under any
-   stage), refuses if one exists, and compares the scoring procedure with any
+   stage), reads the tracked opening ledger, refuses if either shows the
+   scope opened, and compares the scoring procedure with any
    earlier opening of the same stage (scoring must be identical unless a
    logged decision allows it);
 6. with the package/list paths, prints the planned per-slot, per-run folders
@@ -142,6 +143,20 @@ def main(argv=None) -> int:
         print(f"  receipts of {a.open_scope} for {a.stage_id} or this manifest under .scratch_local: "
               f"{blocking or 'none'}")
         ok = ok and not blocking
+        try:
+            rows = sealed.read_ledger()
+            in_ledger = sealed._ledger_blocking(rows, stage_id=a.stage_id, scope_id=a.open_scope,
+                                                manifest_sha=manifest["checksum_sha256"],
+                                                superseded=set(sealed._superseded_receipts().values()))
+            print(f"  opening ledger {sealed.LEDGER_REL}: {len(rows)} line(s); lines of {a.open_scope} for "
+                  f"{a.stage_id} or this manifest: {in_ledger or 'none'}")
+            for r in rows:
+                print(f"    {r['scope_id']} {r['stage_id']} {r['kind']} {r['claimed_at_utc']} "
+                      f"receipt {r['receipt_sha256'][:12]}")
+            ok = ok and not in_ledger
+        except sealed.SealedScopeOpeningError as exc:
+            print(f"  opening ledger REFUSE: {exc}")
+            ok = False
         for p, rec in receipts:
             if rec.get("stage_id") != a.stage_id or rec.get("scope_id") == a.open_scope:
                 continue

@@ -25,8 +25,23 @@ Every stage has one fixed folder, set here and not by the caller::
         <scope_id>/scoring_records/              one record per verified scoring call
         <scope_id>/RESCORE_REQUIRED.json         only after an approved override
         <scope_id>/opening.staging/ -> opening/  outputs, renamed once at the end
+        <scope_id>/opening.failed_attemptNN/     a crashed attempt, moved aside by
+                                                 a code-checked technical retry
 
-Stage ids are fixed too (:data:`STAGE_IDS`).
+Stage ids are fixed too (:data:`STAGE_IDS`). Every opening is recorded twice
+(Omri, 2026-12-06, Q4 = both): the receipt in the fixed folder, and one line in
+the tracked, append-only ledger ``docs/sealed_openings_ledger.tsv``, committed
+right after the launch (:func:`append_ledger_entry`). The claim refuses if
+either shows the scope already opened in the stage.
+
+A crashed attempt may be retried once it is shown, by the code, to have left
+no prediction or score file (Omri, 2026-12-06, Q5 = checked retry): the new
+approval file names the crashed attempt's receipt sha256
+(``supersedes_receipt_sha256``); the claim moves the old receipt, threshold
+record and staging folder into ``opening.failed_attemptNN`` and records the
+retry in the new receipt (and so in the ledger). If any prediction or score
+file exists, it refuses: going further is a second opening, which needs its
+own logged decision.
 
 * :func:`build_scoring_procedure` / :func:`verify_scoring_procedure` -- the
   checksummed scoring-procedure record (frozen commit, sha256 of every scoring
@@ -40,6 +55,8 @@ Stage ids are fixed too (:data:`STAGE_IDS`).
   frozen commit, threshold method and checkpoint manifest, unless a logged
   decision file allows the difference (then the earlier scope is marked
   RESCORE_REQUIRED). Then an exclusive-create receipt and the staging folder.
+* :func:`read_ledger` / :func:`ledger_line` / :func:`append_ledger_entry` --
+  the tracked opening ledger.
 * :func:`freeze_scope_thresholds` -- records the scope's flood-threshold table
   (sha256) once, before any prediction file exists in the scope folder.
 * :func:`verify_scope_for_scoring` -- the first call of every scoring entry
@@ -53,6 +70,7 @@ California is never a sealed scope here and stays sealed.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -82,8 +100,16 @@ SCORING_RECORDS_DIR = "scoring_records"
 STAGING_NAME = "opening.staging"
 FINAL_NAME = "opening"
 FAILED_PREFIX = "opening.failed_attempt"
+FAILED_RECORD_NAME = "FAILED_ATTEMPT.json"
 OUTPUTS_MANIFEST_NAME = "SEALED_SCOPE_OUTPUTS.json"
 PREDICTION_FILE_NAME = "test_results.p"
+
+# The tracked, append-only ledger (Omri, 2026-12-06, Q4 = both): one line per
+# opening, committed right after each launch; the claim reads it too.
+LEDGER_REL = "docs/sealed_openings_ledger.tsv"
+LEDGER_COLUMNS = ("scope_id", "stage_id", "manifest_sha256", "claimed_at_utc", "receipt_sha256", "kind",
+                  "supersedes_receipt_sha256")
+LEDGER_KINDS = ("opening", "technical_retry")
 
 SCORING_PROCEDURE_ID = "flashnh_sealed_scope_scoring_procedure"
 SCORING_PROCEDURE_KEYS = ("procedure_id", "stage_id", "scoring_commit", "scoring_files", "threshold_method",
@@ -264,6 +290,24 @@ def check_not_opened(stage_id: str, scope_id: str) -> None:
                                       f"{stage_id}: {state}; a second opening needs Omri's explicit decision")
 
 
+def _superseded_receipts() -> dict[str, str]:
+    """Receipts moved aside by a code-checked technical retry, as {path:
+    sha256}: each lies in ``<fixed folder>/<stage>/<scope>/opening.failed_attemptNN/``
+    next to the record the retry wrote, which names its sha256."""
+    fixed = project_root() / SCAN_DIR / STAGE_ROOT_DIR
+    out = {}
+    if not fixed.is_dir():
+        return out
+    for rec_path in sorted(fixed.glob(f"*/*/{FAILED_PREFIX}*/{FAILED_RECORD_NAME}")):
+        folder = rec_path.parent
+        rec = _read_json(rec_path, "failed-attempt record")
+        receipt = folder / RECEIPT_NAME
+        if (receipt.is_file() and sha256_path(receipt) == rec.get("receipt_sha256")
+                and folder.parent.name == rec.get("scope_id") and folder.parent.parent.name == rec.get("stage_id")):
+            out[receipt.as_posix()] = rec["receipt_sha256"]
+    return out
+
+
 def project_receipts(unreadable: Optional[list] = None) -> list[tuple[str, dict]]:
     """Every opening receipt of THIS project anywhere under
     ``<project>/.scratch_local`` (wherever it was moved or renamed to), as
@@ -278,17 +322,23 @@ def project_receipts(unreadable: Optional[list] = None) -> list[tuple[str, dict]
     written). Outside it, an unreadable file cannot be shown to be a receipt
     of any scope (a real receipt that was moved stays readable): it is
     skipped and its path appended to ``unreadable`` (when given), so the
-    caller can report it. Old test runs left such empty files behind."""
+    caller can report it. Old test runs left such empty files behind.
+
+    Receipts of crashed attempts moved aside by a code-checked technical retry
+    are superseded and not listed (the retry's receipt names them)."""
     base = project_root() / SCAN_DIR
     fixed = base / STAGE_ROOT_DIR
     me = _project_id()
     found = []
     if not base.is_dir():
         return found
+    superseded = _superseded_receipts()
     for dirpath, _dirs, files in os.walk(base):
         if RECEIPT_NAME not in files:
             continue
         p = Path(dirpath) / RECEIPT_NAME
+        if p.as_posix() in superseded:
+            continue
         try:
             rec = _read_json(p, "opening receipt")
         except SealedScopeOpeningError:
@@ -314,11 +364,116 @@ def find_existing_openings(*, stage_id: Optional[str] = None, scope_id: Optional
             and (scope_id is None or rec.get("scope_id") == scope_id)]
 
 
+# --------------------------------------------------------------------------- tracked opening ledger
+
+def ledger_path() -> Path:
+    """The tracked, append-only opening ledger of this project."""
+    return project_root() / LEDGER_REL
+
+
+def _parse_ledger_row(line: str, where: str) -> dict:
+    cells = line.split("\t")
+    if len(cells) != len(LEDGER_COLUMNS):
+        raise SealedScopeOpeningError(f"{where}: {len(cells)} tab-separated fields, expected {len(LEDGER_COLUMNS)}")
+    row = dict(zip(LEDGER_COLUMNS, cells))
+    if row["scope_id"] not in SEALED_SCOPES or row["stage_id"] not in STAGE_IDS:
+        raise SealedScopeOpeningError(f"{where}: unknown scope or stage {row['scope_id']!r}/{row['stage_id']!r}")
+    if not (_HEX64.match(row["manifest_sha256"]) and _HEX64.match(row["receipt_sha256"])):
+        raise SealedScopeOpeningError(f"{where}: manifest or receipt sha256 is not a sha256")
+    try:
+        datetime.strptime(row["claimed_at_utc"], _TS)
+    except ValueError as exc:
+        raise SealedScopeOpeningError(f"{where}: claimed_at_utc {row['claimed_at_utc']!r} is not {_TS}") from exc
+    if row["kind"] not in LEDGER_KINDS:
+        raise SealedScopeOpeningError(f"{where}: kind {row['kind']!r} is not one of {list(LEDGER_KINDS)}")
+    sup = row["supersedes_receipt_sha256"]
+    if (row["kind"] == "opening") != (sup == "-") or (sup != "-" and not _HEX64.match(sup)):
+        raise SealedScopeOpeningError(f"{where}: an opening supersedes nothing ('-'); a technical retry names "
+                                      f"the crashed attempt's receipt sha256")
+    return row
+
+
+def read_ledger() -> list[dict]:
+    """The rows of the tracked opening ledger. Refuses if the file is
+    missing, not tracked by git, or has a malformed line. Lines starting with
+    ``#`` are comments; the first other line is the header."""
+    path = ledger_path()
+    if not path.is_file():
+        raise SealedScopeOpeningError(f"the opening ledger {LEDGER_REL} is missing; it is tracked in the repository")
+    try:
+        _git("ls-files", "--error-unmatch", "--", LEDGER_REL)
+    except SealedScopeOpeningError as exc:
+        raise SealedScopeOpeningError(f"the opening ledger {LEDGER_REL} is not tracked by git") from exc
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise SealedScopeOpeningError(f"cannot read the opening ledger {path}: {exc}") from exc
+    lines = [ln for ln in text.splitlines() if ln.strip() and not ln.startswith("#")]
+    if not lines or lines[0].split("\t") != list(LEDGER_COLUMNS):
+        raise SealedScopeOpeningError(f"the opening ledger {LEDGER_REL} has no header {list(LEDGER_COLUMNS)}")
+    return [_parse_ledger_row(ln, f"{LEDGER_REL} entry {i}") for i, ln in enumerate(lines[1:], start=1)]
+
+
+def _ledger_blocking(rows: Sequence[Mapping], *, stage_id: str, scope_id: str, manifest_sha: str,
+                     superseded=frozenset()) -> list[dict]:
+    """Ledger rows showing this scope already opened in this stage or with
+    this checkpoint manifest; rows of attempts superseded by a technical retry
+    (named by a later retry row or in ``superseded``) do not count."""
+    gone = set(superseded) | {r["supersedes_receipt_sha256"] for r in rows if r["kind"] == "technical_retry"}
+    return [dict(r) for r in rows if r["scope_id"] == scope_id and r["receipt_sha256"] not in gone
+            and (r["stage_id"] == stage_id or r["manifest_sha256"] == manifest_sha)]
+
+
+def ledger_line(receipt: Mapping) -> str:
+    """The ledger line of one receipt (the job prints it after the claim):
+    scope, stage, manifest sha256, claim time (UTC), the receipt file's
+    sha256, kind, and the receipt a technical retry supersedes ('-' if none)."""
+    if receipt.get("receipt_format") != RECEIPT_FORMAT:
+        raise SealedScopeOpeningError(f"receipt format {receipt.get('receipt_format')!r} is not {RECEIPT_FORMAT}")
+    retry = receipt.get("technical_retry")
+    line = "\t".join([str(receipt.get("scope_id")), str(receipt.get("stage_id")), str(receipt.get("manifest_sha256")),
+                      str(receipt.get("claimed_at_utc")), hashlib.sha256(_dump(receipt)).hexdigest(),
+                      "technical_retry" if retry else "opening",
+                      str(retry["supersedes_receipt_sha256"]) if retry else "-"])
+    _parse_ledger_row(line, "ledger line of the receipt")
+    return line
+
+
+def append_ledger_entry(receipt_path) -> str:
+    """Append the ledger line of one receipt (a copy of the file the claim
+    wrote, e.g. fetched from Moriah) to the tracked ledger, for a commit right
+    after the launch. Refuses if the file is not the claim's own bytes, if the
+    receipt is already recorded, or if the ledger already shows this scope
+    opened in this stage or with this manifest (unless this receipt is the
+    technical retry that supersedes that row). Returns the line."""
+    rec = _read_json(receipt_path, "opening receipt")
+    line = ledger_line(rec)
+    row = _parse_ledger_row(line, "ledger line of the receipt")
+    if sha256_path(receipt_path) != row["receipt_sha256"]:
+        raise SealedScopeOpeningError(f"{receipt_path} is not the bytes the claim wrote (sha256 differs)")
+    rows = read_ledger()
+    if any(r["receipt_sha256"] == row["receipt_sha256"] for r in rows):
+        raise SealedScopeOpeningError(f"receipt {row['receipt_sha256']} is already in the ledger")
+    sup = {row["supersedes_receipt_sha256"]} if row["kind"] == "technical_retry" else set()
+    blocking = _ledger_blocking(rows, stage_id=row["stage_id"], scope_id=row["scope_id"],
+                                manifest_sha=row["manifest_sha256"], superseded=sup)
+    if blocking:
+        raise SealedScopeOpeningError(f"the ledger already shows {row['scope_id']} opened for {row['stage_id']} or "
+                                      f"with this manifest: {blocking}")
+    path = ledger_path()
+    text = path.read_text(encoding="utf-8")
+    with open(path, "a", encoding="utf-8", newline="\n") as fh:
+        fh.write(("" if text.endswith("\n") else "\n") + line + "\n")
+    return line
+
+
 # --------------------------------------------------------------------------- approval and override
 
 def load_approval(path, *, expected: Mapping) -> dict:
     """Omri's approval file for one scope's opening; refuses unless every
-    field of ``expected`` matches exactly (dict fields compared whole)."""
+    field of ``expected`` matches exactly (dict fields compared whole). A
+    technical retry's approval also names the crashed attempt's receipt
+    sha256 in ``supersedes_receipt_sha256``."""
     approval = _read_json(path, "approval file")
     missing = [k for k in APPROVAL_KEYS if not approval.get(k)]
     if missing:
@@ -335,6 +490,9 @@ def load_approval(path, *, expected: Mapping) -> dict:
                       *approval["packages"].items()]:
         if not isinstance(sha, str) or not _HEX64.match(sha):
             raise SealedScopeOpeningError(f"approval {name} is not a sha256")
+    sup = approval.get("supersedes_receipt_sha256")
+    if sup is not None and (not isinstance(sup, str) or not _HEX64.match(sup)):
+        raise SealedScopeOpeningError("approval supersedes_receipt_sha256 is not a sha256")
     return approval
 
 
@@ -368,15 +526,96 @@ def _load_override(path, *, stage_id: str, scope_id: str, diffs: Sequence[Mappin
     return ov
 
 
+# --------------------------------------------------------------------------- technical retry (Q5)
+
+def _outputs_in_scope_folder(root: Path) -> list[str]:
+    """Prediction or score files anywhere in a scope's folder (relative
+    paths): the prediction file, anything under a ``test/`` folder (where a
+    run writes its predictions and metrics), any scoring record, an outputs
+    manifest, or a file whose name says score, metric or results."""
+    found = []
+    for p in root.rglob("*"):
+        if not p.is_file():
+            continue
+        rel = p.relative_to(root)
+        name = p.name.lower()
+        if (p.name in (PREDICTION_FILE_NAME, OUTPUTS_MANIFEST_NAME) or "test" in rel.parts[:-1]
+                or SCORING_RECORDS_DIR in rel.parts[:-1]
+                or any(word in name for word in ("score", "metric", "results"))):
+            found.append(rel.as_posix())
+    return sorted(found)
+
+
+def _check_technical_retry(root: Path, *, stage_id: str, scope_id: str, supersedes: str,
+                           expected: Mapping) -> dict:
+    """The checks of a technical retry (Q5): the crashed attempt's receipt is
+    in the fixed folder with the sha256 the approval names, the launch is the
+    same (scope contract, manifest, scoring procedure, packages), the opening
+    was never finalised, no re-score is pending, and the scope folder holds no
+    prediction or score file. Returns where the attempt is moved to."""
+    rpath = root / RECEIPT_NAME
+    if not rpath.is_file():
+        raise SealedScopeOpeningError(f"a technical retry needs the crashed attempt's receipt in {root}; none found")
+    got = sha256_path(rpath)
+    if got != supersedes:
+        raise SealedScopeOpeningError(f"the approval supersedes receipt {supersedes}; the receipt in {root} has "
+                                      f"sha256 {got}")
+    _, old = _receipt(stage_id, scope_id)
+    for key in ("scope_contract_sha256", "manifest_sha256", "scoring_procedure_sha256", "packages"):
+        if old.get(key) != expected[key]:
+            raise SealedScopeOpeningError(f"a technical retry repeats the crashed launch; {key} differs "
+                                          f"({old.get(key)!r} -> {expected[key]!r})")
+    if (root / FINAL_NAME).exists():
+        raise SealedScopeOpeningError(f"scope {scope_id} was finalised in {stage_id}; that is not a crash to retry")
+    if (root / RESCORE_NAME).exists():
+        raise SealedScopeOpeningError(f"a re-score is pending for {scope_id}; a technical retry cannot follow it")
+    outputs = _outputs_in_scope_folder(root)
+    if outputs:
+        raise SealedScopeOpeningError(f"the crashed attempt of {scope_id} left prediction or score files "
+                                      f"{outputs[:5]}; going further is a second opening, which needs its own "
+                                      f"logged decision")
+    n = len(opening_state(stage_id, scope_id)["failed_attempts"]) + 1
+    folder = root / f"{FAILED_PREFIX}{n:02d}"
+    if folder.exists():
+        raise SealedScopeOpeningError(f"{folder} exists")
+    return {"receipt_path": rpath.as_posix(), "folder": folder, "attempt": n}
+
+
+def _move_failed_attempt(root: Path, retry: Mapping, *, stage_id: str, scope_id: str, supersedes: str,
+                         approval_path, stamp: str) -> list[str]:
+    """Move the crashed attempt's receipt, threshold record and staging folder
+    into ``opening.failed_attemptNN`` and write the record that names the
+    receipt (only this code moves an attempt; never by hand)."""
+    folder = retry["folder"]
+    folder.mkdir()
+    moved = []
+    for name in (STAGING_NAME, THRESHOLDS_NAME, RECEIPT_NAME):
+        if (root / name).exists():
+            _rename_folder(root / name, folder / name)
+            moved.append(name)
+    _exclusive_write(folder / FAILED_RECORD_NAME, {
+        "what": "a crashed attempt moved aside by a code-checked technical retry; it left no prediction or "
+                "score file", "stage_id": stage_id, "scope_id": scope_id, "receipt_sha256": supersedes,
+        "attempt": retry["attempt"], "moved": moved, "retry_approval_sha256": sha256_path(approval_path),
+        "moved_at_utc": stamp}, "failed-attempt record")
+    return moved
+
+
 # --------------------------------------------------------------------------- claim
 
-def _check_earlier(stage_id: str, scope_id: str, manifest_sha: str, unreadable: list) -> dict:
+def _check_earlier(stage_id: str, scope_id: str, manifest_sha: str, unreadable: list,
+                   retry_receipt: Optional[Path] = None) -> dict:
     """Scan this project's receipts: refuse any receipt of this scope in this
     stage or with this checkpoint manifest (under any stage), wherever it
     lies; return the receipts of the stage's other scope(s), by scope.
-    Unreadable files outside the fixed folder are appended to ``unreadable``."""
+    Unreadable files outside the fixed folder are appended to ``unreadable``.
+    ``retry_receipt``: the crashed attempt's receipt a checked technical retry
+    is about to move aside (not counted)."""
     blocking, earlier = [], {}
+    skip = Path(retry_receipt).resolve() if retry_receipt is not None else None
     for p, rec in project_receipts(unreadable):
+        if skip is not None and Path(p).resolve() == skip:
+            continue
         if rec.get("scope_id") == scope_id and (rec.get("stage_id") == stage_id
                                                 or rec.get("manifest_sha256") == manifest_sha):
             blocking.append(p)
@@ -397,7 +636,11 @@ def claim_scope_opening(*, stage_id: str, scope_id: str, approval_path, scope_co
                         job_id: Optional[str] = None, now: Optional[datetime] = None) -> dict:
     """Write one scope's one-time receipt (exclusive create) in the stage's
     fixed folder, and its staging folder. Call before any sealed value of
-    that scope is read.
+    that scope is read. Refuses if the fixed folder or the tracked ledger
+    shows the scope already opened in this stage (a checked technical retry
+    of a crashed attempt excepted: see the module notes). The ledger line of
+    the new receipt is added by :func:`append_ledger_entry` and committed
+    right after the launch.
 
     ``packages``: package name -> sha256 identity of every data package read;
     ``package_dirs``: package name -> its folder (the same names). The
@@ -406,7 +649,6 @@ def claim_scope_opening(*, stage_id: str, scope_id: str, approval_path, scope_co
     _check_stage(stage_id)
     _check_scope(scope_id)
     root = scope_root(stage_id, scope_id)
-    check_not_opened(stage_id, scope_id)
     if scope_contract.get("scope_id") != scope_id:
         raise SealedScopeOpeningError(f"scope {scope_id}: contract is for {scope_contract.get('scope_id')!r}")
     contract_sha = _checksum_ok(scope_contract, f"scope contract {scope_id}")
@@ -433,11 +675,27 @@ def claim_scope_opening(*, stage_id: str, scope_id: str, approval_path, scope_co
                 "manifest_sha256": manifest_sha, "scoring_procedure_sha256": proc_sha,
                 "expected_commit": checkout["head"], "packages": dict(sorted(packages.items()))}
     approval = load_approval(approval_path, expected=expected)
+    supersedes = approval.get("supersedes_receipt_sha256")
+    ledger_rows = read_ledger()
+    retry = None
+    if supersedes is None:
+        check_not_opened(stage_id, scope_id)
+    else:
+        retry = _check_technical_retry(root, stage_id=stage_id, scope_id=scope_id, supersedes=supersedes,
+                                       expected=expected)
+    superseded = set(_superseded_receipts().values()) | ({supersedes} if supersedes else set())
+    in_ledger = _ledger_blocking(ledger_rows, stage_id=stage_id, scope_id=scope_id, manifest_sha=manifest_sha,
+                                 superseded=superseded)
+    if in_ledger:
+        raise SealedScopeOpeningError(f"the opening ledger {LEDGER_REL} shows {scope_id} already opened for "
+                                      f"{stage_id} or with this checkpoint manifest: {in_ledger}; a second "
+                                      f"opening needs Omri's explicit decision")
 
     launch = {"scoring_procedure_sha256": proc_sha, "scoring_commit": proc["scoring_commit"],
               "threshold_method_sha256": proc["threshold_method_sha256"], "manifest_sha256": manifest_sha}
     unreadable: list = []
-    earlier_found = _check_earlier(stage_id, scope_id, manifest_sha, unreadable)
+    earlier_found = _check_earlier(stage_id, scope_id, manifest_sha, unreadable,
+                                   retry_receipt=None if retry is None else retry["receipt_path"])
     earlier = {sid: rec for sid, (_p, rec) in earlier_found.items()}
     diffs = _differences(launch, earlier)
     override = None
@@ -454,6 +712,14 @@ def claim_scope_opening(*, stage_id: str, scope_id: str, approval_path, scope_co
     elif override_decision_path is not None:
         raise SealedScopeOpeningError("an override decision file was given but nothing differs; drop it")
 
+    stamp = _now(now)
+    retry_record = None
+    if retry is not None:
+        moved = _move_failed_attempt(root, retry, stage_id=stage_id, scope_id=scope_id, supersedes=supersedes,
+                                     approval_path=approval_path, stamp=stamp)
+        retry_record = {"supersedes_receipt_sha256": supersedes, "failed_attempt_folder": retry["folder"].name,
+                        "attempt": retry["attempt"], "moved": moved,
+                        "checked_no_prediction_or_score_files": True}
     receipt = {
         "what": "one sealed scope opened once for this stage; every later claim of it refuses",
         "receipt_format": RECEIPT_FORMAT,
@@ -465,6 +731,7 @@ def claim_scope_opening(*, stage_id: str, scope_id: str, approval_path, scope_co
         "package_dirs": dirs,
         "scoring_files": dict(sorted(proc["scoring_files"].items())),
         "unreadable_files_skipped": unreadable,
+        "technical_retry": retry_record,
         "earlier_openings_same_stage": {sid: {k: rec.get(k) for k in ("claimed_at_utc", *CONSISTENCY_KEYS)}
                                         for sid, rec in sorted(earlier.items())},
         "override": None if override is None else {
@@ -477,7 +744,7 @@ def claim_scope_opening(*, stage_id: str, scope_id: str, approval_path, scope_co
         "n_evaluations": manifest.get("n_evaluations"),
         "host": socket.gethostname(),
         "job_id": job_id if job_id is not None else os.environ.get("SLURM_JOB_ID"),
-        "claimed_at_utc": _now(now),
+        "claimed_at_utc": stamp,
     }
     root.mkdir(parents=True, exist_ok=True)
     _exclusive_write(root / RECEIPT_NAME, receipt, "claim")

@@ -88,11 +88,14 @@ class Launch:
     """A temporary git project with scoring files, package folders, and a
     ready-to-claim launch per scope and stage."""
 
-    def __init__(self, tmp_path, monkeypatch):
+    def __init__(self, tmp_path, tmp_path_factory, monkeypatch):
         self.tmp = tmp_path
-        self.repo = make_git_project(tmp_path, {"src/scores.py": "def score(): return 1\n",
+        # short: a moved-aside attempt nests deep (Windows path limit)
+        self.repo = make_git_project(tmp_path_factory.mktemp("g"), {"src/scores.py": "def score(): return 1\n",
                                                 "src/events.py": "def events(): return 2\n",
-                                                "README.md": "synthetic\n"})
+                                                "README.md": "synthetic\n",
+                                                sealed.LEDGER_REL: "# synthetic ledger\n"
+                                                + "\t".join(sealed.LEDGER_COLUMNS) + "\n"})
         monkeypatch.setattr(sealed, "_PROJECT_ROOT", self.repo)
         self.head = _git(self.repo, "rev-parse", "HEAD")
         self.pkg_dirs = {}
@@ -117,6 +120,13 @@ class Launch:
         args.update(kw)
         return sealed.claim_scope_opening(**args)
 
+    def record(self, scope_id, *, stage_id="stage1", receipt_path=None):
+        """Append the receipt's ledger line and commit it (as after a launch)."""
+        line = sealed.append_ledger_entry(receipt_path or sealed.scope_root(stage_id, scope_id) / sealed.RECEIPT_NAME)
+        _git(self.repo, "commit", "-q", "-am", "ledger")
+        self.head = _git(self.repo, "rev-parse", "HEAD")
+        return line
+
     def table(self, scope_id):
         t = self.tmp / f"thresholds_{scope_id}.csv"
         t.write_text("basin,q2,q5\nsynthetic,1,2\n", encoding="utf-8")
@@ -135,8 +145,8 @@ class Launch:
 
 
 @pytest.fixture
-def L(tmp_path, monkeypatch):
-    return Launch(tmp_path, monkeypatch)
+def L(tmp_path, tmp_path_factory, monkeypatch):
+    return Launch(tmp_path, tmp_path_factory, monkeypatch)
 
 
 # --------------------------------------------------------------------------- scopes, stages, places
@@ -455,8 +465,8 @@ def test_a_lost_race_refuses(L, monkeypatch):
     monkeypatch.setattr(sealed, "check_not_opened", lambda stage_id, scope_id: None)
     real = sealed._check_earlier
 
-    def racing(*args):
-        out = real(*args)
+    def racing(*args, **kw):
+        out = real(*args, **kw)
         (root / sealed.RECEIPT_NAME).write_text("{}", encoding="utf-8")
         return out
 
@@ -574,3 +584,173 @@ def test_both_scopes_finalise_into_separate_reports(L):
     reports = {sid: sealed.scope_report("stage1", sid) for sid in sealed.SEALED_SCOPES}
     assert reports[WY]["folder"] != reports[HO]["folder"]
     assert all(r["files"] == ["report.json"] for r in reports.values())
+
+
+# --------------------------------------------------------------------------- tracked ledger (Q4 = both)
+
+def _away(L):
+    """Move every fixed folder outside .scratch_local (the receipts are gone
+    from the scan; only the tracked ledger still remembers the opening)."""
+    os.replace(sealed.stage_root("stage1").parent, L.tmp / "away")
+
+
+def test_the_ledger_must_exist_be_tracked_and_well_formed(L):
+    assert sealed.read_ledger() == []
+    led = sealed.ledger_path()
+    original = led.read_bytes()
+    led.unlink()
+    with pytest.raises(E, match="is missing"):
+        sealed.read_ledger()
+    led.write_bytes(original + b"wy2026_development\tstage1\tnot-a-sha\n")
+    with pytest.raises(E, match="entry 1"):
+        sealed.read_ledger()
+    led.write_bytes(b"scope\tstage\n")
+    with pytest.raises(E, match="no header"):
+        sealed.read_ledger()
+    led.write_bytes(original)
+    _git(L.repo, "rm", "-q", "--cached", sealed.LEDGER_REL)
+    _git(L.repo, "commit", "-q", "-m", "untrack the ledger")
+    L.head = _git(L.repo, "rev-parse", "HEAD")
+    with pytest.raises(E, match="not tracked"):
+        L.claim(WY)
+    assert not sealed.opening_state("stage1", WY)["receipt"]
+
+
+def test_a_ledger_line_blocks_even_when_no_receipt_is_left(L):
+    receipt = L.claim(WY)
+    line = L.record(WY)
+    cells = line.split("\t")
+    assert cells == [WY, "stage1", L.manifest["checksum_sha256"], receipt["claimed_at_utc"],
+                     sha256_path(sealed.scope_root("stage1", WY) / sealed.RECEIPT_NAME), "opening", "-"]
+    assert sealed.read_ledger() == [dict(zip(sealed.LEDGER_COLUMNS, cells))]
+    _away(L)
+    assert sealed.find_existing_openings() == []
+    with pytest.raises(E, match="opening ledger .* shows wy2026_development already opened"):
+        L.claim(WY)
+    with pytest.raises(E, match="opening ledger"):  # same manifest under another stage
+        L.claim(WY, stage_id="stage2", scoring_procedure=_procedure(stage_id="stage2"))
+    assert not sealed.stage_root("stage1").exists() and not sealed.stage_root("stage2").exists()
+    L.claim(HO)  # the other scope is not blocked
+    L.claim(WY, stage_id="stage2", scoring_procedure=_procedure(stage_id="stage2"), manifest=_manifest(5))
+
+
+def test_append_refuses_a_loose_copy_a_duplicate_or_a_second_opening(L, tmp_path):
+    L.claim(WY)
+    rpath = sealed.scope_root("stage1", WY) / sealed.RECEIPT_NAME
+    rec = json.loads(rpath.read_text(encoding="utf-8"))
+    loose = tmp_path / "loose.json"
+    loose.write_text(json.dumps(rec), encoding="utf-8")  # same content, not the claim's bytes
+    with pytest.raises(E, match="not the bytes the claim wrote"):
+        sealed.append_ledger_entry(loose)
+    copy = tmp_path / "copy.json"
+    shutil.copyfile(rpath, copy)  # as fetched from Moriah
+    L.record(WY, receipt_path=copy)
+    before = sealed.ledger_path().read_bytes()
+    with pytest.raises(E, match="already in the ledger"):
+        sealed.append_ledger_entry(copy)
+    second = tmp_path / "second.json"
+    second.write_bytes(sealed._dump({**rec, "claimed_at_utc": "2026-12-16T10:00:00Z"}))
+    with pytest.raises(E, match="already shows"):
+        sealed.append_ledger_entry(second)
+    other_stage = tmp_path / "other_stage.json"
+    other_stage.write_bytes(sealed._dump({**rec, "stage_id": "stage2"}))  # same manifest
+    with pytest.raises(E, match="already shows"):
+        sealed.append_ledger_entry(other_stage)
+    assert sealed.ledger_path().read_bytes() == before
+
+
+# --------------------------------------------------------------------------- checked technical retry (Q5)
+
+def _crash(L):
+    """A claim that crashed before any prediction: thresholds frozen, a run
+    folder with its config only. Returns the receipt's sha256."""
+    L.claim(WY)
+    sealed.freeze_scope_thresholds("stage1", WY, table_path=L.table(WY))
+    cfg = sealed.scope_staging_dir("stage1", WY) / "d" / "r" / "config.yml"
+    cfg.parent.mkdir(parents=True)
+    cfg.write_text("synthetic: true\n", encoding="utf-8")
+    return sha256_path(sealed.scope_root("stage1", WY) / sealed.RECEIPT_NAME)
+
+
+def test_a_checked_retry_moves_the_crashed_attempt_aside_and_is_recorded(L):
+    old_sha = _crash(L)
+    L.record(WY)
+    root = sealed.scope_root("stage1", WY)
+    with pytest.raises(E, match="already opened"):  # a plain relaunch still refuses
+        L.claim(WY)
+    receipt = L.claim(WY, approval_override={"supersedes_receipt_sha256": old_sha})
+    failed = root / (sealed.FAILED_PREFIX + "01")
+    assert receipt["technical_retry"] == {
+        "supersedes_receipt_sha256": old_sha, "failed_attempt_folder": failed.name, "attempt": 1,
+        "moved": [sealed.STAGING_NAME, sealed.THRESHOLDS_NAME, sealed.RECEIPT_NAME],
+        "checked_no_prediction_or_score_files": True}
+    assert sha256_path(failed / sealed.RECEIPT_NAME) == old_sha
+    assert (failed / sealed.STAGING_NAME / "d" / "r" / "config.yml").is_file()
+    rec = json.loads((failed / sealed.FAILED_RECORD_NAME).read_text(encoding="utf-8"))
+    assert rec["receipt_sha256"] == old_sha and rec["attempt"] == 1 and rec["stage_id"] == "stage1"
+    assert sealed.opening_state("stage1", WY) == {"receipt": True, "thresholds": False, "staging": True,
+                                                  "final": False, "failed_attempts": [failed.name]}
+    assert sealed.find_existing_openings(scope_id=WY) == [(root / sealed.RECEIPT_NAME).as_posix()]
+    line = L.record(WY)
+    assert line.split("\t")[5:] == ["technical_retry", old_sha]
+    rows = sealed.read_ledger()
+    assert [r["kind"] for r in rows] == ["opening", "technical_retry"]
+    blocking = sealed._ledger_blocking(rows, stage_id="stage1", scope_id=WY,
+                                       manifest_sha=L.manifest["checksum_sha256"])
+    assert [r["kind"] for r in blocking] == ["technical_retry"]
+    with pytest.raises(E, match="already opened"):
+        L.claim(WY)
+    assert L.claim(HO)["earlier_openings_same_stage"][WY]["claimed_at_utc"] == receipt["claimed_at_utc"]
+    # the retry crashes too: a second checked retry is attempt 02
+    sha2 = sha256_path(root / sealed.RECEIPT_NAME)
+    third = L.claim(WY, approval_override={"supersedes_receipt_sha256": sha2})
+    assert third["technical_retry"]["attempt"] == 2 and (root / (sealed.FAILED_PREFIX + "02")).is_dir()
+    L.record(WY)
+    sealed.freeze_scope_thresholds("stage1", WY, table_path=L.table(WY))
+
+
+@pytest.mark.parametrize("case", ["prediction_file", "file_under_test", "score_file", "scoring_record",
+                                  "finalised", "wrong_sha", "other_manifest", "no_receipt"])
+def test_a_retry_refuses_unless_the_crash_left_nothing_and_moves_nothing(L, case):
+    if case == "no_receipt":
+        with pytest.raises(E, match="none found"):
+            L.claim(WY, approval_override={"supersedes_receipt_sha256": "0" * 64})
+        assert not sealed.scope_root("stage1", WY).exists()
+        return
+    sha = _crash(L)
+    root = sealed.scope_root("stage1", WY)
+    staging = root / sealed.STAGING_NAME
+    kw, match = {}, "second opening, which needs its own logged decision"
+    if case == "prediction_file":
+        (staging / "d" / "r" / sealed.PREDICTION_FILE_NAME).write_bytes(b"synthetic")
+    elif case == "file_under_test":
+        f = staging / "d" / "r" / "test" / "e1" / "x.p"
+        f.parent.mkdir(parents=True)
+        f.write_bytes(b"synthetic")
+    elif case == "score_file":
+        f = root / "stray" / "WY_Scores.csv"
+        f.parent.mkdir()
+        f.write_bytes(b"synthetic")
+    elif case == "scoring_record":
+        L.verify(WY)
+    elif case == "finalised":
+        f = staging / "report.json"
+        f.write_text("{}", encoding="utf-8")
+        shutil.rmtree(staging / "d")
+        sealed.finalise_scope_opening("stage1", WY, outputs={"report.json": sha256_path(f)})
+        match = "finalised"
+    elif case == "wrong_sha":
+        sha, match = "0" * 64, "has sha256"
+    elif case == "other_manifest":
+        kw, match = {"manifest": _manifest(5)}, "manifest_sha256 differs"
+    state = sealed.opening_state("stage1", WY)
+    with pytest.raises(E, match=match):
+        L.claim(WY, approval_override={"supersedes_receipt_sha256": sha}, **kw)
+    assert sealed.opening_state("stage1", WY) == state and state["failed_attempts"] == []
+    assert not list(root.glob(sealed.FAILED_PREFIX + "*"))
+
+
+def test_a_retry_approval_must_name_a_sha256(L):
+    L.claim(WY)
+    with pytest.raises(E, match="supersedes_receipt_sha256 is not a sha256"):
+        L.claim(WY, approval_override={"supersedes_receipt_sha256": "abc"})
