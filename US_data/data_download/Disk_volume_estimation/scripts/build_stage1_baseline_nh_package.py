@@ -81,6 +81,15 @@ def _parse_args(argv=None) -> argparse.Namespace:
     parser.add_argument("--overwrite", action="store_true", help="Allow replacing an existing package/evidence dir.")
     parser.add_argument("--write-qc-csv", action="store_true", help="Also export per-basin QC CSVs to --evidence-root.")
     parser.add_argument("--dry-run", action="store_true", help="Validate and build in a temp dir but do not promote.")
+    parser.add_argument(
+        "--sealed-basin-ids-file",
+        default=None,
+        help=(
+            "Optional text file (one basin ID per line) of package members whose values must not "
+            "leave the package, e.g. the spatial-holdout basins: no QC CSV is written for them and a "
+            "failure on one of them is reported without details. Must be a subset of --basin-ids-file."
+        ),
+    )
     return parser.parse_args(argv)
 
 
@@ -93,6 +102,11 @@ def main(argv=None) -> int:
     expected_index = derive_expected_index_from_policy(policy)
 
     basin_ids = read_basin_ids_file(args.basin_ids_file)
+    sealed_basin_ids = (
+        read_basin_ids_file(args.sealed_basin_ids_file) if args.sealed_basin_ids_file is not None else []
+    )
+    if args.sealed_basin_ids_file is not None and not sealed_basin_ids:
+        raise SystemExit(f"--sealed-basin-ids-file lists no basin: {args.sealed_basin_ids_file}")
 
     static_matrix, model_input_columns, static_column_manifest = load_static_matrix(
         args.static_attributes_parquet, args.static_column_manifest
@@ -155,6 +169,7 @@ def main(argv=None) -> int:
         basin_selection_provenance={"basin_ids_file": str(Path(args.basin_ids_file))},
         gap_inventory_provenance={"gap_inventory_csv": str(Path(args.gap_inventory_csv))},
         package_netcdf_schema=package_netcdf_schema,
+        sealed_basin_ids=sealed_basin_ids,
     )
 
     print(
@@ -163,6 +178,8 @@ def main(argv=None) -> int:
     )
     if result.evidence_root is not None:
         print(f"QC evidence written to: {result.evidence_root}")
+    if sealed_basin_ids:
+        print(f"Sealed basins (built, no QC CSV): {len(sealed_basin_ids)}")
     return 0
 
 

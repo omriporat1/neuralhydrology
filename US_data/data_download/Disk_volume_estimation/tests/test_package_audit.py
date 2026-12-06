@@ -125,6 +125,7 @@ def _build_package(
     static_values=None,
     write_qc_csv=False,
     package_netcdf_schema=None,
+    sealed_basin_ids=None,
 ):
     idx = idx if idx is not None else _hourly_index()
     forcing_root, qobs_root, area_csv = _write_source_tree(tmp_path, idx)
@@ -175,6 +176,8 @@ def _build_package(
     )
     if package_netcdf_schema is not None:
         build_kwargs["package_netcdf_schema"] = package_netcdf_schema
+    if sealed_basin_ids is not None:
+        build_kwargs["sealed_basin_ids"] = sealed_basin_ids
     result = build_compact_scientific_package(**build_kwargs)
 
     policy = {

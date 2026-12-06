@@ -89,7 +89,7 @@ def _build(tmp_path, *, basin_ids=BASIN_IDS, n=10, evidence=True, write_qc_csv=F
            forbidden_static_columns=None, static_model_input_columns=None, policy=None,
            static_column_manifest=None, gap_product_scope=None, static_attributes_provenance=None,
            prepared_static_attributes_provenance=None, static_preparation_manifest=None,
-           package_netcdf_schema=None):
+           package_netcdf_schema=None, sealed_basin_ids=None):
     idx = expected_index if expected_index is not None else _hourly_index(n)
     kwargs = dict(
         basin_ids=basin_ids,
@@ -116,6 +116,8 @@ def _build(tmp_path, *, basin_ids=BASIN_IDS, n=10, evidence=True, write_qc_csv=F
         kwargs["forbidden_static_columns"] = forbidden_static_columns
     if package_netcdf_schema is not None:
         kwargs["package_netcdf_schema"] = package_netcdf_schema
+    if sealed_basin_ids is not None:
+        kwargs["sealed_basin_ids"] = sealed_basin_ids
     return build_compact_scientific_package(**kwargs)
 
 

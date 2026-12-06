@@ -32,6 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.baseline.package_audit import (  # noqa: E402
     PackageAuditError,
+    read_basin_ids_independent,
     run_audit,
     run_preflight,
     write_audit_outputs,
@@ -75,6 +76,15 @@ def _parse_args(argv=None) -> argparse.Namespace:
         "--build-git-commit",
         default=None,
         help="Git commit of the package-builder code that produced --package-root (bound into the audit manifest).",
+    )
+    parser.add_argument(
+        "--sealed-basin-ids-file",
+        default=None,
+        help=(
+            "Optional (--mode full): accepted basins whose values must not leave the package, e.g. the "
+            "spatial-holdout basins. They get the same checks, but the outputs keep only pass/fail and "
+            "per-basin sha256; no QC CSV is expected or opened for them."
+        ),
     )
     return parser.parse_args(argv)
 
@@ -130,6 +140,11 @@ def main(argv=None) -> int:
             )
             diagnostics["audit_manifest"] = None
         else:
+            sealed_basin_ids = None
+            if args.sealed_basin_ids_file is not None:
+                sealed_basin_ids = read_basin_ids_independent(args.sealed_basin_ids_file)
+                if not sealed_basin_ids:
+                    raise PackageAuditError(f"--sealed-basin-ids-file lists no basin: {args.sealed_basin_ids_file}")
             audit_command = " ".join(["audit_stage1_compact_scientific_package.py"] + (argv if argv is not None else sys.argv[1:]))
             report, diagnostics = run_audit(
                 package_root=args.package_root,
@@ -147,6 +162,7 @@ def main(argv=None) -> int:
                 qc_evidence_root=args.qc_evidence_root,
                 build_git_commit=args.build_git_commit,
                 audit_command=audit_command,
+                sealed_basin_ids=sealed_basin_ids,
             )
     except PackageAuditError as exc:
         print(f"audit could not run: {exc}", file=sys.stderr)
@@ -160,6 +176,10 @@ def main(argv=None) -> int:
     print(f"Audit ({args.mode}) status: {report.status}")
     print(f"errors={report.error_count} warnings={report.warning_count} ok={report.ok_count}")
     print(f"Outputs written to: {written['audit_results.json'].parent}")
+    sealed_summary = diagnostics.get("sealed_basins") or {}
+    if sealed_summary:
+        n_passed = sum(1 for entry in sealed_summary.values() if entry["passed"])
+        print(f"Sealed basins: {n_passed}/{len(sealed_summary)} passed (pass/fail and sha256 only)")
     if report.error_count:
         print("Failed checks:", file=sys.stderr)
         for msg in report.failed_messages():

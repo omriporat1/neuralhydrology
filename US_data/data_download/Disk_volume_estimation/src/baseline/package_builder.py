@@ -15,6 +15,13 @@ Two physically separate output trees:
   ``build_summary.json``) for human QC only, never read back into package
   construction and never referenced as an authoritative or training input.
 
+Sealed basins (``sealed_basin_ids``, e.g. the spatial-holdout basins; Omri,
+2026-12-06): they are built into the package exactly like every other basin,
+but no QC CSV copy of their values is written to the evidence tree, and a
+failure while building one of them is reported without the underlying
+message (which could quote a value). The evidence manifest lists their ids
+only.
+
 Source loading is abstracted behind :class:`BasinSourceTables` and an
 injectable ``load_basin_source`` callback (basin_id -> BasinSourceTables) so
 this module has no hard-coded remote (h2o/Moriah), username, or Windows
@@ -720,7 +727,33 @@ def _write_run_provenance(tmp_package_dir: Path, manifest: dict, *, dry_run: boo
     )
 
 
-def _write_evidence_manifests(tmp_evidence_dir: Path, qc_csv_entries: dict, *, package_schema: str) -> None:
+def _validate_sealed_basin_ids(sealed_basin_ids: Sequence[str], validated_basin_ids: tuple) -> frozenset:
+    """Sealed ids must be canonical, unique and a subset of the package's own
+    membership; an empty sequence means no sealed basin (historical behaviour)."""
+    if isinstance(sealed_basin_ids, str) or not isinstance(sealed_basin_ids, (list, tuple, set, frozenset)):
+        raise PackageBuilderError(
+            f"sealed_basin_ids must be a list/tuple/set, got {type(sealed_basin_ids)!r}"
+        )
+    if len(sealed_basin_ids) == 0:
+        return frozenset()
+    if not all(isinstance(b, str) for b in sealed_basin_ids):
+        raise PackageBuilderError("sealed basin ids must be strings")
+    validated = _validate_basin_id_list(sorted(sealed_basin_ids))
+    outside = sorted(set(validated) - set(validated_basin_ids))
+    if outside:
+        raise PackageBuilderError(
+            f"{len(outside)} sealed basin id(s) are not package members, e.g. {outside[:5]}"
+        )
+    return frozenset(validated)
+
+
+def _write_evidence_manifests(
+    tmp_evidence_dir: Path,
+    qc_csv_entries: dict,
+    *,
+    package_schema: str,
+    sealed_basin_ids: frozenset = frozenset(),
+) -> None:
     csv_manifest = {
         "role": QC_CSV_ROLE,
         "authoritative": False,
@@ -730,6 +763,9 @@ def _write_evidence_manifests(tmp_evidence_dir: Path, qc_csv_entries: dict, *, p
         "basin_count": len(qc_csv_entries),
         "files": qc_csv_entries,
     }
+    if sealed_basin_ids:
+        csv_manifest["sealed_basin_ids_without_qc_csv"] = sorted(sealed_basin_ids)
+        csv_manifest["sealed_basin_count"] = len(sealed_basin_ids)
     (tmp_evidence_dir / "csv_manifest.json").write_text(
         json.dumps(csv_manifest, indent=2, sort_keys=True), encoding="utf-8"
     )
@@ -738,6 +774,8 @@ def _write_evidence_manifests(tmp_evidence_dir: Path, qc_csv_entries: dict, *, p
         "basin_count": len(qc_csv_entries),
         "created_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
+    if sealed_basin_ids:
+        build_summary["sealed_basin_count_without_qc_csv"] = len(sealed_basin_ids)
     (tmp_evidence_dir / "build_summary.json").write_text(
         json.dumps(build_summary, indent=2, sort_keys=True), encoding="utf-8"
     )
@@ -831,6 +869,7 @@ def build_compact_scientific_package(
     basin_selection_provenance: dict | None = None,
     gap_inventory_provenance: dict | None = None,
     package_netcdf_schema: PackageNetCDFSchema = DEFAULT_PACKAGE_NETCDF_SCHEMA,
+    sealed_basin_ids: Sequence[str] = (),
 ) -> PackageBuildResult:
     """Build one Stage 1 Compact Scientific Package from already-loaded or
     injectable-loader-backed per-basin inputs.
@@ -902,6 +941,11 @@ def build_compact_scientific_package(
     dry_run: run every validation and build step (including a full
         into-temp-directory build) but never promote; temp directories are
         always cleaned up.
+    sealed_basin_ids: package members whose values must not leave the
+        package (e.g. the spatial-holdout basins). They are built and
+        validated like every other basin, but get no QC CSV in the evidence
+        tree, and a failure on one of them is raised without the underlying
+        message. Must be a subset of ``basin_ids``. Default: none.
     """
     package_root = Path(output_package_root)
     evidence_root_path = Path(evidence_root) if evidence_root is not None else None
@@ -914,6 +958,7 @@ def build_compact_scientific_package(
         raise PackageBuilderError("write_qc_csv=True requires an evidence_root")
 
     validated_basin_ids = _validate_basin_id_list(basin_ids)
+    sealed = _validate_sealed_basin_ids(sealed_basin_ids, validated_basin_ids)
     ordered_static_attributes = _validate_static_attributes(
         static_attributes, validated_basin_ids, static_model_input_columns, forbidden_static_columns
     )
@@ -975,9 +1020,16 @@ def build_compact_scientific_package(
                 validate_basin_netcdf_file(nc_path, table, basin_id, schema=package_netcdf_schema)
                 per_basin_files.append((basin_id, nc_relative, nc_path))
 
-                if write_qc_csv:
+                if write_qc_csv and basin_id not in sealed:
                     qc_csv_entries[basin_id] = _write_and_verify_qc_csv(table, basin_id, tmp_evidence_dir)
             except Exception as exc:
+                if basin_id in sealed:
+                    # Deliberately drop the message and the chained traceback:
+                    # a validation message can quote a sealed value.
+                    raise PackageBuilderError(
+                        f"sealed basin {basin_id!r} failed package build "
+                        f"({type(exc).__name__}; details withheld for a sealed basin)"
+                    ) from None
                 raise PackageBuilderError(f"basin {basin_id!r} failed package build: {exc}") from exc
 
         attrs_path = _write_attributes_csv(tmp_package_dir, ordered_static_attributes)
@@ -1006,7 +1058,9 @@ def build_compact_scientific_package(
         _write_run_provenance(tmp_package_dir, manifest, dry_run=dry_run)
 
         if write_qc_csv:
-            _write_evidence_manifests(tmp_evidence_dir, qc_csv_entries, package_schema=SCHEMA_NAME)
+            _write_evidence_manifests(
+                tmp_evidence_dir, qc_csv_entries, package_schema=SCHEMA_NAME, sealed_basin_ids=sealed
+            )
 
         # Package self-validation before promotion: membership, file
         # presence, and checksum agreement (independent of the future
@@ -1025,11 +1079,15 @@ def build_compact_scientific_package(
             if sha256_of(abs_path) != entry["sha256"]:
                 raise PackageBuilderError(f"checksum mismatch before promotion: {rel_path}")
         if write_qc_csv:
-            csv_files = sorted((tmp_evidence_dir / "csv_inspection").glob("*.csv"))
-            if len(csv_files) != len(validated_basin_ids):
+            csv_dir = tmp_evidence_dir / "csv_inspection"
+            csv_names = {p.name for p in csv_dir.glob("*.csv")} if csv_dir.is_dir() else set()
+            expected_csv_names = {f"{b}.csv" for b in validated_basin_ids if b not in sealed}
+            if csv_names & {f"{b}.csv" for b in sealed}:
+                raise PackageBuilderError("a QC CSV exists for a sealed basin before promotion")
+            if csv_names != expected_csv_names:
                 raise PackageBuilderError(
                     f"QC CSV count mismatch before promotion: expected "
-                    f"{len(validated_basin_ids)}, got {len(csv_files)}"
+                    f"{len(expected_csv_names)}, got {len(csv_names)}"
                 )
 
         if dry_run:

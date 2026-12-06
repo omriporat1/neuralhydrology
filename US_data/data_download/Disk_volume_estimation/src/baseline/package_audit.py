@@ -383,6 +383,72 @@ class AuditReport:
 
 
 # ---------------------------------------------------------------------------
+# Sealed basins (Omri, 2026-12-06): pass/fail and hashes only
+# ---------------------------------------------------------------------------
+
+SEALED_DETAILS_WITHHELD = "sealed basin: pass/fail only, details withheld"
+
+
+@dataclass
+class RedactedNumericCheckResult:
+    """A numeric check of a sealed basin: only the outcome and the configured
+    tolerances are kept; counts and differences are dropped."""
+
+    check_id: str
+    rtol: float
+    atol: float
+    passed: bool
+
+    def as_dict(self) -> dict:
+        return {
+            "check_id": self.check_id,
+            "compared_count": None,
+            "nan_mismatch_count": None,
+            "finite_mismatch_count": None,
+            "max_abs_diff": None,
+            "max_rel_diff": None,
+            "rtol": self.rtol,
+            "atol": self.atol,
+            "passed": self.passed,
+            "sealed": True,
+        }
+
+
+def validate_sealed_basin_ids_independent(sealed_basin_ids, accepted_basin_ids: Sequence[str]) -> frozenset:
+    """Sealed ids must be unique strings and a subset of the accepted basins."""
+    if sealed_basin_ids is None:
+        return frozenset()
+    if isinstance(sealed_basin_ids, str) or not isinstance(sealed_basin_ids, (list, tuple, set, frozenset)):
+        raise PackageAuditError(f"sealed_basin_ids must be a list/tuple/set, got {type(sealed_basin_ids)!r}")
+    sealed_list = list(sealed_basin_ids)
+    if not all(isinstance(b, str) and b and b == b.strip() for b in sealed_list):
+        raise PackageAuditError("sealed basin ids must be non-empty strings without surrounding whitespace")
+    if len(set(sealed_list)) != len(sealed_list):
+        raise PackageAuditError("sealed basin ids contain duplicates")
+    outside = sorted(set(sealed_list) - set(accepted_basin_ids))
+    if outside:
+        raise PackageAuditError(
+            f"{len(outside)} sealed basin id(s) are not accepted package members, e.g. {outside[:5]}"
+        )
+    return frozenset(sealed_list)
+
+
+def fold_sealed_basin_report(report: AuditReport, scratch: AuditReport) -> bool:
+    """Copy a sealed basin's checks into ``report`` with every message
+    replaced and every numeric result reduced to pass/fail. Returns whether
+    the sealed basin passed all of its checks."""
+    for record in scratch.records:
+        report.records.append(CheckRecord(record.severity, record.check_id, SEALED_DETAILS_WITHHELD))
+    for result in scratch.numeric_results:
+        report.numeric_results.append(
+            RedactedNumericCheckResult(
+                check_id=result.check_id, rtol=result.rtol, atol=result.atol, passed=bool(result.passed)
+            )
+        )
+    return scratch.error_count == 0
+
+
+# ---------------------------------------------------------------------------
 # Generic, self-contained helpers
 # ---------------------------------------------------------------------------
 
@@ -1741,17 +1807,54 @@ def audit_qc_csv(
     package_root: Path,
     qc_evidence_root: Path,
     accepted_basin_ids: Sequence[str],
-) -> None:
+    sealed_basin_ids: frozenset = frozenset(),
+) -> dict:
+    """Cross-check the non-authoritative QC CSV evidence against the package.
+
+    Sealed basins must have no QC CSV (a sealed CSV that exists is an error
+    and is never opened), and the evidence manifest must declare exactly the
+    sealed set. Returns ``{sealed basin id: True if it has no QC CSV}``.
+    """
+    sealed_basin_ids = frozenset(sealed_basin_ids)
+    sealed_no_csv = {basin_id: True for basin_id in sorted(sealed_basin_ids)}
+    unsealed_basin_ids = [b for b in accepted_basin_ids if b not in sealed_basin_ids]
     manifest_path = qc_evidence_root / "csv_manifest.json"
+    csv_inspection_dir = qc_evidence_root / "csv_inspection"
+    for basin_id in sorted(sealed_basin_ids):
+        if (csv_inspection_dir / f"{basin_id}.csv").exists():
+            sealed_no_csv[basin_id] = False
+    present_sealed = sorted(b for b, ok in sealed_no_csv.items() if not ok)
+    if sealed_basin_ids:
+        if present_sealed:
+            report.error(
+                "qc_csv_absent_for_sealed_basins",
+                f"{len(present_sealed)} sealed basin(s) have a QC CSV (not opened): {present_sealed[:10]}",
+            )
+        else:
+            report.ok("qc_csv_absent_for_sealed_basins", str(len(sealed_basin_ids)))
+
     if not manifest_path.is_file():
         report.error("qc_csv_manifest_present", f"not found: {manifest_path}")
-        return
+        return sealed_no_csv
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         report.error("qc_csv_manifest_present", str(exc))
-        return
+        return sealed_no_csv
     report.ok("qc_csv_manifest_present")
+
+    declared_sealed = manifest.get("sealed_basin_ids_without_qc_csv", [])
+    declared_sealed_set = set(declared_sealed) if isinstance(declared_sealed, list) else None
+    if declared_sealed_set == set(sealed_basin_ids):
+        if sealed_basin_ids:
+            report.ok("qc_csv_manifest_declares_sealed_basins", str(len(sealed_basin_ids)))
+    else:
+        report.error(
+            "qc_csv_manifest_declares_sealed_basins",
+            "csv_manifest.json sealed_basin_ids_without_qc_csv does not equal the audited sealed set "
+            f"(declared={0 if declared_sealed_set is None else len(declared_sealed_set)}, "
+            f"audited={len(sealed_basin_ids)})",
+        )
 
     for field in ("authoritative", "usable_for_training", "usable_for_package_reconstruction"):
         if manifest.get(field, True) is False:
@@ -1761,7 +1864,7 @@ def audit_qc_csv(
 
     files_entry = manifest.get("files", {}) if isinstance(manifest.get("files"), dict) else {}
     manifest_basin_ids = set(files_entry.keys())
-    accepted_set = set(accepted_basin_ids)
+    accepted_set = set(unsealed_basin_ids)
     if manifest_basin_ids == accepted_set:
         report.ok("qc_csv_manifest_basin_membership", str(len(manifest_basin_ids)))
     else:
@@ -1779,13 +1882,12 @@ def audit_qc_csv(
             f"basin_count={declared_count}, len(files)={len(manifest_basin_ids)}",
         )
 
-    csv_inspection_dir = qc_evidence_root / "csv_inspection"
     actual_csv_names = (
         {p.name for p in csv_inspection_dir.iterdir() if p.is_file() and p.suffix == ".csv"}
         if csv_inspection_dir.is_dir()
         else set()
     )
-    expected_csv_names = {f"{basin_id}.csv" for basin_id in accepted_basin_ids}
+    expected_csv_names = {f"{basin_id}.csv" for basin_id in unsealed_basin_ids}
     if actual_csv_names == expected_csv_names:
         report.ok("qc_csv_exact_file_membership", str(len(actual_csv_names)))
     else:
@@ -1796,7 +1898,9 @@ def audit_qc_csv(
 
     per_file_mismatches = []
     missing = []
-    for basin_id in accepted_basin_ids:
+    # Sealed basins are never opened here: their CSV must not exist, and the
+    # package file is audited (pass/fail only) by audit_basin_netcdf.
+    for basin_id in unsealed_basin_ids:
         csv_path = qc_evidence_root / "csv_inspection" / f"{basin_id}.csv"
         nc_path = package_root / "time_series" / f"{basin_id}.nc"
         entry = files_entry.get(basin_id)
@@ -1850,7 +1954,8 @@ def audit_qc_csv(
             f"{len(per_file_mismatches)} mismatch(es), e.g. {per_file_mismatches[:10]}",
         )
     else:
-        report.ok("qc_csv_manifest_entry_matches_disk", str(len(accepted_basin_ids)))
+        report.ok("qc_csv_manifest_entry_matches_disk", str(len(unsealed_basin_ids)))
+    return sealed_no_csv
 
 
 # ---------------------------------------------------------------------------
@@ -2041,8 +2146,16 @@ def run_audit(
     audit_command: str = "",
     dev_allow_missing_evidence: bool = False,
     auditor_repo_root=None,
+    sealed_basin_ids=None,
 ) -> tuple:
     """Run the full independent Gate 4 audit against a real package + sources.
+
+    ``sealed_basin_ids`` (Omri, 2026-12-06): accepted basins whose values must
+    not leave the package (e.g. the spatial-holdout basins). They are audited
+    by exactly the same checks, but the report keeps only each check's
+    pass/fail (messages replaced, numeric counts and differences dropped),
+    no QC CSV is expected or opened for them, and ``diagnostics["sealed_basins"]``
+    carries one pass/fail and the package/source sha256 per sealed basin.
 
     ``imputation_manifest_path``, ``imputed_value_mask_path``, and
     ``qc_evidence_root`` are mandatory for a canonical full audit: a real
@@ -2088,6 +2201,8 @@ def run_audit(
     check_package_layout(report, package_root)
 
     accepted_basin_ids = read_basin_ids_independent(basin_selection_path)
+    sealed = validate_sealed_basin_ids_independent(sealed_basin_ids, accepted_basin_ids)
+    sealed_passed = {basin_id: True for basin_id in sorted(sealed)}
     package_basin_ids = check_basin_membership(report, package_root, accepted_basin_ids)
     check_exact_package_layout(report, package_root, accepted_basin_ids)
 
@@ -2119,19 +2234,33 @@ def run_audit(
         nc_path = package_root / "time_series" / f"{basin_id}.nc"
         if basin_id not in area_by_basin:
             report.error(f"area_available[{basin_id}]", "no DRAIN_SQKM area found in area source")
+            if basin_id in sealed:
+                sealed_passed[basin_id] = False
             continue
-        identity = audit_basin_netcdf(
-            report,
-            basin_id=basin_id,
-            nc_path=nc_path,
-            expected_index=expected_index,
-            forcing_root=forcing_root,
-            qobs_root=qobs_root,
-            area_km2=area_by_basin[basin_id],
-            package_float32_rtol=package_float32_rtol,
-            expected_schema=expected_schema_from_manifest,
-            expected_schema_from_provenance=expected_schema_from_provenance,
-        )
+        # A sealed basin is audited into its own report, then folded into the
+        # main report with pass/fail only (no messages, counts or differences).
+        basin_report = AuditReport() if basin_id in sealed else report
+        try:
+            identity = audit_basin_netcdf(
+                basin_report,
+                basin_id=basin_id,
+                nc_path=nc_path,
+                expected_index=expected_index,
+                forcing_root=forcing_root,
+                qobs_root=qobs_root,
+                area_km2=area_by_basin[basin_id],
+                package_float32_rtol=package_float32_rtol,
+                expected_schema=expected_schema_from_manifest,
+                expected_schema_from_provenance=expected_schema_from_provenance,
+            )
+        except Exception as exc:
+            if basin_id not in sealed:
+                raise
+            # The exception text could quote a sealed value: keep the type only.
+            basin_report.error(f"netcdf_audit_completed[{basin_id}]", type(exc).__name__)
+            identity = None
+        if basin_id in sealed:
+            sealed_passed[basin_id] = fold_sealed_basin_report(report, basin_report)
         if identity is not None:
             disk_schema_identities.append(identity)
 
@@ -2172,12 +2301,16 @@ def run_audit(
     )
 
     if qc_evidence_root is not None:
-        audit_qc_csv(
+        sealed_no_csv = audit_qc_csv(
             report,
             package_root=package_root,
             qc_evidence_root=Path(qc_evidence_root),
             accepted_basin_ids=accepted_basin_ids,
+            sealed_basin_ids=sealed,
         )
+        for basin_id, no_csv in sealed_no_csv.items():
+            if not no_csv:
+                sealed_passed[basin_id] = False
     else:
         report.warn("qc_csv_cross_check", "no QC evidence root supplied; check skipped")
 
@@ -2225,6 +2358,16 @@ def run_audit(
         "numeric_results": [r.as_dict() for r in report.numeric_results],
         "audit_manifest": audit_manifest,
     }
+    if sealed:
+        diagnostics["sealed_basins"] = {
+            basin_id: {
+                "passed": sealed_passed[basin_id],
+                "netcdf_sha256": package_artifact_checksums.get(f"time_series/{basin_id}.nc"),
+                "forcing_source_sha256": forcing_source_checksums.get(basin_id),
+                "qobs_source_sha256": qobs_source_checksums.get(basin_id),
+            }
+            for basin_id in sorted(sealed)
+        }
     return report, diagnostics
 
 
@@ -2252,6 +2395,8 @@ def write_audit_outputs(out_dir, report: AuditReport, diagnostics: dict, *, over
         "numeric_results": diagnostics.get("numeric_results", []),
         "failed_checks": report.failed_messages(),
     }
+    if diagnostics.get("sealed_basins"):
+        results["sealed_basins"] = diagnostics["sealed_basins"]
     results_path = out_dir / "audit_results.json"
     results_path.write_text(json.dumps(results, indent=2, default=str), encoding="utf-8")
 
