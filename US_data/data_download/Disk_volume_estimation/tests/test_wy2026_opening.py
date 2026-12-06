@@ -299,6 +299,7 @@ class Opening:
         self.tmp = tmp_path
         self.repo = tmp_path_factory.mktemp("g") / "p"  # short: the fixed folders nest deep
         for rel, text in {"src/scores.py": "def score(): return 1\n", "src/events.py": "def ev(): return 2\n",
+                          **{rel: f"# synthetic stand-in for {rel}\n" for rel in sealed.MIN_SCORING_FILES},
                           sealed.LEDGER_REL: "\t".join(sealed.LEDGER_COLUMNS) + "\n"}.items():
             (self.repo / rel).parent.mkdir(parents=True, exist_ok=True)
             (self.repo / rel).write_bytes(text.encode("utf-8"))

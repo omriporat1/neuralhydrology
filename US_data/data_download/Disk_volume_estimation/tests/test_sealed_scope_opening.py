@@ -25,6 +25,8 @@ PKG = {"pkg_v003": "b" * 64, "pkg_v002": "c" * 64}
 WY, HO = sealed.SEALED_SCOPES
 NOW = datetime(2026, 12, 15, 10, tzinfo=timezone.utc)
 E = sealed.SealedScopeOpeningError
+# stand-ins for the scoring files every procedure must freeze (synthetic text)
+MIN_FILES = {rel: f"# synthetic stand-in for {rel}\n" for rel in sealed.MIN_SCORING_FILES}
 
 
 def _git(repo, *args) -> str:
@@ -93,7 +95,7 @@ class Launch:
         # short: a moved-aside attempt nests deep (Windows path limit)
         self.repo = make_git_project(tmp_path_factory.mktemp("g"), {"src/scores.py": "def score(): return 1\n",
                                                 "src/events.py": "def events(): return 2\n",
-                                                "README.md": "synthetic\n",
+                                                "README.md": "synthetic\n", **MIN_FILES,
                                                 sealed.LEDGER_REL: "# synthetic ledger\n"
                                                 + "\t".join(sealed.LEDGER_COLUMNS) + "\n"})
         monkeypatch.setattr(sealed, "_PROJECT_ROOT", self.repo)
@@ -363,6 +365,47 @@ def test_scoring_code_changed_since_the_freeze_refuses(L):
     with pytest.raises(E, match="checkout missing"):
         L.claim(WY)
     assert not sealed.stage_root("stage1").exists()
+
+
+def test_the_minimum_scoring_files_are_always_frozen(L):
+    # Omri, 2026-12-06 (B-Q5, review finding 11): listed or not, they are frozen
+    assert set(sealed.MIN_SCORING_FILES) <= set(L.procedure["scoring_files"])
+    assert {"src/scores.py", "src/events.py"} <= set(L.procedure["scoring_files"])
+    # a record that leaves one out refuses, even with a correct checksum
+    for rel in sealed.MIN_SCORING_FILES:
+        bad = {k: v for k, v in L.procedure.items() if k != "checksum_sha256"}
+        bad["scoring_files"] = {f: s for f, s in bad["scoring_files"].items() if f != rel}
+        bad["checksum_sha256"] = canonical_json_sha256(bad)
+        with pytest.raises(E, match="leaves out required scoring files"):
+            sealed.verify_scoring_procedure(bad)
+    # one missing from the checkout refuses the freeze
+    (L.repo / sealed.MIN_SCORING_FILES[-1]).unlink()
+    with pytest.raises(E, match="not found"):
+        _procedure()
+
+
+def test_a_minimum_scoring_file_edited_since_the_freeze_refuses(L):
+    path = L.repo / "src/baseline/nh_raw_space_evaluation.py"
+    path.write_text("# a change to the inverse conversion\n", encoding="utf-8")
+    _git(L.repo, "commit", "-q", "-am", "edit the inverse conversion")
+    L.head = _git(L.repo, "rev-parse", "HEAD")
+    with pytest.raises(E, match="nh_raw_space_evaluation.py differs from the frozen scoring procedure"):
+        L.claim(WY)
+    assert not sealed.stage_root("stage1").exists()
+
+
+@pytest.mark.parametrize("rel", ["../outside.py", "/abs/scores.py", "C:/scores.py", "src\\scores.py",
+                                 "./src/scores.py", "src//scores.py", ""])
+def test_a_scoring_file_must_be_a_plain_project_path(L, rel):
+    with pytest.raises(E, match="plain project-relative path"):
+        sealed.build_scoring_procedure(stage_id="stage1", scoring_commit=FROZEN_COMMIT, scoring_files=[rel],
+                                       threshold_method={"x": 1}, metric_spec={"id": "m"},
+                                       event_rule={"id": "e"}, comparisons=["C1"], presentation={"p": 1})
+    bad = {k: v for k, v in L.procedure.items() if k != "checksum_sha256"}
+    bad["scoring_files"] = {**bad["scoring_files"], rel: "e" * 64}
+    bad["checksum_sha256"] = canonical_json_sha256(bad)
+    with pytest.raises(E, match="plain project-relative path"):
+        sealed.verify_scoring_procedure(bad)
 
 
 def test_scoring_procedure_record_checks(L):

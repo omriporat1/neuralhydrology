@@ -46,6 +46,15 @@ own logged decision.
 * :func:`build_scoring_procedure` / :func:`verify_scoring_procedure` -- the
   checksummed scoring-procedure record (frozen commit, sha256 of every scoring
   file, threshold method, metric spec, event rule, comparisons, presentation).
+  Omri, 2026-12-06 (B-Q5 = two tiers): this record is "Tier 1", locked when the
+  WY2026 opening is approved and reused unchanged for the held-out opening;
+  a later change goes through the override path. Its scoring files always
+  include :data:`MIN_SCORING_FILES` (review finding 11), so the event scores,
+  the hour-based scores, their metrics and the raw-space inverse conversion
+  can never be left out of the freeze. Loading and driver code outside that
+  list may change between openings. Extra figures or analyses added later
+  ("Tier 2") use this locked code on the saved predictions; that is a report
+  rule, not checked here.
 * :func:`claim_scope_opening` -- before any sealed value of that scope is
   read: the checkout must be clean at the approved commit; the scoring files
   must equal the record; Omri's approval file must name exactly this launch;
@@ -112,6 +121,18 @@ LEDGER_COLUMNS = ("scope_id", "stage_id", "manifest_sha256", "claimed_at_utc", "
 LEDGER_KINDS = ("opening", "technical_retry")
 
 SCORING_PROCEDURE_ID = "flashnh_sealed_scope_scoring_procedure"
+# Omri, 2026-12-06 (B-Q5, review finding 11): the scoring files every scoring
+# procedure freezes, whatever else it lists -- the event-score module, the
+# hour-based scoring, the metric modules (raw-space metrics and the Q98
+# high-flow scores they use) and the raw-space inverse conversion with its unit
+# conversion. Project-relative paths.
+MIN_SCORING_FILES = (
+    "src/baseline/wy_rotation_event_scores.py",                 # event scores
+    "src/baseline/wy_rotation_scoring.py",                      # hour-based scores
+    "src/baseline/nh_raw_space_evaluation.py",                  # inverse conversion + raw_space_metrics
+    "src/baseline/stage1_v2_12plus12_hydrological_consumer.py", # Q98 high-flow metrics
+    "src/baseline/units.py",                                    # mm/h -> m3/s
+)
 SCORING_PROCEDURE_KEYS = ("procedure_id", "stage_id", "scoring_commit", "scoring_files", "threshold_method",
                           "threshold_method_sha256", "metric_spec", "event_rule", "comparisons", "presentation")
 # What every opening of one stage must share; a difference needs a logged decision.
@@ -218,7 +239,8 @@ def build_scoring_procedure(*, stage_id: str, scoring_commit: str, scoring_files
     scopes share, since the per-basin tables differ by scope."""
     root = project_root()
     files = {}
-    for rel in sorted(set(scoring_files)):
+    for rel in sorted(set(scoring_files) | set(MIN_SCORING_FILES)):
+        _check_scoring_path(rel)
         p = root / rel
         if not p.is_file():
             raise SealedScopeOpeningError(f"scoring file {rel} not found under {root}")
@@ -230,6 +252,16 @@ def build_scoring_procedure(*, stage_id: str, scoring_commit: str, scoring_files
             "presentation": dict(presentation)}
     body["checksum_sha256"] = canonical_json_sha256(body)
     return verify_scoring_procedure(body)
+
+
+def _check_scoring_path(rel) -> None:
+    """A scoring file is named by a plain project-relative path with forward
+    slashes: not absolute, no ``..``, no drive or backslash (so the same name
+    means the same file on the PC and on Moriah)."""
+    text = str(rel)
+    if (not text or "\\" in text or ":" in text or text.startswith("/")
+            or any(part in ("", ".", "..") for part in text.split("/"))):
+        raise SealedScopeOpeningError(f"scoring file {text!r} is not a plain project-relative path")
 
 
 def verify_scoring_procedure(proc: Mapping, *, check_files: bool = False) -> dict:
@@ -248,7 +280,11 @@ def verify_scoring_procedure(proc: Mapping, *, check_files: bool = False) -> dic
         raise SealedScopeOpeningError("scoring procedure scoring_commit is not a 40-hex commit")
     if canonical_json_sha256(dict(proc["threshold_method"])) != proc["threshold_method_sha256"]:
         raise SealedScopeOpeningError("scoring procedure threshold_method_sha256 does not match its method")
+    left_out = [rel for rel in MIN_SCORING_FILES if rel not in proc["scoring_files"]]
+    if left_out:
+        raise SealedScopeOpeningError(f"scoring procedure leaves out required scoring files {left_out}")
     for rel, sha in proc["scoring_files"].items():
+        _check_scoring_path(rel)
         if not isinstance(sha, str) or not _HEX64.match(sha):
             raise SealedScopeOpeningError(f"scoring file {rel}: recorded sha256 is not a sha256")
         if check_files:
