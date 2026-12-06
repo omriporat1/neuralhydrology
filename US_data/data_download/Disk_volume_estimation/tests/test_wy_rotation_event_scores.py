@@ -421,7 +421,50 @@ def test_year_start_end_is_six_hours_except_wy2021():
         first, n = ev.water_year_grid(awy)
         assert ev.year_start_end_h(first, n, 6) == 6
     first, n = ev.water_year_grid(2021)
-    assert ev.year_start_end_h(first, n, 6) == 318   # Oct 1 - Oct 14 05:00, 2020 (before the package)
+    # package start plus the 119 h history warm-up, one number (Omri, 2026-12-06, review F1):
+    # Oct 1 00:00 - Oct 19 04:00, 2020; the first admitted target hour is Oct 19 05:00
+    assert ev.SEQ_LENGTH == 120
+    assert ev.year_start_end_h(first, n, 6) == 18 * 24 + 5 == 437
+    assert ev.year_start_end_h(first, n, 6, seq_length=1) == 318   # the package start alone
+    with pytest.raises(ev.WyRotationEventScoreError, match="seq_length"):
+        ev.year_start_end_h(first, n, 6, seq_length=0)
+
+
+def test_wy2021_year_start_count_on_a_grid_admitted_by_the_real_history_rule():
+    """The WY2021 grid is built with the stage-C admission rule (finite target and a valid 120 h history,
+    the history clipped at the package start), not by hand: its first admitted hour is the year-start end,
+    and an observed event on that hour is counted as removed by the year-start gaps."""
+    from types import SimpleNamespace
+    first, n = ev.water_year_grid(2021)
+    sealing = SimpleNamespace(lead_hours=6, nh_dates={"test_start_date": PKG_FIRST.strftime("%d/%m/%Y"),
+                                                      "test_end_date": "30/09/2021"})
+    hist = sc.history_valid_mask(sealing, [], seq_length=ev.SEQ_LENGTH, period="test")
+    assert hist.info["warm_up_clipped_at_package_start"] is True
+    issue = pd.to_datetime(np.asarray(hist.positions, dtype="int64"))
+    last_issue = pd.Timestamp("2021-09-30 23:00") - pd.Timedelta(hours=6)
+    admitted_issue = issue[hist.valid & np.asarray(issue <= last_issue)]
+    idx = ev.grid_index(admitted_issue.values.astype("datetime64[ns]"), grid_first=first, n_hours=n,
+                        lead_hours=6)
+    grid = np.full(n, np.nan)
+    grid[idx] = 1.0                       # every admitted hour has a finite target here
+    first_ok = int(np.flatnonzero(np.isfinite(grid))[0])
+    ys_end = ev.year_start_end_h(first, n, 6)
+    assert first_ok == ys_end == 437
+    assert pd.Timestamp(first) + pd.Timedelta(hours=first_ok) == pd.Timestamp("2020-10-19 05:00")
+    assert np.isfinite(grid[first_ok:]).all()
+    gaps = ev.grid_gap_runs(grid, lead_hours=6)
+    assert gaps == [(0, 436)]             # package start and warm-up: one bad run
+    grid[437] = 9.0                       # an observed event on the first admitted hour
+    grid[600] = 9.0                       # one clear of the start
+    grid[900] = 9.0                       # one next to a mid-year gap run
+    grid[901:904] = np.nan
+    events = ev.build_events(grid, 5.0)
+    assert [e[:3] for e in events] == [(437, 437, 437), (600, 600, 600), (900, 900, 900)]
+    touch = ev.touches_gap(events, ev.grid_gap_runs(grid, lead_hours=6))
+    assert touch == [True, False, True]   # the drops themselves are unchanged by the count
+    assert ev.year_start_drop_flags(grid, events, touch, ys_end) == [True, False, False]
+    # the earlier end (package start alone) left the warm-up a 119 h gap run: the count was 0 by construction
+    assert ev.year_start_drop_flags(grid, events, touch, 318) == [False, False, False]
 
 
 def test_wy2021_opening_gap_drops_an_event_next_to_it_either_way():
@@ -770,7 +813,7 @@ def test_frozen_observed_events_equal_a_plain_loop_on_the_package_flows(frozen):
     for k in range(1, 6):
         rec = json.loads((frozen["dir"] / ev.FROZEN_EVENTS_TEMPLATE.format(cycle=k)).read_text())
         assert rec["water_year"] == 2020 + k and rec["n_grid_hours"] in (8760, 8784)
-        ys_end = 318 if k == 1 else 6
+        ys_end = 437 if k == 1 else 6     # WY2021: package start plus the 119 h warm-up (review F1)
         assert rec["year_start_end_h"] == ys_end
         n_ys_cycle = {line: 0 for line in ev.LINES}
         for b in POP:
