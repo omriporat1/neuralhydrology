@@ -1,12 +1,18 @@
 """Tests for the stage-agnostic one-time opening guard: one scope at a time,
-every scope of a stage scored by one frozen scoring procedure.
+every scope of a stage scored by one frozen scoring procedure, one fixed folder
+per stage.
 
 Synthetic, checksummed contracts, manifest, scoring files and tables only: no
-sealed value exists or is read here.
+sealed value exists or is read here. Each test runs in a tiny temporary git
+project (the module's project folder is patched to it), so the fixed folders,
+the receipt scan and the checkout check all act on that project only.
 """
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import subprocess
 from datetime import datetime, timezone
 
 import pytest
@@ -14,9 +20,32 @@ import pytest
 from src.baseline import sealed_scope_opening as sealed
 from src.baseline.atomic_shard_store import canonical_json_sha256, sha256_path
 
-COMMIT = "a" * 40
+FROZEN_COMMIT = "a" * 40
 PKG = {"pkg_v003": "b" * 64, "pkg_v002": "c" * 64}
 WY, HO = sealed.SEALED_SCOPES
+NOW = datetime(2026, 12, 15, 10, tzinfo=timezone.utc)
+E = sealed.SealedScopeOpeningError
+
+
+def _git(repo, *args) -> str:
+    out = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr
+    return out.stdout.strip()
+
+
+def make_git_project(tmp_path, files):
+    """A tiny git project with ``files`` ({relative path: text}) committed."""
+    repo = tmp_path / "p"
+    for rel, text in files.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_bytes(text.encode("utf-8"))
+    _git(repo, "init", "-q")
+    for key, value in (("user.name", "synthetic"), ("user.email", "synthetic@example.invalid"),
+                       ("core.autocrlf", "false"), ("commit.gpgsign", "false")):
+        _git(repo, "config", key, value)
+    _git(repo, "add", *files)
+    _git(repo, "commit", "-q", "-m", "synthetic")
+    return repo
 
 
 def _checksum(body: dict) -> dict:
@@ -33,27 +62,19 @@ def _manifest(n: int = 3) -> dict:
     return _checksum({"manifest_id": "synthetic", "n_evaluations": n})
 
 
-def _repo(tmp_path):
-    repo = tmp_path / "repo"
-    (repo / "src").mkdir(parents=True)
-    (repo / "src" / "scores.py").write_text("def score(): return 1\n", encoding="utf-8")
-    (repo / "src" / "events.py").write_text("def events(): return 2\n", encoding="utf-8")
-    return repo
-
-
-def _procedure(repo, *, stage_id="stage1", floor=1.0, commit=COMMIT):
+def _procedure(*, stage_id="stage1", floor=1.0, commit=FROZEN_COMMIT):
     return sealed.build_scoring_procedure(
-        repo, stage_id=stage_id, scoring_commit=commit, scoring_files=["src/scores.py", "src/events.py"],
+        stage_id=stage_id, scoring_commit=commit, scoring_files=["src/scores.py", "src/events.py"],
         threshold_method={"return_periods_years": [2, 5], "national_floor": floor},
         metric_spec={"id": "synthetic_metric_spec", "sha256": "d" * 64},
         event_rule={"id": "synthetic_event_rule"}, comparisons=["C1", "C2"],
         presentation={"reports": "one per scope, never pooled"})
 
 
-def _approval(folder, *, scope_id, contract, manifest, procedure, **override):
+def _approval(folder, *, scope_id, contract, manifest, procedure, commit, **override):
     body = {"stage_id": "stage1", "scope_id": scope_id, "scope_contract_sha256": contract["checksum_sha256"],
             "manifest_sha256": manifest["checksum_sha256"],
-            "scoring_procedure_sha256": procedure["checksum_sha256"], "expected_commit": COMMIT,
+            "scoring_procedure_sha256": procedure["checksum_sha256"], "expected_commit": commit,
             "packages": dict(sorted(PKG.items())), "approved_by": "Omri Porat",
             "approved_at_utc": "2026-12-15T09:00:00Z"}
     body.update(override)
@@ -64,73 +85,184 @@ def _approval(folder, *, scope_id, contract, manifest, procedure, **override):
 
 
 class Launch:
-    """One stage root, a repo with scoring files, and a ready-to-claim launch per scope."""
+    """A temporary git project with scoring files, package folders, and a
+    ready-to-claim launch per scope and stage."""
 
-    def __init__(self, tmp_path):
+    def __init__(self, tmp_path, monkeypatch):
         self.tmp = tmp_path
-        self.stage_root = tmp_path / "stage1_root"
-        self.repo = _repo(tmp_path)
+        self.repo = make_git_project(tmp_path, {"src/scores.py": "def score(): return 1\n",
+                                                "src/events.py": "def events(): return 2\n",
+                                                "README.md": "synthetic\n"})
+        monkeypatch.setattr(sealed, "_PROJECT_ROOT", self.repo)
+        self.head = _git(self.repo, "rev-parse", "HEAD")
+        self.pkg_dirs = {}
+        for name in PKG:
+            d = tmp_path / "pkgs" / name
+            d.mkdir(parents=True)
+            self.pkg_dirs[name] = str(d)
         self.manifest = _manifest()
-        self.procedure = _procedure(self.repo)
+        self.procedure = _procedure()
 
-    def claim(self, scope_id, *, approval_override=None, **kw):
+    def claim(self, scope_id, *, stage_id="stage1", approval_override=None, **kw):
         contract = kw.pop("scope_contract", _contract(scope_id))
         manifest = kw.pop("manifest", self.manifest)
         procedure = kw.pop("scoring_procedure", self.procedure)
-        fields = {"scope_id": scope_id, **(approval_override or {})}
+        fields = {"scope_id": scope_id, "stage_id": stage_id, **(approval_override or {})}
         approval = kw.pop("approval_path", None) or _approval(
-            self.tmp / "approvals", contract=contract, manifest=manifest, procedure=procedure, **fields)
-        args = dict(scope_id=scope_id, stage_id="stage1", approval_path=approval, scope_contract=contract,
-                    manifest=manifest, scoring_procedure=procedure, repo_root=self.repo,
-                    expected_commit=COMMIT, packages=PKG, job_id="123",
-                    now=datetime(2026, 12, 15, 10, tzinfo=timezone.utc))
+            self.tmp / "approvals", contract=contract, manifest=manifest, procedure=procedure, commit=self.head,
+            **fields)
+        args = dict(scope_id=scope_id, stage_id=stage_id, approval_path=approval, scope_contract=contract,
+                    manifest=manifest, scoring_procedure=procedure, packages=PKG, package_dirs=self.pkg_dirs,
+                    job_id="123", now=NOW)
         args.update(kw)
-        return sealed.claim_scope_opening(self.stage_root, **args)
+        return sealed.claim_scope_opening(**args)
 
     def table(self, scope_id):
         t = self.tmp / f"thresholds_{scope_id}.csv"
         t.write_text("basin,q2,q5\nsynthetic,1,2\n", encoding="utf-8")
         return t
 
-    def run_through(self, scope_id):
-        self.claim(scope_id)
-        sealed.freeze_scope_thresholds(self.stage_root, scope_id, table_path=self.table(scope_id))
-        f = sealed.scope_staging_dir(self.stage_root, scope_id) / "report.json"
+    def verify(self, scope_id, *, procedure=None, stage_id="stage1"):
+        return sealed.verify_scope_for_scoring(stage_id, scope_id, scoring_procedure=procedure or self.procedure,
+                                               entry_point="tests.synthetic_scorer")
+
+    def run_through(self, scope_id, *, stage_id="stage1", **kw):
+        self.claim(scope_id, stage_id=stage_id, **kw)
+        sealed.freeze_scope_thresholds(stage_id, scope_id, table_path=self.table(scope_id))
+        f = sealed.scope_staging_dir(stage_id, scope_id) / "report.json"
         f.write_text(json.dumps({"scope": scope_id}), encoding="utf-8")
-        return sealed.finalise_scope_opening(self.stage_root, scope_id, outputs={"report.json": sha256_path(f)})
+        return sealed.finalise_scope_opening(stage_id, scope_id, outputs={"report.json": sha256_path(f)})
 
 
 @pytest.fixture
-def L(tmp_path):
-    return Launch(tmp_path)
+def L(tmp_path, monkeypatch):
+    return Launch(tmp_path, monkeypatch)
 
+
+# --------------------------------------------------------------------------- scopes, stages, places
 
 def test_scopes_are_the_two_and_california_is_not_one(L):
     assert sealed.SEALED_SCOPES == ("wy2026_development", "spatial_holdout_nonca")
     assert not set(sealed.NEVER_OPENED_HERE) & set(sealed.SEALED_SCOPES)
-    with pytest.raises(sealed.SealedScopeOpeningError, match="unknown scope"):
+    with pytest.raises(E, match="unknown scope"):
         L.claim("california", scope_contract=_contract("california"))
+
+
+def test_stages_and_their_folders_are_fixed_in_code(L):
+    assert sealed.STAGE_IDS == ("stage1", "stage2", "stage3")
+    assert sealed.stage_root("stage2") == L.repo / ".scratch_local" / "sealed_openings" / "stage2"
+    for bad in ("stage1_retry", "wy2026", ""):
+        with pytest.raises(E, match="fixed stages"):
+            sealed.stage_root(bad)
+    with pytest.raises(E, match="fixed stages"):
+        L.claim(WY, stage_id="stage1_retry")
+    assert not (L.repo / ".scratch_local").exists()
 
 
 @pytest.mark.parametrize("scope_id", sealed.SEALED_SCOPES)
 def test_either_scope_opens_alone_once(L, scope_id):
     receipt = L.claim(scope_id)
     assert receipt["scope_id"] == scope_id and receipt["stage_id"] == "stage1" and receipt["job_id"] == "123"
+    assert receipt["receipt_format"] == sealed.RECEIPT_FORMAT
+    assert receipt["project_root"] == L.repo.resolve().as_posix()
+    assert receipt["expected_commit"] == L.head
     assert receipt["scoring_procedure_sha256"] == L.procedure["checksum_sha256"]
-    assert receipt["scoring_commit"] == COMMIT
+    assert receipt["scoring_commit"] == FROZEN_COMMIT
+    assert receipt["scoring_files"] == L.procedure["scoring_files"]
     assert receipt["threshold_method_sha256"] == L.procedure["threshold_method_sha256"]
+    assert receipt["package_dirs"] == {k: os.path.realpath(v).replace("\\", "/") for k, v in L.pkg_dirs.items()}
     assert receipt["earlier_openings_same_stage"] == {} and receipt["override"] is None
-    root = sealed.scope_root(L.stage_root, scope_id)
+    root = L.repo / ".scratch_local" / "sealed_openings" / "stage1" / scope_id
+    assert sealed.scope_root("stage1", scope_id) == root
     assert json.loads((root / sealed.RECEIPT_NAME).read_text(encoding="utf-8")) == receipt
-    assert sealed.scope_staging_dir(L.stage_root, scope_id).is_dir()
+    assert sealed.scope_staging_dir("stage1", scope_id) == root / sealed.STAGING_NAME
+    assert sealed.claimed_receipt("stage1", scope_id) == receipt
     other = HO if scope_id == WY else WY
-    assert not sealed.opening_state(L.stage_root, other)["receipt"]
-    assert sealed.find_existing_openings(L.tmp, stage_id="stage1", scope_id=scope_id) == \
+    assert not sealed.opening_state("stage1", other)["receipt"]
+    assert sealed.find_existing_openings(stage_id="stage1", scope_id=scope_id) == \
         [(root / sealed.RECEIPT_NAME).as_posix()]
-    assert sealed.find_existing_openings(L.tmp, stage_id="stage1", scope_id=other) == []
-    with pytest.raises(sealed.SealedScopeOpeningError, match="already opened"):
+    assert sealed.find_existing_openings(stage_id="stage1", scope_id=other) == []
+    assert sealed.find_existing_openings(stage_id="stage2") == []
+    with pytest.raises(E, match="already opened"):
         L.claim(scope_id)
 
+
+@pytest.mark.parametrize("move", ["second_root", "renamed_scope_folder"])
+def test_a_moved_or_renamed_receipt_still_blocks(L, move):
+    """A relaunch after the earlier opening was moved aside (another root, a
+    renamed folder) still finds the receipt under .scratch_local and refuses."""
+    L.claim(WY)
+    root = sealed.scope_root("stage1", WY)
+    if move == "second_root":
+        dst = L.repo / ".scratch_local" / "old_openings" / "stage1"
+        dst.parent.mkdir(parents=True)
+        os.replace(sealed.stage_root("stage1"), dst)
+    else:
+        os.replace(root, root.with_name(WY + ".old"))
+    sealed.check_not_opened("stage1", WY)  # the fixed folder alone looks unopened
+    with pytest.raises(E, match="already opened for stage1 or with this checkpoint manifest"):
+        L.claim(WY)
+    assert not (root / sealed.RECEIPT_NAME).exists()
+
+
+def test_the_same_manifest_under_another_stage_refuses(L):
+    L.claim(WY)
+    with pytest.raises(E, match="with this checkpoint manifest"):
+        L.claim(WY, stage_id="stage2", scoring_procedure=_procedure(stage_id="stage2"))
+    receipt2 = L.claim(WY, stage_id="stage2", scoring_procedure=_procedure(stage_id="stage2"),
+                       manifest=_manifest(5))
+    assert receipt2["stage_id"] == "stage2" and receipt2["earlier_openings_same_stage"] == {}
+    assert len(sealed.find_existing_openings(scope_id=WY)) == 2
+
+
+def test_receipts_of_other_projects_and_of_the_old_format_are_skipped(L):
+    scan = L.repo / ".scratch_local"
+    other = {"receipt_format": sealed.RECEIPT_FORMAT, "project_root": "/elsewhere/project", "stage_id": "stage1",
+             "scope_id": WY, "manifest_sha256": L.manifest["checksum_sha256"]}
+    old = {"stage_id": "stage1", "scope_id": WY, "manifest_sha256": L.manifest["checksum_sha256"]}
+    for folder, body in (("other_project", other), ("old_format", old)):
+        (scan / folder).mkdir(parents=True)
+        (scan / folder / sealed.RECEIPT_NAME).write_text(json.dumps(body), encoding="utf-8")
+    assert sealed.project_receipts() == []
+    receipt = L.claim(WY)
+    assert [p for p, _ in sealed.project_receipts()] == \
+        [(sealed.scope_root("stage1", WY) / sealed.RECEIPT_NAME).as_posix()]
+    assert receipt["earlier_openings_same_stage"] == {}
+
+
+@pytest.mark.parametrize("where,content,match", [
+    ("sealed_openings/stage2/odd", "not json", "cannot read opening receipt"),
+    ("sealed_openings/old", "", "cannot read opening receipt"),
+    ("odd", json.dumps({"receipt_format": 9}), "unknown receipt format")])
+def test_a_broken_receipt_in_the_fixed_folder_or_of_unknown_format_refuses(L, where, content, match):
+    bad = L.repo / ".scratch_local" / where / sealed.RECEIPT_NAME
+    bad.parent.mkdir(parents=True)
+    bad.write_text(content, encoding="utf-8")
+    try:
+        with pytest.raises(E, match=match):
+            L.claim(WY)
+        assert not sealed.opening_state("stage1", WY)["receipt"]
+    finally:
+        bad.unlink()  # never leave a broken receipt under a .scratch_local
+
+
+def test_an_unreadable_file_outside_the_fixed_folder_is_skipped_and_recorded(L):
+    # Old test runs left empty receipt files in work folders; they cannot be a
+    # receipt of any scope (a real one is written in the fixed folder and stays
+    # readable when moved), so they are listed, not refused.
+    bad = L.repo / ".scratch_local" / "t3" / "odd" / sealed.RECEIPT_NAME
+    bad.parent.mkdir(parents=True)
+    bad.write_text("", encoding="utf-8")
+    try:
+        skipped = []
+        assert sealed.project_receipts(skipped) == [] and skipped == [bad.as_posix()]
+        receipt = L.claim(WY)
+        assert receipt["unreadable_files_skipped"] == [bad.as_posix()]
+    finally:
+        bad.unlink()
+
+
+# --------------------------------------------------------------------------- one scoring procedure per stage
 
 def test_second_scope_with_the_same_procedure_opens_later(L):
     L.run_through(WY)
@@ -145,14 +277,14 @@ def test_second_scope_scored_differently_refuses(L, change):
     L.claim(WY)
     kw = {}
     if change == "floor":
-        kw["scoring_procedure"] = _procedure(L.repo, floor=2.0)
+        kw["scoring_procedure"] = _procedure(floor=2.0)
     elif change == "commit":
-        kw["scoring_procedure"] = _procedure(L.repo, commit="e" * 40)
+        kw["scoring_procedure"] = _procedure(commit="e" * 40)
     else:
         kw["manifest"] = _manifest(4)
-    with pytest.raises(sealed.SealedScopeOpeningError, match="scored differently"):
+    with pytest.raises(E, match="scored differently"):
         L.claim(HO, **kw)
-    assert not sealed.opening_state(L.stage_root, HO)["receipt"]
+    assert not sealed.opening_state("stage1", HO)["receipt"]
 
 
 def _override(tmp_path, diffs, **kw):
@@ -165,61 +297,90 @@ def _override(tmp_path, diffs, **kw):
     return p
 
 
-def test_a_logged_decision_allows_exactly_the_difference(L):
-    L.claim(WY)
-    new = _procedure(L.repo, floor=2.0)
-    diffs = [{"earlier_scope": WY, "key": key, "earlier": L.procedure[src], "now": new[src]}
-             for key, src in (("scoring_procedure_sha256", "checksum_sha256"),
-                              ("threshold_method_sha256", "threshold_method_sha256"))]
-    with pytest.raises(sealed.SealedScopeOpeningError, match="does not allow exactly"):
+def _floor_diffs(old, new):
+    return [{"earlier_scope": WY, "key": key, "earlier": old[src], "now": new[src]}
+            for key, src in (("scoring_procedure_sha256", "checksum_sha256"),
+                             ("threshold_method_sha256", "threshold_method_sha256"))]
+
+
+def test_a_logged_decision_allows_exactly_the_difference_and_forces_a_rescore(L):
+    L.run_through(WY)
+    assert sealed.scope_report("stage1", WY)["rescored"] is False
+    new = _procedure(floor=2.0)
+    diffs = _floor_diffs(L.procedure, new)
+    with pytest.raises(E, match="does not allow exactly"):
         L.claim(HO, scoring_procedure=new, override_decision_path=_override(L.tmp, diffs[:1]))
-    with pytest.raises(sealed.SealedScopeOpeningError, match="both reports"):
+    with pytest.raises(E, match="both reports"):
         L.claim(HO, scoring_procedure=new, override_decision_path=_override(L.tmp, diffs, applies_to="this_scope"))
-    with pytest.raises(sealed.SealedScopeOpeningError, match="is for"):
+    with pytest.raises(E, match="is for"):
         L.claim(HO, scoring_procedure=new, override_decision_path=_override(L.tmp, diffs, scope_id=WY))
     receipt = L.claim(HO, scoring_procedure=new, override_decision_path=_override(L.tmp, diffs))
     assert receipt["override"]["decision_ref"].startswith("docs/decision_log.md")
     assert receipt["override"]["applies_to"] == "both_reports"
+    marker = json.loads((sealed.scope_root("stage1", WY) / sealed.RESCORE_NAME).read_text(encoding="utf-8"))
+    assert marker["required_procedure_sha256"] == new["checksum_sha256"] and marker["caused_by_scope"] == HO
+    # The earlier scope's report refuses until it is re-scored with the new procedure.
+    with pytest.raises(E, match="must be re-scored"):
+        sealed.scope_report("stage1", WY)
+    with pytest.raises(E, match="is not the one this scope is scored with"):
+        L.verify(WY)
+    rec = L.verify(WY, procedure=new)
+    assert rec["rescore"] is True and rec["procedure_sha256"] == new["checksum_sha256"]
+    report = sealed.scope_report("stage1", WY)
+    assert report["rescored"] is True and report["files"] == ["report.json"]
+
+
+def test_a_pending_rescore_refuses_another_override(L):
+    L.claim(WY)
+    (sealed.scope_root("stage1", WY) / sealed.RESCORE_NAME).write_text("{}", encoding="utf-8")
+    new = _procedure(floor=2.0)
+    with pytest.raises(E, match="re-score is already pending"):
+        L.claim(HO, scoring_procedure=new, override_decision_path=_override(L.tmp, _floor_diffs(L.procedure, new)))
+    assert not sealed.opening_state("stage1", HO)["receipt"]
 
 
 def test_an_override_without_a_difference_refuses(L):
     L.claim(WY)
-    with pytest.raises(sealed.SealedScopeOpeningError, match="nothing differs"):
+    with pytest.raises(E, match="nothing differs"):
         L.claim(HO, override_decision_path=_override(L.tmp, []))
 
 
 def test_scoring_code_changed_since_the_freeze_refuses(L):
     (L.repo / "src" / "events.py").write_text("def events(): return 3\n", encoding="utf-8")
-    with pytest.raises(sealed.SealedScopeOpeningError, match="scoring must be identical"):
+    with pytest.raises(E, match="scoring must be identical"):
         L.claim(WY)
     (L.repo / "src" / "events.py").unlink()
-    with pytest.raises(sealed.SealedScopeOpeningError, match="checkout missing"):
+    with pytest.raises(E, match="checkout missing"):
         L.claim(WY)
-    assert not L.stage_root.exists()
+    assert not sealed.stage_root("stage1").exists()
 
 
 def test_scoring_procedure_record_checks(L):
     proc = dict(L.procedure)
     proc["comparisons"] = ["C1"]
-    with pytest.raises(sealed.SealedScopeOpeningError, match="checksum does not match"):
+    with pytest.raises(E, match="checksum does not match"):
         sealed.verify_scoring_procedure(proc)
     bad = {k: v for k, v in L.procedure.items() if k not in ("checksum_sha256", "event_rule")}
     bad["checksum_sha256"] = canonical_json_sha256(bad)
-    with pytest.raises(sealed.SealedScopeOpeningError, match="lacks"):
+    with pytest.raises(E, match="lacks"):
         sealed.verify_scoring_procedure(bad)
-    with pytest.raises(sealed.SealedScopeOpeningError, match="40-hex"):
-        _procedure(L.repo, commit="abc")
-    with pytest.raises(sealed.SealedScopeOpeningError, match="not found"):
-        sealed.build_scoring_procedure(L.repo, stage_id="stage1", scoring_commit=COMMIT,
+    with pytest.raises(E, match="40-hex"):
+        _procedure(commit="abc")
+    with pytest.raises(E, match="fixed stages"):
+        _procedure(stage_id="stage9")
+    with pytest.raises(E, match="not found"):
+        sealed.build_scoring_procedure(stage_id="stage1", scoring_commit=FROZEN_COMMIT,
                                        scoring_files=["src/nope.py"], threshold_method={"x": 1},
                                        metric_spec={"id": "m"}, event_rule={"id": "e"}, comparisons=["C1"],
                                        presentation={"p": 1})
-    with pytest.raises(sealed.SealedScopeOpeningError, match="procedure is for stage2"):
-        L.claim(WY, scoring_procedure=_procedure(L.repo, stage_id="stage2"))
+    with pytest.raises(E, match="procedure is for stage2"):
+        L.claim(WY, scoring_procedure=_procedure(stage_id="stage2"))
 
+
+# --------------------------------------------------------------------------- launch identity
 
 def test_contract_for_another_scope_refuses(L):
-    with pytest.raises(sealed.SealedScopeOpeningError, match="contract is for"):
+    with pytest.raises(E, match="contract is for"):
         L.claim(HO, scope_contract=_contract(WY))
 
 
@@ -230,9 +391,9 @@ def test_tampered_contract_or_manifest_refuses(L, what):
         contract["what"] = "edited"
     else:
         manifest["n_evaluations"] = 4
-    with pytest.raises(sealed.SealedScopeOpeningError, match="checksum does not match"):
+    with pytest.raises(E, match="checksum does not match"):
         L.claim(WY, scope_contract=contract, manifest=manifest)
-    assert not L.stage_root.exists()
+    assert not sealed.stage_root("stage1").exists()
 
 
 @pytest.mark.parametrize("field,value", [
@@ -241,132 +402,175 @@ def test_tampered_contract_or_manifest_refuses(L, what):
     ("packages", {"pkg_v003": "b" * 64}),
 ])
 def test_approval_for_another_launch_refuses(L, field, value):
-    with pytest.raises(sealed.SealedScopeOpeningError, match=f"{field} is"):
+    with pytest.raises(E, match=f"{field} is"):
         L.claim(WY, approval_override={field: value})
-    assert not L.stage_root.exists()
+    assert not sealed.stage_root("stage1").exists()
 
 
 def test_missing_or_incomplete_approval_refuses(L):
-    with pytest.raises(sealed.SealedScopeOpeningError, match="cannot read approval file"):
+    with pytest.raises(E, match="cannot read approval file"):
         L.claim(WY, approval_path=L.tmp / "nope.json")
-    with pytest.raises(sealed.SealedScopeOpeningError, match="lacks"):
+    with pytest.raises(E, match="lacks"):
         L.claim(WY, approval_override={"approved_by": ""})
 
 
-def test_bad_commit_stage_or_packages_refuse(L):
-    with pytest.raises(sealed.SealedScopeOpeningError, match="40-hex"):
-        L.claim(WY, expected_commit="abc", approval_override={"expected_commit": "abc"})
-    with pytest.raises(sealed.SealedScopeOpeningError, match="is not a stage identifier"):
-        L.claim(WY, stage_id="wy2026")
-    with pytest.raises(sealed.SealedScopeOpeningError, match="no data package named"):
+def test_the_checkout_must_be_clean_at_the_approved_commit(L):
+    readme = L.repo / "README.md"
+    readme.write_text("edited\n", encoding="utf-8")
+    with pytest.raises(E, match="modified tracked files"):
+        L.claim(WY)
+    _git(L.repo, "commit", "-q", "-am", "a later commit")  # HEAD moves past the approved commit
+    with pytest.raises(E, match="expected_commit is"):
+        L.claim(WY)
+    L.head = _git(L.repo, "rev-parse", "HEAD")
+    (L.repo / "untracked_evidence.txt").write_text("generated\n", encoding="utf-8")
+    assert L.claim(WY)["expected_commit"] == L.head  # untracked files do not block
+
+
+def test_packages_and_their_folders(L, tmp_path):
+    with pytest.raises(E, match="no data package named"):
         L.claim(WY, packages={})
+    with pytest.raises(E, match="do not match the packages"):
+        L.claim(WY, package_dirs={"pkg_v003": L.pkg_dirs["pkg_v003"]})
+    with pytest.raises(E, match="not found"):
+        L.claim(WY, package_dirs={**L.pkg_dirs, "pkg_v002": str(tmp_path / "missing")})
     bad = {"pkg": "not-a-sha"}
-    with pytest.raises(sealed.SealedScopeOpeningError, match="is not a sha256"):
-        L.claim(WY, packages=bad, approval_override={"packages": bad})
+    with pytest.raises(E, match="is not a sha256"):
+        L.claim(WY, packages=bad, package_dirs={"pkg": L.pkg_dirs["pkg_v003"]}, approval_override={"packages": bad})
+    assert not sealed.stage_root("stage1").exists()
 
 
 @pytest.mark.parametrize("trace", [sealed.STAGING_NAME, sealed.FINAL_NAME, sealed.THRESHOLDS_NAME,
                                    sealed.FAILED_PREFIX + "_1"])
 def test_any_trace_of_an_earlier_attempt_refuses(L, trace):
-    (sealed.scope_root(L.stage_root, WY) / trace).mkdir(parents=True)
-    with pytest.raises(sealed.SealedScopeOpeningError, match="already opened"):
+    (sealed.scope_root("stage1", WY) / trace).mkdir(parents=True)
+    with pytest.raises(E, match="already opened"):
         L.claim(WY)
-    assert not (sealed.scope_root(L.stage_root, WY) / sealed.RECEIPT_NAME).exists()
+    assert not (sealed.scope_root("stage1", WY) / sealed.RECEIPT_NAME).exists()
 
 
 def test_a_lost_race_refuses(L, monkeypatch):
-    root = sealed.scope_root(L.stage_root, WY)
+    root = sealed.scope_root("stage1", WY)
     root.mkdir(parents=True)
-    monkeypatch.setattr(sealed, "check_not_opened", lambda stage_root, scope_id: None)
-    real = sealed.stage_receipts
+    monkeypatch.setattr(sealed, "check_not_opened", lambda stage_id, scope_id: None)
+    real = sealed._check_earlier
 
-    def racing(stage_root, *, stage_id):
-        out = real(stage_root, stage_id=stage_id)
+    def racing(*args):
+        out = real(*args)
         (root / sealed.RECEIPT_NAME).write_text("{}", encoding="utf-8")
         return out
 
-    monkeypatch.setattr(sealed, "stage_receipts", racing)
-    with pytest.raises(sealed.SealedScopeOpeningError, match="another process won"):
+    monkeypatch.setattr(sealed, "_check_earlier", racing)
+    with pytest.raises(E, match="another process won"):
         L.claim(WY)
     assert not (root / sealed.STAGING_NAME).exists()
 
 
+# --------------------------------------------------------------------------- thresholds, scoring, finalise
+
 def test_thresholds_are_frozen_once_before_any_prediction(L):
-    with pytest.raises(sealed.SealedScopeOpeningError, match="no claimed opening"):
-        sealed.freeze_scope_thresholds(L.stage_root, WY, table_path=L.table(WY))
+    with pytest.raises(E, match="no claimed opening"):
+        sealed.freeze_scope_thresholds("stage1", WY, table_path=L.table(WY))
     L.claim(WY)
-    staging = sealed.scope_staging_dir(L.stage_root, WY)
-    pred = staging / "dev_wy2026" / "runs" / "r" / "test" / "model_epoch001" / sealed.PREDICTION_FILE_NAME
-    pred.parent.mkdir(parents=True)
-    pred.write_bytes(b"synthetic")
-    with pytest.raises(sealed.SealedScopeOpeningError, match="before the thresholds were frozen"):
-        sealed.freeze_scope_thresholds(L.stage_root, WY, table_path=L.table(WY))
-    pred.unlink()
-    rec = sealed.freeze_scope_thresholds(L.stage_root, WY, table_path=L.table(WY))
+    root = sealed.scope_root("stage1", WY)
+    staging = sealed.scope_staging_dir("stage1", WY)
+    inside = staging / "dev26" / "r" / sealed.PREDICTION_FILE_NAME  # short: test paths are deep
+    stray = root / "stray_run" / sealed.PREDICTION_FILE_NAME  # outside staging, inside the scope folder
+    for pred in (inside, stray):
+        pred.parent.mkdir(parents=True)
+        pred.write_bytes(b"synthetic")
+        with pytest.raises(E, match="before the thresholds were frozen"):
+            sealed.freeze_scope_thresholds("stage1", WY, table_path=L.table(WY))
+        pred.unlink()
+    rec = sealed.freeze_scope_thresholds("stage1", WY, table_path=L.table(WY))
     assert rec["table_sha256"] == sha256_path(L.table(WY))
     assert rec["threshold_method_sha256"] == L.procedure["threshold_method_sha256"]
-    with pytest.raises(sealed.SealedScopeOpeningError, match="frozen once"):
-        sealed.freeze_scope_thresholds(L.stage_root, WY, table_path=L.table(WY))
+    with pytest.raises(E, match="frozen once"):
+        sealed.freeze_scope_thresholds("stage1", WY, table_path=L.table(WY))
 
 
-def test_finalise_needs_thresholds_and_the_recorded_hashes(L):
+def test_verify_before_scoring_writes_a_record(L):
+    with pytest.raises(E, match="no claimed opening"):
+        L.verify(WY)
     L.claim(WY)
-    f = sealed.scope_staging_dir(L.stage_root, WY) / "report.json"
+    with pytest.raises(E, match="never frozen"):
+        L.verify(WY)
+    table = L.table(WY)
+    sealed.freeze_scope_thresholds("stage1", WY, table_path=table)
+    with pytest.raises(E, match="entry_point"):
+        sealed.verify_scope_for_scoring("stage1", WY, scoring_procedure=L.procedure, entry_point="")
+    rec = L.verify(WY)
+    assert rec["entry_point"] == "tests.synthetic_scorer" and rec["rescore"] is False
+    assert rec["head"] == L.head and rec["dirty_tracked_files"] == []
+    assert rec["procedure_sha256"] == L.procedure["checksum_sha256"]
+    assert sealed.scoring_records("stage1", WY) == [rec]
+    with pytest.raises(E, match="is not the one this scope is scored with"):
+        L.verify(WY, procedure=_procedure(floor=2.0))
+    table.write_text("basin,q2,q5\nsynthetic,9,9\n", encoding="utf-8")
+    with pytest.raises(E, match="changed or vanished"):
+        L.verify(WY)
+    table.write_text("basin,q2,q5\nsynthetic,1,2\n", encoding="utf-8")
+    assert len(sealed.scoring_records("stage1", WY)) == 1
+
+
+def test_a_scoring_file_edited_after_the_claim_refuses_scoring(L):
+    L.claim(WY)
+    sealed.freeze_scope_thresholds("stage1", WY, table_path=L.table(WY))
+    L.verify(WY)
+    events = L.repo / "src" / "events.py"
+    original = events.read_bytes()
+    events.write_text("def events(): return 99  # edited after seeing numbers\n", encoding="utf-8")
+    with pytest.raises(E, match="scoring must be identical"):
+        L.verify(WY)
+    assert len(sealed.scoring_records("stage1", WY)) == 1
+    events.write_bytes(original)
+    L.verify(WY)
+    assert len(sealed.scoring_records("stage1", WY)) == 2
+
+
+def test_finalise_needs_thresholds_the_exact_file_list_and_the_recorded_hashes(L):
+    L.claim(WY)
+    staging = sealed.scope_staging_dir("stage1", WY)
+    f = staging / "report.json"
     f.write_text("{}", encoding="utf-8")
     good = {"report.json": sha256_path(f)}
-    with pytest.raises(sealed.SealedScopeOpeningError, match="never frozen"):
-        sealed.finalise_scope_opening(L.stage_root, WY, outputs=good)
+    with pytest.raises(E, match="never frozen"):
+        sealed.finalise_scope_opening("stage1", WY, outputs=good)
     table = L.table(WY)
-    sealed.freeze_scope_thresholds(L.stage_root, WY, table_path=table)
-    with pytest.raises(sealed.SealedScopeOpeningError, match="no outputs"):
-        sealed.finalise_scope_opening(L.stage_root, WY, outputs={})
-    with pytest.raises(sealed.SealedScopeOpeningError, match="recorded"):
-        sealed.finalise_scope_opening(L.stage_root, WY, outputs={"report.json": "0" * 64})
+    sealed.freeze_scope_thresholds("stage1", WY, table_path=table)
+    with pytest.raises(E, match="no outputs"):
+        sealed.finalise_scope_opening("stage1", WY, outputs={})
+    with pytest.raises(E, match="recorded"):
+        sealed.finalise_scope_opening("stage1", WY, outputs={"report.json": "0" * 64})
+    with pytest.raises(E, match=r"missing \['forgotten.json'\]"):
+        sealed.finalise_scope_opening("stage1", WY, outputs={**good, "forgotten.json": "0" * 64})
+    extra = staging / "sub" / "unlisted.csv"
+    extra.parent.mkdir()
+    extra.write_text("x\n", encoding="utf-8")
+    with pytest.raises(E, match=r"unlisted \['sub/unlisted.csv'\]"):
+        sealed.finalise_scope_opening("stage1", WY, outputs=good)
+    shutil.rmtree(extra.parent)
     table.write_text("basin,q2,q5\nsynthetic,9,9\n", encoding="utf-8")
-    with pytest.raises(sealed.SealedScopeOpeningError, match="changed or vanished"):
-        sealed.finalise_scope_opening(L.stage_root, WY, outputs=good)
+    with pytest.raises(E, match="changed or vanished"):
+        sealed.finalise_scope_opening("stage1", WY, outputs=good)
     table.write_text("basin,q2,q5\nsynthetic,1,2\n", encoding="utf-8")
-    final = sealed.finalise_scope_opening(L.stage_root, WY, outputs=good)
-    root = sealed.scope_root(L.stage_root, WY)
+    final = sealed.finalise_scope_opening("stage1", WY, outputs=good)
+    root = sealed.scope_root("stage1", WY)
     assert final == root / sealed.FINAL_NAME and not (root / sealed.STAGING_NAME).exists()
     rec = json.loads((final / sealed.OUTPUTS_MANIFEST_NAME).read_text(encoding="utf-8"))
     assert rec["receipt_sha256"] == sha256_path(root / sealed.RECEIPT_NAME)
     assert rec["thresholds_sha256"] == sha256_path(root / sealed.THRESHOLDS_NAME)
-    assert sealed.scope_report(L.stage_root, WY)["files"] == ["report.json"]
-    with pytest.raises(sealed.SealedScopeOpeningError, match="no claimed opening"):
-        sealed.finalise_scope_opening(L.stage_root, WY, outputs=good)
-    with pytest.raises(sealed.SealedScopeOpeningError, match="already opened"):
+    assert sealed.scope_report("stage1", WY)["files"] == ["report.json"]
+    L.verify(WY)  # scoring reads the finalised folder; the guard still works there
+    with pytest.raises(E, match="no open staging folder"):
+        sealed.finalise_scope_opening("stage1", WY, outputs=good)
+    with pytest.raises(E, match="already opened"):
         L.claim(WY)
 
 
 def test_both_scopes_finalise_into_separate_reports(L):
     L.run_through(WY)
     L.run_through(HO)
-    reports = {sid: sealed.scope_report(L.stage_root, sid) for sid in sealed.SEALED_SCOPES}
+    reports = {sid: sealed.scope_report("stage1", sid) for sid in sealed.SEALED_SCOPES}
     assert reports[WY]["folder"] != reports[HO]["folder"]
     assert all(r["files"] == ["report.json"] for r in reports.values())
-
-
-def test_an_earlier_stage_does_not_block_a_later_stage(L):
-    L.claim(WY)
-    receipt = (sealed.scope_root(L.stage_root, WY) / sealed.RECEIPT_NAME).as_posix()
-    assert sealed.find_existing_openings(L.tmp, stage_id="stage1") == [receipt]
-    assert sealed.find_existing_openings(L.tmp, stage_id="stage2") == []
-    unreadable = L.tmp / "odd" / sealed.RECEIPT_NAME
-    unreadable.parent.mkdir()
-    unreadable.write_text("not json", encoding="utf-8")
-    assert sealed.find_existing_openings(L.tmp, stage_id="stage2") == [unreadable.as_posix()]
-    proc2 = _procedure(L.repo, stage_id="stage2")
-    contract = _contract(WY)
-    approval = _approval(L.tmp / "a2", scope_id=WY, contract=contract, manifest=L.manifest, procedure=proc2,
-                         stage_id="stage2")
-    receipt2 = sealed.claim_scope_opening(
-        L.tmp / "stage2_root", scope_id=WY, stage_id="stage2", approval_path=approval, scope_contract=contract,
-        manifest=L.manifest, scoring_procedure=proc2, repo_root=L.repo, expected_commit=COMMIT, packages=PKG)
-    assert receipt2["stage_id"] == "stage2" and receipt2["earlier_openings_same_stage"] == {}
-
-
-def test_a_stage_root_holds_one_stage(L):
-    L.claim(WY)
-    with pytest.raises(sealed.SealedScopeOpeningError, match="one stage root holds one stage"):
-        sealed.stage_receipts(L.stage_root, stage_id="stage2")

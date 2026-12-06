@@ -27,7 +27,8 @@ What is here:
 * :func:`history_valid` / :func:`wy2026_history_valid` -- the score-blind part
   of the eligibility (input windows free of forcing gaps), from gap timestamps;
 * :data:`EVALUATION_SLOTS`, :func:`opening_run_folder_plan` /
-  :func:`materialise_opening_run_folder` -- a separate folder per run and slot
+  :func:`materialise_opening_run_folder` -- a separate folder per run and slot,
+  only inside the claimed staging folder of the slot's scope
   (development basins on WY2026; held-out basins on the rotation years and on
   WY2026), checkpoint copies verified by sha256, the run's own path entries,
   test dates and (held-out slots) test basin list rewritten; the real run
@@ -48,6 +49,7 @@ import pandas as pd
 import yaml
 
 from .atomic_shard_store import canonical_json_sha256, sha256_path
+from .devpop_common120_audit_contract import canonical_membership_sha256
 from . import sealed_scope_opening as sealed
 from . import wy_rotation_split as split
 
@@ -490,45 +492,119 @@ def slot_test_dates(slot: str, cycle: int, opening_contract: Mapping) -> dict:
     return {k: cyc["frozen_nh_dates"][k] for k in ("test_start_date", "test_end_date")}
 
 
-def opening_run_folder_plan(run: Mapping, *, slot: str, scope_root, package_dir: str, opening_contract: Mapping,
-                            test_basin_file: Optional[str] = None,
+SLOT_DIRS = {"dev_wy2026": "dev26", "holdout_rotation_year": "horot", "holdout_wy2026": "ho26"}
+if set(SLOT_DIRS) != set(EVALUATION_SLOTS):
+    raise ImportError("every evaluation slot needs a short folder name")
+
+
+def run_folder_name(run: Mapping) -> str:
+    """Short folder name of one run (paths stay well under the Windows limit):
+    ``c<cycle>_base`` or ``c<cycle>_l<lambda>``; the full run id is in the
+    folder manifest."""
+    if run["family"] == "base":
+        return f"c{int(run['cycle'])}_base"
+    if run["family"] == "magw":
+        return f"c{int(run['cycle'])}_l{float(run['lambda']):g}"
+    raise Wy2026OpeningError(f"{run['run_id']}: unknown family {run['family']!r}")
+
+
+def _basin_list(path) -> list[str]:
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except OSError as exc:
+        raise Wy2026OpeningError(f"cannot read basin list {path}: {exc}") from exc
+    return [line.strip() for line in text.splitlines() if line.strip()]
+
+
+def _check_basin_list(path, *, count: int, membership_sha256: str, what: str) -> None:
+    ids = _basin_list(path)
+    if len(ids) != count or len(set(ids)) != len(ids):
+        raise Wy2026OpeningError(f"{what} {path}: expected {count} unique basins, got {len(ids)} "
+                                 f"({len(set(ids))} unique)")
+    if canonical_membership_sha256(ids) != membership_sha256:
+        raise Wy2026OpeningError(f"{what} {path}: membership sha256 is not the frozen list's")
+
+
+def opening_run_folder_plan(run: Mapping, *, slot: str, stage_id: str, package_dir: str,
+                            opening_contract: Mapping, test_basin_file: Optional[str] = None,
                             extra_config: Optional[Mapping[str, Any]] = None) -> dict:
     """What the folder of one run in one evaluation slot holds (no file is
-    written).
+    written). The slot's scope must already be claimed for ``stage_id``: the
+    run folder is ``<staging of the scope>/<slot code>/runs/<run folder name>``
+    in the stage's fixed folder, ``package_dir`` must be one of the package
+    folders the receipt records, and the opening contract must be the one the
+    receipt names.
 
-    ``run``: one entry of :func:`runs_from_manifest`. ``scope_root``: the
-    staging folder of the slot's scope (``<stage root>/<scope>/opening.staging``)
-    (``sealed_scope_opening.scope_staging_dir``); the run folder is
-    ``scope_root/<slot>/runs/<run_id>``. ``test_basin_file``: required for the
-    held-out slots (the held-out list), refused for the development slot
-    (which keeps the run's own list). ``extra_config``: the loader's opening
-    keys once Q3 is decided; may not touch protected keys."""
+    ``run``: one entry of :func:`runs_from_manifest`. ``test_basin_file``:
+    required for the held-out slots (the 250 held-out ids, checked by count and
+    membership sha256), refused for the development slot (which keeps the
+    run's own list, checked against the frozen development population when
+    the folder is made). ``extra_config``: the loader's opening keys once Q3
+    is decided; may not touch protected keys."""
+    contract_sha = _check_checksum(opening_contract, "opening contract")
+    spec = _slot_spec(slot)
+    staging = sealed.scope_staging_dir(stage_id, spec["scope_id"])
+    receipt = sealed.claimed_receipt(stage_id, spec["scope_id"])
+    if receipt.get("dates_contract_sha256") != contract_sha:
+        raise Wy2026OpeningError(f"opening contract {contract_sha} is not the one the {spec['scope_id']} receipt "
+                                 f"names ({receipt.get('dates_contract_sha256')})")
+    pkg = Path(package_dir).resolve().as_posix()
+    if pkg not in set(receipt.get("package_dirs", {}).values()):
+        raise Wy2026OpeningError(f"package folder {package_dir} is not one the {spec['scope_id']} receipt records "
+                                 f"{sorted(receipt.get('package_dirs', {}).values())}")
+    return _plan(run, slot=slot, stage_id=stage_id, staging=staging, package_dir=pkg,
+                 opening_contract=opening_contract, test_basin_file=test_basin_file, extra_config=extra_config)
+
+
+def preview_run_folder_plan(run: Mapping, *, slot: str, stage_id: str, package_dir: str,
+                            opening_contract: Mapping, test_basin_file: Optional[str] = None) -> dict:
+    """The same plan before the claim, for the preflight's dry run: the folder
+    the run would get in the stage's fixed staging folder. Marked as a preview;
+    :func:`materialise_opening_run_folder` refuses it."""
     _check_checksum(opening_contract, "opening contract")
+    spec = _slot_spec(slot)
+    staging = sealed.scope_root(stage_id, spec["scope_id"]) / sealed.STAGING_NAME
+    plan = _plan(run, slot=slot, stage_id=stage_id, staging=staging,
+                 package_dir=Path(package_dir).resolve().as_posix(), opening_contract=opening_contract,
+                 test_basin_file=test_basin_file, extra_config=None)
+    return dict(plan, preview=True)
+
+
+def _slot_spec(slot: str) -> dict:
+    if slot not in EVALUATION_SLOTS:
+        raise Wy2026OpeningError(f"unknown evaluation slot {slot!r}; known {sorted(EVALUATION_SLOTS)}")
+    return EVALUATION_SLOTS[slot]
+
+
+def _plan(run: Mapping, *, slot: str, stage_id: str, staging: Path, package_dir: str, opening_contract: Mapping,
+          test_basin_file: Optional[str], extra_config: Optional[Mapping[str, Any]]) -> dict:
     dates = slot_test_dates(slot, run["cycle"], opening_contract)
     spec = EVALUATION_SLOTS[slot]
     src = Path(run["nh_run_dir"])
-    sr = Path(scope_root)
-    if not (sr.name == spec["scope_id"] or (sr.name == sealed.STAGING_NAME and sr.parent.name == spec["scope_id"])):
-        raise Wy2026OpeningError(f"slot {slot} belongs to scope {spec['scope_id']}, scope_root is {scope_root}")
-    dst = Path(scope_root) / slot / "runs" / run["run_id"]
+    dst = Path(staging) / SLOT_DIRS[slot] / "runs" / run_folder_name(run)
     extra = dict(extra_config or {})
     clash = sorted(set(extra) & PROTECTED_CONFIG_KEYS)
     if clash:
         raise Wy2026OpeningError(f"extra config may not set protected keys {clash}")
     basins = {}
     if spec["scope_id"] == HOLDOUT_SCOPE_ID:
-        if not test_basin_file or Path(str(test_basin_file)).name != HOLDOUT_LIST_NAME:
+        from . import spatial_holdout_opening as holdout  # it imports this module
+
+        if not test_basin_file:
             raise Wy2026OpeningError(f"slot {slot} needs test_basin_file = the held-out list {HOLDOUT_LIST_NAME}")
+        _check_basin_list(test_basin_file, count=holdout.HOLDOUT_COUNT,
+                          membership_sha256=holdout.HOLDOUT_MEMBERSHIP_SHA256, what="held-out list")
         basins = {"test_basin_file": str(test_basin_file)}
     elif test_basin_file is not None:
         raise Wy2026OpeningError(f"slot {slot} keeps the run's own test basin list")
     required = [f"model_epoch{e:03d}.pt" for e in run["epochs"]] + [SCALER_FILE, TRAIN_SEALING_RECEIPT]
     if run["family"] == "magw":
         required.append(MAGNITUDE_WEIGHTS)
-    overrides = {**dates, **basins, "data_dir": str(package_dir), "run_dir": dst.as_posix(),
+    overrides = {**dates, **basins, "data_dir": package_dir, "run_dir": dst.as_posix(),
                  "train_dir": (dst / TRAIN_DATA).as_posix(), "img_log_dir": (dst / "img_log").as_posix(), **extra}
-    return {"slot": slot, "scope_id": spec["scope_id"], "run_id": run["run_id"], "cycle": run["cycle"],
-            "epochs": list(run["epochs"]), "source_dir": src.as_posix(), "opening_dir": dst.as_posix(),
+    return {"slot": slot, "scope_id": spec["scope_id"], "stage_id": stage_id, "run_id": run["run_id"],
+            "cycle": run["cycle"], "epochs": list(run["epochs"]), "source_dir": src.as_posix(),
+            "opening_dir": dst.as_posix(),
             "copy_checkpoints": [f"model_epoch{e:03d}.pt" for e in run["epochs"]],
             "copy_tree": TRAIN_DATA, "required_files": required, "config_overrides": overrides}
 
@@ -544,10 +620,17 @@ def _inside(a: Path, b: Path) -> bool:
 def materialise_opening_run_folder(plan: Mapping, *, opening_contract: Mapping, run: Mapping) -> dict:
     """Create the folder of one run in one slot from ``plan``: copy the picked
     checkpoints and ``train_data/`` (each file verified by sha256 against the
-    source), write the rewritten config.yml and a folder manifest. The source
-    folder is only read. Refuses if the folder exists or a required file is
-    missing. Reads no observation or prediction."""
+    source), write the rewritten config.yml and a folder manifest. The folder
+    must lie inside the claimed staging folder of the plan's scope. The source
+    folder is only read. Refuses if the folder exists, a required file is
+    missing, or (development slot) the run's test basin list is not the
+    frozen development population. Reads no observation or prediction."""
+    if plan.get("preview"):
+        raise Wy2026OpeningError("a preview plan is not materialised; plan again after the claim")
     src, dst = Path(plan["source_dir"]), Path(plan["opening_dir"])
+    staging = sealed.scope_staging_dir(plan["stage_id"], plan["scope_id"])
+    if not _inside(dst, staging) or dst.resolve() == staging.resolve():
+        raise Wy2026OpeningError(f"opening folder {dst} is not inside the claimed staging folder {staging}")
     if _inside(dst, src) or _inside(src, dst):
         raise Wy2026OpeningError(f"opening folder {dst} and source {src} overlap")
     if dst.exists():
@@ -559,6 +642,12 @@ def materialise_opening_run_folder(plan: Mapping, *, opening_contract: Mapping, 
     with open(src / "config.yml", "r", encoding="utf-8") as fh:
         cfg = yaml.safe_load(fh)
     _check_source_config(cfg, run=run, opening_contract=opening_contract)
+    if plan["scope_id"] == SCOPE_ID:
+        pop = opening_contract["basin_population"]
+        if not cfg.get("test_basin_file"):
+            raise Wy2026OpeningError(f"{run['run_id']}: config has no test_basin_file")
+        _check_basin_list(cfg["test_basin_file"], count=pop["count"], membership_sha256=pop["membership_sha256"],
+                          what=f"{run['run_id']} test basin list")
     files = [*plan["copy_checkpoints"],
              *sorted(p.relative_to(src).as_posix() for p in (src / plan["copy_tree"]).rglob("*") if p.is_file())]
     dst.mkdir(parents=True)
@@ -573,7 +662,7 @@ def materialise_opening_run_folder(plan: Mapping, *, opening_contract: Mapping, 
     new_cfg = dict(cfg)
     new_cfg.update(plan["config_overrides"])
     (dst / "config.yml").write_text(yaml.safe_dump(new_cfg, sort_keys=True), encoding="utf-8")
-    record = {"slot": plan["slot"], "scope_id": plan["scope_id"],
+    record = {"slot": plan["slot"], "scope_id": plan["scope_id"], "stage_id": plan["stage_id"],
               "run_id": plan["run_id"], "cycle": plan["cycle"], "epochs": plan["epochs"],
               "source_dir": src.as_posix(), "source_config_sha256": sha256_path(src / "config.yml"),
               "config_sha256": sha256_path(dst / "config.yml"),
@@ -585,35 +674,36 @@ def materialise_opening_run_folder(plan: Mapping, *, opening_contract: Mapping, 
 
 # --------------------------------------------------------------------------- event-score plug-in
 
-def event_score_inputs(manifest: Mapping, *, out_root, slot: str) -> dict:
-    """What the later event-score run reads for one slot, and must verify
-    first. ``out_root`` is the stage root; each scope has its own opening
-    there (opened when ready, independently of the other scope). It must
-    refuse unless that scope's receipt exists, its thresholds were frozen
-    before any prediction, the opening is finalised, every prediction file's
-    sha256 equals the outputs manifest, and the scoring files equal the
-    stage's frozen scoring procedure. The two scopes are reported separately,
-    never pooled."""
+def event_score_inputs(manifest: Mapping, *, stage_id: str, slot: str) -> dict:
+    """What the later event-score run reads for one slot. Its first call must
+    be ``sealed_scope_opening.verify_scope_for_scoring(stage_id, scope_id,
+    scoring_procedure=..., entry_point=...)``, which refuses unless the scope
+    was claimed, the scoring files equal the frozen procedure and the frozen
+    threshold table is unchanged, and writes a scoring record. Then it must
+    check the rest of ``must_verify``. Each scope has its own opening (opened
+    when ready, independently of the other scope); the two are reported
+    separately, never pooled."""
     if slot not in EVALUATION_SLOTS:
         raise Wy2026OpeningError(f"unknown evaluation slot {slot!r}")
     scope = EVALUATION_SLOTS[slot]["scope_id"]
-    root = sealed.scope_root(out_root, scope)
-    base = root / sealed.FINAL_NAME / slot
+    root = sealed.scope_root(stage_id, scope)
+    base = root / sealed.FINAL_NAME / SLOT_DIRS[slot]
+    runs = {(r["cycle"], r["run_id"]): run_folder_name(r) for r in runs_from_manifest(manifest)}
     return {
-        "slot": slot, "scope_id": scope,
+        "slot": slot, "scope_id": scope, "stage_id": stage_id,
+        "first_call": "sealed_scope_opening.verify_scope_for_scoring",
         "receipt": (root / sealed.RECEIPT_NAME).as_posix(),
         "thresholds_record": (root / sealed.THRESHOLDS_NAME).as_posix(),
         "outputs_manifest": (root / sealed.FINAL_NAME / sealed.OUTPUTS_MANIFEST_NAME).as_posix(),
-        "must_verify": ["receipt exists and names this scope, the manifest sha256 below, the scope contract "
-                        "and the stage's scoring-procedure sha256",
-                        "scoring files at this checkout equal the frozen scoring procedure",
-                        "threshold record exists, names the receipt, and its table sha256 is unchanged",
+        "must_verify": ["first call: verify_scope_for_scoring (receipt, scoring files, scoring procedure, "
+                        "threshold table; writes a scoring record)",
+                        "receipt names the manifest sha256 below",
                         "opening finalised (final folder present, staging absent)",
                         "every prediction file sha256 equals the outputs manifest",
                         "eligibility table sha256 equals the outputs manifest"],
         "manifest_sha256": manifest["checksum_sha256"],
         "predictions": [{"evaluation_id": r["evaluation_id"], "roles": r["roles"],
-                         "path": (base / "runs" / r["run_id"] / "test" / f"model_epoch{r['epoch']:03d}"
-                                  / "test_results.p").as_posix()}
+                         "path": (base / "runs" / runs[(r["cycle"], r["run_id"])] / "test"
+                                  / f"model_epoch{r['epoch']:03d}" / sealed.PREDICTION_FILE_NAME).as_posix()}
                         for r in manifest["evaluations"]],
     }

@@ -14,20 +14,24 @@ held-out basins beyond their ids; writes nothing. It:
 4. with ``--scoring-procedure``, verifies the frozen scoring-procedure record
    (checksum, and that every scoring file at this checkout has its recorded
    sha256);
-5. with ``--out-root`` (the stage root) and ``--open-scope``, prints each
-   scope's opening state, refuses if the scope to open was already opened, and
-   compares the scoring procedure with any earlier opening of the same stage
-   (scoring must be identical unless a logged decision allows it); with
-   ``--scan-root`` also scans for an earlier receipt of that stage and scope;
-6. with ``--plan-root`` and the package/list paths, prints the planned
-   per-slot, per-run folders (dry run: nothing is copied).
+5. with ``--open-scope``, prints each scope's opening state in the stage's
+   fixed folder, scans this project's ``.scratch_local`` for an earlier
+   receipt of that scope (same stage, or same checkpoint manifest under any
+   stage), refuses if one exists, and compares the scoring procedure with any
+   earlier opening of the same stage (scoring must be identical unless a
+   logged decision allows it);
+6. with the package/list paths, prints the planned per-slot, per-run folders
+   in the stage's fixed staging folder (dry run: nothing is created).
 
-    python scripts/wy2026_opening_preflight.py \
-        [--holdout-periods rotation_years wy2026] \
-        [--inputs-root .../out --recheck-root .../scoreblind_recheck_job46965202] \
-        [--scoring-procedure <frozen record .json>]         [--out-root <stage root> --open-scope wy2026_development] [--scan-root <dir>] \
-        [--plan-root <dir> --wy2026-package <dir> --rotation-package <v002 dir> \
+    python scripts/wy2026_opening_preflight.py
+        [--stage-id stage1]
+        [--holdout-periods rotation_years wy2026]
+        [--inputs-root .../out --recheck-root .../scoreblind_recheck_job46965202]
+        [--scoring-procedure <frozen record .json>]
+        [--open-scope wy2026_development]
+        [--wy2026-package <dir> --rotation-package <v002 dir>
          --holdout-basin-file <.../spatial_holdout_nonca.txt>]
+    (one command line; shown split here)
 
 Exit code 0 only if every check passes (and the scope to open is unopened when given).
 """
@@ -48,7 +52,7 @@ from src.baseline import wy2026_opening as w  # noqa: E402
 
 DEFAULT_MANIFEST = PROJECT_ROOT / "config" / "wy2026_opening_v001" / "checkpoint_manifest.json"
 PERIOD_TO_SLOT = {holdout.ROTATION_YEARS: "holdout_rotation_year", holdout.WY2026_PERIOD: "holdout_wy2026"}
-PLAN_ARGS = ("plan_root", "wy2026_package", "rotation_package", "holdout_basin_file")
+PLAN_ARGS = ("wy2026_package", "rotation_package", "holdout_basin_file")
 
 
 def main(argv=None) -> int:
@@ -59,21 +63,17 @@ def main(argv=None) -> int:
     ap.add_argument("--inputs-root", type=Path)
     ap.add_argument("--recheck-root", type=Path)
     ap.add_argument("--scoring-procedure", type=Path)
-    ap.add_argument("--out-root", type=Path, help="stage root holding one opening folder per scope")
     ap.add_argument("--open-scope", choices=list(sealed.SEALED_SCOPES), help="the scope about to be opened")
-    ap.add_argument("--scan-root", type=Path)
-    ap.add_argument("--stage-id", default="stage1", help="model stage of this opening (one opening per stage)")
-    ap.add_argument("--plan-root", type=Path)
+    ap.add_argument("--stage-id", default="stage1", choices=list(sealed.STAGE_IDS),
+                    help="model stage of this opening (one opening per scope and stage)")
     ap.add_argument("--wy2026-package")
     ap.add_argument("--rotation-package")
     ap.add_argument("--holdout-basin-file")
     a = ap.parse_args(argv)
     if (a.inputs_root is None) != (a.recheck_root is None):
         ap.error("--inputs-root and --recheck-root go together")
-    if (a.out_root is None) != (a.open_scope is None):
-        ap.error("--out-root and --open-scope go together")
     if len({getattr(a, k) is None for k in PLAN_ARGS}) != 1:
-        ap.error("--plan-root, --wy2026-package, --rotation-package and --holdout-basin-file go together")
+        ap.error("--wy2026-package, --rotation-package and --holdout-basin-file go together")
 
     contract = w.verify_opening_contract(w.build_opening_contract())
     print(f"scope {contract['scope_id']}: contract {contract['contract_id']} sha256 {contract['checksum_sha256']}")
@@ -114,7 +114,7 @@ def main(argv=None) -> int:
     if a.scoring_procedure is not None:
         try:
             proc = sealed.verify_scoring_procedure(json.loads(a.scoring_procedure.read_text(encoding="utf-8")),
-                                                   repo_root=PROJECT_ROOT)
+                                                   check_files=True)
             print(f"scoring procedure sha256 {proc['checksum_sha256']} (stage {proc['stage_id']}, frozen commit "
                   f"{proc['scoring_commit']}, {len(proc['scoring_files'])} scoring files equal at this checkout, "
                   f"threshold method sha256 {proc['threshold_method_sha256']})")
@@ -124,49 +124,47 @@ def main(argv=None) -> int:
         except (OSError, ValueError, sealed.SealedScopeOpeningError) as exc:
             print(f"scoring procedure REFUSE: {exc}")
             ok = False
-    if a.out_root is not None:
-        print(f"stage root {a.out_root.as_posix()} ({a.stage_id}):")
+    if a.open_scope is not None:
+        print(f"stage folder {sealed.stage_root(a.stage_id).as_posix()} ({a.stage_id}):")
         for sid in sealed.SEALED_SCOPES:
-            print(f"  {sid}: {sealed.opening_state(a.out_root, sid)}")
+            print(f"  {sid}: {sealed.opening_state(a.stage_id, sid)}")
+        unreadable: list = []
         try:
-            sealed.check_not_opened(a.out_root, a.open_scope)
-            print(f"  {a.open_scope} not opened")
+            sealed.check_not_opened(a.stage_id, a.open_scope)
+            receipts = sealed.project_receipts(unreadable)
         except sealed.SealedScopeOpeningError as exc:
             print(f"  REFUSE: {exc}")
-            ok = False
-        try:
-            earlier = sealed.stage_receipts(a.out_root, stage_id=a.stage_id)
-        except sealed.SealedScopeOpeningError as exc:
-            print(f"  REFUSE: {exc}")
-            ok, earlier = False, {}
-        for sid, rec in sorted(earlier.items()):
-            if sid == a.open_scope:
+            ok, receipts = False, []
+        for p in unreadable:
+            print(f"  note: unreadable file outside the fixed folder skipped (not a receipt of any scope): {p}")
+        blocking = [p for p, rec in receipts if rec.get("scope_id") == a.open_scope
+                    and (rec.get("stage_id") == a.stage_id or rec.get("manifest_sha256") == manifest["checksum_sha256"])]
+        print(f"  receipts of {a.open_scope} for {a.stage_id} or this manifest under .scratch_local: "
+              f"{blocking or 'none'}")
+        ok = ok and not blocking
+        for p, rec in receipts:
+            if rec.get("stage_id") != a.stage_id or rec.get("scope_id") == a.open_scope:
                 continue
-            same = proc is not None and rec.get("scoring_procedure_sha256") == proc["checksum_sha256"]                 and rec.get("manifest_sha256") == manifest["checksum_sha256"]
-            print(f"  earlier opening {sid} ({rec.get('claimed_at_utc')}): scoring procedure "
+            same = (proc is not None and rec.get("scoring_procedure_sha256") == proc["checksum_sha256"]
+                    and rec.get("manifest_sha256") == manifest["checksum_sha256"])
+            print(f"  earlier opening {rec.get('scope_id')} ({rec.get('claimed_at_utc')}, {p}): scoring procedure "
                   f"{rec.get('scoring_procedure_sha256')}, manifest {rec.get('manifest_sha256')} -> "
                   f"{'identical' if same else 'DIFFERENT or unchecked: needs the same record or a logged decision'}")
             ok = ok and same
-    if a.scan_root is not None:
-        found = sealed.find_existing_openings(a.scan_root, stage_id=a.stage_id, scope_id=a.open_scope)
-        what = a.open_scope or "any scope"
-        print(f"{a.stage_id} opening receipts of {what} under {a.scan_root.as_posix()}: {found or 'none'}")
-        ok = ok and not found
 
-    if a.plan_root is not None:
+    if a.wy2026_package is not None:
         slots = ["dev_wy2026", *[PERIOD_TO_SLOT[p] for p in hc["scored_periods"]]]
-        print(f"planned run folders under {a.plan_root.as_posix()} (dry run), slots {slots}:")
+        print(f"planned run folders in {sealed.stage_root(a.stage_id).as_posix()} (dry run), slots {slots}:")
         for slot in slots:
             spec = w.EVALUATION_SLOTS[slot]
-            scope_root = a.plan_root / spec["scope_id"] / sealed.STAGING_NAME
             package = a.rotation_package if spec["period"] == "rotation_years" else a.wy2026_package
             basins = a.holdout_basin_file if spec["scope_id"] == holdout.SCOPE_ID else None
             for r in w.runs_from_manifest(manifest):
-                plan = w.opening_run_folder_plan(r, slot=slot, scope_root=scope_root, package_dir=package,
+                plan = w.preview_run_folder_plan(r, slot=slot, stage_id=a.stage_id, package_dir=package,
                                                  opening_contract=contract, test_basin_file=basins)
                 o = plan["config_overrides"]
-                print(f"  {slot:<22} {plan['run_id']}  test {o['test_start_date']}..{o['test_end_date']}  "
-                      f"files {len(plan['required_files'])}")
+                print(f"  {slot:<22} {w.SLOT_DIRS[slot]}/runs/{w.run_folder_name(r):<8} {plan['run_id']}  "
+                      f"test {o['test_start_date']}..{o['test_end_date']}  files {len(plan['required_files'])}")
     return 0 if ok else 2
 
 

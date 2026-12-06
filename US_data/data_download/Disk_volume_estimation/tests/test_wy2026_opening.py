@@ -6,6 +6,9 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import shutil
+import subprocess
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pandas as pd
@@ -276,16 +279,95 @@ def test_history_valid_on_a_rotation_year_for_the_held_out_basins():
 
 # --------------------------------------------------------------------------- per-run, per-slot folders
 
-HOLDOUT_LIST = "/sci/x/config/stage1_baseline_splits_v001/spatial_holdout_nonca.txt"
+DEV_LIST = PROJECT_ROOT / "config" / "stage1_baseline_splits_v001" / "development_train.txt"
+NOW = datetime(2026, 12, 15, 10, tzinfo=timezone.utc)
+WY, HO = w.SCOPE_ID, holdout.SCOPE_ID
 
 
-def _make_source_run(root: Path, run: dict, contract: dict, *, weights=True) -> Path:
+def _git(repo, *args) -> str:
+    out = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr
+    return out.stdout.strip()
+
+
+class Opening:
+    """A tiny temporary git project (the guard's project folder is patched to
+    it) with synthetic scoring files, package folders, copies of the two frozen
+    basin lists (ids only), the real scope contracts and a synthetic manifest."""
+
+    def __init__(self, tmp_path, tmp_path_factory, monkeypatch):
+        self.tmp = tmp_path
+        self.repo = tmp_path_factory.mktemp("g") / "p"  # short: the fixed folders nest deep
+        for rel, text in {"src/scores.py": "def score(): return 1\n", "src/events.py": "def ev(): return 2\n"}.items():
+            (self.repo / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / rel).write_bytes(text.encode("utf-8"))
+        _git(self.repo, "init", "-q")
+        for key, value in (("user.name", "synthetic"), ("user.email", "synthetic@example.invalid"),
+                           ("core.autocrlf", "false"), ("commit.gpgsign", "false")):
+            _git(self.repo, "config", key, value)
+        _git(self.repo, "add", "src")
+        _git(self.repo, "commit", "-q", "-m", "synthetic")
+        monkeypatch.setattr(sealed, "_PROJECT_ROOT", self.repo)
+        self.head = _git(self.repo, "rev-parse", "HEAD")
+        lists = tmp_path / "lists"
+        lists.mkdir()
+        self.dev_list = lists / DEV_LIST.name
+        shutil.copyfile(DEV_LIST, self.dev_list)
+        self.holdout_list = lists / w.HOLDOUT_LIST_NAME
+        shutil.copyfile(PROJECT_ROOT / holdout.HOLDOUT_LIST_PATH, self.holdout_list)
+        self.v003, self.v002 = tmp_path / "pkgs" / "v003", tmp_path / "pkgs" / "v002"
+        self.v003.mkdir(parents=True)
+        self.v002.mkdir(parents=True)
+        self.packages = {"wy2026_package": PACKAGE_SHA, "stage1_scientific_package_v002": "c" * 64}
+        self.package_dirs = {"wy2026_package": str(self.v003), "stage1_scientific_package_v002": str(self.v002)}
+        self.contract = w.build_opening_contract()
+        self.contracts = {WY: self.contract, HO: holdout.build_holdout_scope_contract(PROJECT_ROOT)}
+        self.manifest = w.build_checkpoint_manifest(*make_inputs(tmp_path / "inputs"))
+        self.procedure = sealed.build_scoring_procedure(
+            stage_id="stage1", scoring_commit=COMMIT, scoring_files=["src/scores.py", "src/events.py"],
+            threshold_method={"synthetic": "test only"}, metric_spec={"id": "synthetic"},
+            event_rule={"id": "synthetic"}, comparisons=["synthetic"], presentation={"reports": "per scope"})
+        self.procedure_path = tmp_path / "procedure.json"
+        _write(self.procedure_path, self.procedure)
+        self.manifest_path = tmp_path / "manifest.json"
+        _write(self.manifest_path, self.manifest)
+
+    def claim(self, sid):
+        approval = self.tmp / f"approval_{sid}.json"
+        _write(approval, {"stage_id": "stage1", "scope_id": sid,
+                          "scope_contract_sha256": self.contracts[sid]["checksum_sha256"],
+                          "manifest_sha256": self.manifest["checksum_sha256"],
+                          "scoring_procedure_sha256": self.procedure["checksum_sha256"],
+                          "expected_commit": self.head, "packages": self.packages,
+                          "approved_by": "Omri (synthetic test)", "approved_at_utc": "2026-12-14T09:00:00Z"})
+        return sealed.claim_scope_opening(
+            stage_id="stage1", scope_id=sid, approval_path=approval, scope_contract=self.contracts[sid],
+            manifest=self.manifest, scoring_procedure=self.procedure, packages=self.packages,
+            package_dirs=self.package_dirs, job_id="1", now=NOW)
+
+    def source(self, run, **kw):
+        kw.setdefault("basins", self.dev_list)
+        return _make_source_run(run, self.contract, **kw)
+
+    def plan(self, run, slot, **kw):
+        kw.setdefault("package_dir", str(self.v002 if slot == "holdout_rotation_year" else self.v003))
+        if w.EVALUATION_SLOTS.get(slot, {}).get("scope_id") == HO:
+            kw.setdefault("test_basin_file", str(self.holdout_list))
+        return w.opening_run_folder_plan(run, slot=slot, stage_id="stage1", opening_contract=self.contract, **kw)
+
+
+@pytest.fixture
+def O(tmp_path, tmp_path_factory, monkeypatch):
+    return Opening(tmp_path, tmp_path_factory, monkeypatch)
+
+
+def _make_source_run(run: dict, contract: dict, *, basins, weights=True) -> Path:
     src = Path(run["nh_run_dir"])
     cyc = next(c for c in contract["cycles"] if c["cycle"] == run["cycle"])
     cfg = {"experiment_name": run["run_id"], "flashnh_rotation_cycle": run["cycle"],
            "data_dir": "/data/stage1_scientific_package_v002", "run_dir": src.as_posix(),
            "train_dir": (src / "train_data").as_posix(), "img_log_dir": (src / "img_log").as_posix(),
-           "test_basin_file": "/sci/x/development_train.txt", "seq_length": 120, **cyc["frozen_nh_dates"]}
+           "test_basin_file": Path(basins).as_posix(), "seq_length": 120, **cyc["frozen_nh_dates"]}
     (src / "train_data").mkdir(parents=True)
     (src / "config.yml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
     for e in range(1, 13):
@@ -304,32 +386,30 @@ def _tree_hashes(root: Path) -> dict:
             for p in sorted(root.rglob("*")) if p.is_file()}
 
 
-def _magw_run(tmp_path, contract):
-    # short synthetic id: the real long ids exceed the Windows path limit under the test temp dir
+def _magw_run(tmp_path):
+    # short synthetic id and folder: the real long ids exceed the Windows path limit under the test temp dir
     return {"cycle": 2, "run_id": "arm2__cycle2__lam2", "family": "magw", "lambda": 2.0,
             "nh_run_dir": (tmp_path / "m" / "c2l2").as_posix(), "epochs": [10, 11]}
 
 
-def _dev_root(tmp_path):
-    return tmp_path / "o" / w.SCOPE_ID
+def _edited_list(src: Path, dst: Path) -> Path:
+    """The same number of ids with the last one replaced (a wrong list)."""
+    ids = [x.strip() for x in src.read_text(encoding="utf-8").splitlines() if x.strip()]
+    dst.write_text("\n".join([*ids[:-1], "99999999"]) + "\n", encoding="utf-8")
+    return dst
 
 
-def _ho_root(tmp_path):
-    return tmp_path / "o" / w.HOLDOUT_SCOPE_ID
-
-
-def test_run_folder_copies_verified_and_source_untouched(tmp_path):
-    contract = w.build_opening_contract()
-    run = _magw_run(tmp_path, contract)
-    src = _make_source_run(tmp_path, run, contract)
+def test_run_folder_copies_verified_and_source_untouched(O):
+    O.claim(WY)
+    run = _magw_run(O.tmp)
+    src = O.source(run)
     before = _tree_hashes(src)
-    plan = w.opening_run_folder_plan(run, slot="dev_wy2026", scope_root=_dev_root(tmp_path),
-                                     package_dir="/data/v003", opening_contract=contract,
-                                     extra_config={"flashnh_wy2026_opening": "x.json"})
-    rec = w.materialise_opening_run_folder(plan, opening_contract=contract, run=run)
+    plan = O.plan(run, "dev_wy2026", extra_config={"flashnh_wy2026_opening": "x.json"})
+    rec = w.materialise_opening_run_folder(plan, opening_contract=O.contract, run=run)
     dst = Path(plan["opening_dir"])
-    assert dst == _dev_root(tmp_path) / "dev_wy2026" / "runs" / run["run_id"]
-    assert rec["slot"] == "dev_wy2026" and rec["scope_id"] == w.SCOPE_ID
+    assert dst == sealed.scope_staging_dir("stage1", WY) / "dev26" / "runs" / "c2_l2"
+    assert dst.is_relative_to(O.repo / ".scratch_local" / "sealed_openings" / "stage1")
+    assert rec["slot"] == "dev_wy2026" and rec["scope_id"] == WY and rec["stage_id"] == "stage1"
     assert _tree_hashes(src) == before
     assert sorted(rec["copied_sha256"]) == sorted(["model_epoch010.pt", "model_epoch011.pt", w.SCALER_FILE,
                                                    w.TRAIN_SEALING_RECEIPT, w.MAGNITUDE_WEIGHTS])
@@ -339,33 +419,33 @@ def test_run_folder_copies_verified_and_source_untouched(tmp_path):
     cfg = yaml.safe_load((dst / "config.yml").read_text())
     assert cfg["test_start_date"] == "01/10/2025" and cfg["test_end_date"] == "30/09/2026"
     assert cfg["run_dir"] == dst.as_posix() and cfg["train_dir"] == (dst / "train_data").as_posix()
-    assert cfg["img_log_dir"] == (dst / "img_log").as_posix() and cfg["data_dir"] == "/data/v003"
+    assert cfg["img_log_dir"] == (dst / "img_log").as_posix() and cfg["data_dir"] == O.v003.resolve().as_posix()
     assert cfg["flashnh_wy2026_opening"] == "x.json"
     orig = yaml.safe_load((src / "config.yml").read_text())
     for key in ("train_start_date", "train_end_date", "validation_start_date", "validation_end_date",
                 "seq_length", "experiment_name", "flashnh_rotation_cycle", "test_basin_file"):
         assert cfg[key] == orig[key]
     with pytest.raises(w.Wy2026OpeningError, match="made once"):
-        w.materialise_opening_run_folder(plan, opening_contract=contract, run=run)
+        w.materialise_opening_run_folder(plan, opening_contract=O.contract, run=run)
 
 
-@pytest.mark.parametrize("slot,start,end,package", [
-    ("holdout_rotation_year", None, None, "/data/stage1_scientific_package_v002"),
-    ("holdout_wy2026", "01/10/2025", "30/09/2026", "/data/v003"),
+@pytest.mark.parametrize("slot,start,end,folder", [
+    ("holdout_rotation_year", None, None, "horot"),
+    ("holdout_wy2026", "01/10/2025", "30/09/2026", "ho26"),
 ])
-def test_held_out_slots_rewrite_basins_and_dates_only(tmp_path, slot, start, end, package):
-    contract = w.build_opening_contract()
-    run = _magw_run(tmp_path, contract)
-    src = _make_source_run(tmp_path, run, contract)
-    plan = w.opening_run_folder_plan(run, slot=slot, scope_root=_ho_root(tmp_path), package_dir=package,
-                                     opening_contract=contract, test_basin_file=HOLDOUT_LIST)
-    rec = w.materialise_opening_run_folder(plan, opening_contract=contract, run=run)
+def test_held_out_slots_rewrite_basins_and_dates_only(O, slot, start, end, folder):
+    O.claim(HO)
+    run = _magw_run(O.tmp)
+    src = O.source(run)
+    plan = O.plan(run, slot)
+    rec = w.materialise_opening_run_folder(plan, opening_contract=O.contract, run=run)
     dst = Path(plan["opening_dir"])
-    assert dst == _ho_root(tmp_path) / slot / "runs" / run["run_id"] and rec["scope_id"] == w.HOLDOUT_SCOPE_ID
+    assert dst == sealed.scope_staging_dir("stage1", HO) / folder / "runs" / "c2_l2" and rec["scope_id"] == HO
     cfg = yaml.safe_load((dst / "config.yml").read_text())
     orig = yaml.safe_load((src / "config.yml").read_text())
-    frozen = next(c for c in contract["cycles"] if c["cycle"] == 2)["frozen_nh_dates"]
-    assert cfg["test_basin_file"] == HOLDOUT_LIST and cfg["data_dir"] == package
+    frozen = next(c for c in O.contract["cycles"] if c["cycle"] == 2)["frozen_nh_dates"]
+    package = O.v002 if slot == "holdout_rotation_year" else O.v003
+    assert cfg["test_basin_file"] == str(O.holdout_list) and cfg["data_dir"] == package.resolve().as_posix()
     assert cfg["test_start_date"] == (start or frozen["test_start_date"])
     assert cfg["test_end_date"] == (end or frozen["test_end_date"])
     changed = sorted(k for k in set(cfg) | set(orig) if cfg.get(k) != orig.get(k))
@@ -373,70 +453,120 @@ def test_held_out_slots_rewrite_basins_and_dates_only(tmp_path, slot, start, end
                             "test_start_date", "test_end_date"}
 
 
-def test_slot_plan_refuses_wrong_basins_scope_or_slot(tmp_path):
-    contract = w.build_opening_contract()
-    run = _magw_run(tmp_path, contract)
-    kw = dict(package_dir="/v", opening_contract=contract)
+def test_a_plan_needs_the_claim_of_its_scope(O):
+    run = _magw_run(O.tmp)
+    with pytest.raises(sealed.SealedScopeOpeningError, match="no claimed opening"):
+        O.plan(run, "dev_wy2026")
+    O.claim(HO)
+    with pytest.raises(sealed.SealedScopeOpeningError, match="no claimed opening"):
+        O.plan(run, "dev_wy2026")
+    O.plan(run, "holdout_wy2026")
+
+
+def test_slot_plan_refuses_wrong_basins_or_slot(O):
+    O.claim(WY)
+    O.claim(HO)
+    run = _magw_run(O.tmp)
     with pytest.raises(w.Wy2026OpeningError, match="needs test_basin_file"):
-        w.opening_run_folder_plan(run, slot="holdout_wy2026", scope_root=_ho_root(tmp_path), **kw)
-    with pytest.raises(w.Wy2026OpeningError, match="needs test_basin_file"):
-        w.opening_run_folder_plan(run, slot="holdout_wy2026", scope_root=_ho_root(tmp_path),
-                                  test_basin_file="/x/development_train.txt", **kw)
+        O.plan(run, "holdout_wy2026", test_basin_file=None)
+    with pytest.raises(w.Wy2026OpeningError, match="expected 250 unique basins"):
+        O.plan(run, "holdout_wy2026", test_basin_file=str(O.dev_list))
+    wrong = _edited_list(O.holdout_list, O.tmp / "lists" / "edited_holdout.txt")
+    with pytest.raises(w.Wy2026OpeningError, match="membership sha256"):
+        O.plan(run, "holdout_rotation_year", test_basin_file=str(wrong))
     with pytest.raises(w.Wy2026OpeningError, match="keeps the run's own"):
-        w.opening_run_folder_plan(run, slot="dev_wy2026", scope_root=_dev_root(tmp_path),
-                                  test_basin_file=HOLDOUT_LIST, **kw)
-    with pytest.raises(w.Wy2026OpeningError, match="belongs to scope"):
-        w.opening_run_folder_plan(run, slot="holdout_wy2026", scope_root=_dev_root(tmp_path),
-                                  test_basin_file=HOLDOUT_LIST, **kw)
+        O.plan(run, "dev_wy2026", test_basin_file=str(O.holdout_list))
     with pytest.raises(w.Wy2026OpeningError, match="unknown evaluation slot"):
-        w.opening_run_folder_plan(run, slot="california", scope_root=_dev_root(tmp_path), **kw)
+        O.plan(run, "california")
 
 
-def test_run_folder_refuses_missing_weights_and_wrong_config(tmp_path):
-    contract = w.build_opening_contract()
-    run = _magw_run(tmp_path, contract)
-    src = _make_source_run(tmp_path, run, contract, weights=False)
-    plan = w.opening_run_folder_plan(run, slot="dev_wy2026", scope_root=_dev_root(tmp_path), package_dir="/v003",
-                                     opening_contract=contract)
+def test_plan_refuses_a_package_folder_or_opening_contract_the_receipt_does_not_name(O):
+    O.claim(WY)
+    run = _magw_run(O.tmp)
+    other = O.tmp / "pkgs" / "v004"
+    other.mkdir()
+    with pytest.raises(w.Wy2026OpeningError, match="is not one the"):
+        O.plan(run, "dev_wy2026", package_dir=str(other))
+    body = {k: v for k, v in O.contract.items() if k != "checksum_sha256"}
+    another = w._with_checksum({**body, "contract_id": "flashnh_wy2026_opening_v002"})
+    with pytest.raises(w.Wy2026OpeningError, match="is not the one the"):
+        w.opening_run_folder_plan(run, slot="dev_wy2026", stage_id="stage1", package_dir=str(O.v003),
+                                  opening_contract=another)
+
+
+def test_development_slot_checks_the_runs_own_basin_list(O):
+    O.claim(WY)
+    for i, (basins, match) in enumerate([
+            (O.holdout_list, "expected 2307 unique basins"),
+            (_edited_list(O.dev_list, O.tmp / "lists" / "edited_dev.txt"), "membership sha256")]):
+        run = dict(_magw_run(O.tmp), nh_run_dir=(O.tmp / "m" / f"d{i}").as_posix())
+        O.source(run, basins=basins)
+        plan = O.plan(run, "dev_wy2026")
+        with pytest.raises(w.Wy2026OpeningError, match=match):
+            w.materialise_opening_run_folder(plan, opening_contract=O.contract, run=run)
+        assert not Path(plan["opening_dir"]).exists()
+
+
+def test_run_folder_refuses_missing_weights_and_wrong_config(O):
+    O.claim(WY)
+    run = _magw_run(O.tmp)
+    src = O.source(run, weights=False)
+    plan = O.plan(run, "dev_wy2026")
     with pytest.raises(w.Wy2026OpeningError, match="missing"):
-        w.materialise_opening_run_folder(plan, opening_contract=contract, run=run)
+        w.materialise_opening_run_folder(plan, opening_contract=O.contract, run=run)
     (src / w.MAGNITUDE_WEIGHTS).write_text("{}\n")
     cfg = yaml.safe_load((src / "config.yml").read_text())
     cfg["validation_start_date"] = "01/10/2024"
     (src / "config.yml").write_text(yaml.safe_dump(cfg))
     with pytest.raises(w.Wy2026OpeningError, match="validation_start_date"):
-        w.materialise_opening_run_folder(plan, opening_contract=contract, run=run)
+        w.materialise_opening_run_folder(plan, opening_contract=O.contract, run=run)
     assert not Path(plan["opening_dir"]).exists()
 
 
 @pytest.mark.parametrize("key", ["train_start_date", "run_dir", "flashnh_split_contract", "test_end_date",
                                  "test_basin_file"])
-def test_run_folder_plan_refuses_protected_extra_keys(tmp_path, key):
-    contract = w.build_opening_contract()
+def test_run_folder_plan_refuses_protected_extra_keys(O, key):
+    O.claim(WY)
     with pytest.raises(w.Wy2026OpeningError, match="protected"):
-        w.opening_run_folder_plan(_magw_run(tmp_path, contract), slot="dev_wy2026", scope_root=_dev_root(tmp_path),
-                                  package_dir="/v003", opening_contract=contract, extra_config={key: "x"})
+        O.plan(_magw_run(O.tmp), "dev_wy2026", extra_config={key: "x"})
 
 
-def test_run_folder_refuses_overlap_with_source(tmp_path):
-    contract = w.build_opening_contract()
-    run = _magw_run(tmp_path, contract)
-    _make_source_run(tmp_path, run, contract)
-    plan = w.opening_run_folder_plan(run, slot="dev_wy2026", scope_root=Path(run["nh_run_dir"]) / w.SCOPE_ID,
-                                     package_dir="/v003", opening_contract=contract)
+def test_run_folders_only_inside_the_claimed_staging_folder(O):
+    O.claim(WY)
+    run = _magw_run(O.tmp)
+    O.source(run)
+    plan = O.plan(run, "dev_wy2026")
+    for elsewhere in (O.tmp / "elsewhere" / "c2_l2", sealed.scope_staging_dir("stage1", WY)):
+        with pytest.raises(w.Wy2026OpeningError, match="not inside the claimed staging folder"):
+            w.materialise_opening_run_folder(dict(plan, opening_dir=elsewhere.as_posix()),
+                                             opening_contract=O.contract, run=run)
+    preview = w.preview_run_folder_plan(run, slot="dev_wy2026", stage_id="stage1", package_dir=str(O.v003),
+                                        opening_contract=O.contract)
+    assert preview["opening_dir"] == plan["opening_dir"] and preview["preview"]
+    with pytest.raises(w.Wy2026OpeningError, match="preview plan"):
+        w.materialise_opening_run_folder(preview, opening_contract=O.contract, run=run)
+    assert not Path(plan["opening_dir"]).exists()
+
+
+def test_run_folder_refuses_overlap_with_source(O):
+    O.claim(WY)
+    staging = sealed.scope_staging_dir("stage1", WY)
+    run = dict(_magw_run(O.tmp), nh_run_dir=(staging / "dev26").as_posix())
+    O.source(run)
+    plan = O.plan(run, "dev_wy2026")
     with pytest.raises(w.Wy2026OpeningError, match="overlap"):
-        w.materialise_opening_run_folder(plan, opening_contract=contract, run=run)
+        w.materialise_opening_run_folder(plan, opening_contract=O.contract, run=run)
 
 
-def test_base_run_needs_no_magnitude_weights(tmp_path):
-    contract = w.build_opening_contract()
+def test_base_run_needs_no_magnitude_weights(O):
+    O.claim(WY)
     run = {"cycle": 1, "run_id": "base__cycle1__lam0", "family": "base", "lambda": 0.0,
-           "nh_run_dir": (tmp_path / "m" / "b1").as_posix(), "epochs": [4, 10]}
-    _make_source_run(tmp_path, run, contract, weights=False)
-    plan = w.opening_run_folder_plan(run, slot="dev_wy2026", scope_root=_dev_root(tmp_path), package_dir="/v003",
-                                     opening_contract=contract)
+           "nh_run_dir": (O.tmp / "m" / "b1").as_posix(), "epochs": [4, 10]}
+    O.source(run, weights=False)
+    plan = O.plan(run, "dev_wy2026")
     assert w.MAGNITUDE_WEIGHTS not in plan["required_files"]
-    w.materialise_opening_run_folder(plan, opening_contract=contract, run=run)
+    assert plan["opening_dir"].endswith("/dev26/runs/c1_base")
+    w.materialise_opening_run_folder(plan, opening_contract=O.contract, run=run)
 
 
 # --------------------------------------------------------------------------- event-score plug-in
@@ -444,85 +574,53 @@ def test_base_run_needs_no_magnitude_weights(tmp_path):
 @pytest.mark.parametrize("slot", sorted(w.EVALUATION_SLOTS))
 def test_event_score_inputs_list_every_evaluation_per_slot(tmp_path, slot):
     m = w.build_checkpoint_manifest(*make_inputs(tmp_path))
-    spec = w.event_score_inputs(m, out_root=tmp_path / "open", slot=slot)
+    spec = w.event_score_inputs(m, stage_id="stage1", slot=slot)
     scope = w.EVALUATION_SLOTS[slot]["scope_id"]
+    root = sealed.scope_root("stage1", scope).as_posix()
     assert spec["manifest_sha256"] == m["checksum_sha256"] and spec["scope_id"] == scope
-    assert spec["receipt"].endswith(sealed.RECEIPT_NAME)
+    assert spec["first_call"] == "sealed_scope_opening.verify_scope_for_scoring"
+    assert spec["receipt"] == f"{root}/{sealed.RECEIPT_NAME}"
+    assert spec["thresholds_record"] == f"{root}/{sealed.THRESHOLDS_NAME}"
     assert len(spec["predictions"]) == 39 and len({p["path"] for p in spec["predictions"]}) == 39
-    assert spec["thresholds_record"].endswith(f"/{scope}/{sealed.THRESHOLDS_NAME}")
-    assert all(f"/{scope}/{sealed.FINAL_NAME}/{slot}/runs/" in p["path"] and p["path"].endswith("test_results.p")
-               for p in spec["predictions"])
+    assert all(p["path"].startswith(f"{root}/{sealed.FINAL_NAME}/{w.SLOT_DIRS[slot]}/runs/c")
+               and p["path"].endswith(sealed.PREDICTION_FILE_NAME) for p in spec["predictions"])
     with pytest.raises(w.Wy2026OpeningError, match="unknown evaluation slot"):
-        w.event_score_inputs(m, out_root=tmp_path, slot="pooled")
+        w.event_score_inputs(m, stage_id="stage1", slot="pooled")
 
 
 # --------------------------------------------------------------------------- per-scope openings, end to end
 
-@pytest.fixture
-def scopes(tmp_path):
-    contracts = {w.SCOPE_ID: w.build_opening_contract(),
-                 holdout.SCOPE_ID: holdout.build_holdout_scope_contract(PROJECT_ROOT)}
-    manifest = w.build_checkpoint_manifest(*make_inputs(tmp_path / "inputs"))
-    packages = {"wy2026_package": PACKAGE_SHA, "stage1_scientific_package_v002": "c" * 64}
-    procedure = sealed.build_scoring_procedure(
-        PROJECT_ROOT, stage_id="stage1", scoring_commit=COMMIT,
-        scoring_files=["src/baseline/sealed_scope_opening.py", "src/baseline/wy2026_opening.py"],
-        threshold_method={"synthetic": "test only"}, metric_spec={"id": "synthetic"},
-        event_rule={"id": "synthetic"}, comparisons=["synthetic"], presentation={"reports": "per scope"})
-    _write(tmp_path / "procedure.json", procedure)
-    _write(tmp_path / "manifest.json", manifest)
-    approvals = {}
-    for sid, c in contracts.items():
-        approvals[sid] = tmp_path / f"approval_{sid}.json"
-        _write(approvals[sid], {"stage_id": "stage1", "scope_id": sid, "scope_contract_sha256": c["checksum_sha256"],
-                                "manifest_sha256": manifest["checksum_sha256"],
-                                "scoring_procedure_sha256": procedure["checksum_sha256"], "expected_commit": COMMIT,
-                                "packages": packages, "approved_by": "Omri (synthetic test)",
-                                "approved_at_utc": "2026-12-14T09:00:00Z"})
-
-    def claim(sid):
-        return sealed.claim_scope_opening(
-            tmp_path / "stage1", scope_id=sid, stage_id="stage1", approval_path=approvals[sid],
-            scope_contract=contracts[sid], manifest=manifest, scoring_procedure=procedure, repo_root=PROJECT_ROOT,
-            expected_commit=COMMIT, packages=packages, job_id="1")
-
-    return {"root": tmp_path / "stage1", "tmp": tmp_path, "contracts": contracts, "claim": claim}
-
-
-def _open_one_scope(scopes, slot):
+def _open_one_scope(O, slot):
     sid = w.EVALUATION_SLOTS[slot]["scope_id"]
-    receipt = scopes["claim"](sid)
-    table = scopes["tmp"] / f"thresholds_{sid}.csv"
+    receipt = O.claim(sid)
+    table = O.tmp / f"thresholds_{sid}.csv"
     table.write_text("basin,q2,q5\nsynthetic,1,2\n", encoding="utf-8")
-    sealed.freeze_scope_thresholds(scopes["root"], sid, table_path=table)
-    contract = scopes["contracts"][w.SCOPE_ID]
-    run = _magw_run(scopes["tmp"], contract)
+    sealed.freeze_scope_thresholds("stage1", sid, table_path=table)
+    run = _magw_run(O.tmp)
     if not Path(run["nh_run_dir"]).exists():
-        _make_source_run(scopes["tmp"], run, contract)
-    staging = sealed.scope_staging_dir(scopes["root"], sid)
-    plan = w.opening_run_folder_plan(run, slot=slot, scope_root=staging, package_dir="/v003",
-                                     opening_contract=contract,
-                                     test_basin_file=HOLDOUT_LIST if sid == holdout.SCOPE_ID else None)
-    w.materialise_opening_run_folder(plan, opening_contract=contract, run=run)
-    rel = (Path(plan["opening_dir"]).relative_to(staging) / "config.yml").as_posix()
-    sealed.finalise_scope_opening(scopes["root"], sid, outputs={rel: sha256_path(staging / rel)})
+        O.source(run)
+    w.materialise_opening_run_folder(O.plan(run, slot), opening_contract=O.contract, run=run)
+    staging = sealed.scope_staging_dir("stage1", sid)
+    outputs = {p.relative_to(staging).as_posix(): sha256_path(p) for p in staging.rglob("*") if p.is_file()}
+    sealed.finalise_scope_opening("stage1", sid, outputs=outputs)
+    sealed.verify_scope_for_scoring("stage1", sid, scoring_procedure=O.procedure, entry_point="tests.synthetic")
     return receipt
 
 
-def test_wy2026_opens_first_and_the_held_out_scope_later_scored_identically(scopes):
-    r1 = _open_one_scope(scopes, "dev_wy2026")
-    assert r1["scope_id"] == w.SCOPE_ID and r1["n_evaluations"] == 39 and r1["earlier_openings_same_stage"] == {}
-    assert not sealed.opening_state(scopes["root"], holdout.SCOPE_ID)["receipt"]
-    r2 = _open_one_scope(scopes, "holdout_wy2026")
-    assert set(r2["earlier_openings_same_stage"]) == {w.SCOPE_ID}
+def test_wy2026_opens_first_and_the_held_out_scope_later_scored_identically(O):
+    r1 = _open_one_scope(O, "dev_wy2026")
+    assert r1["scope_id"] == WY and r1["n_evaluations"] == 39 and r1["earlier_openings_same_stage"] == {}
+    assert not sealed.opening_state("stage1", HO)["receipt"]
+    r2 = _open_one_scope(O, "holdout_wy2026")
+    assert set(r2["earlier_openings_same_stage"]) == {WY}
     assert r2["scoring_procedure_sha256"] == r1["scoring_procedure_sha256"]
-    reports = {sid: sealed.scope_report(scopes["root"], sid) for sid in sealed.SEALED_SCOPES}
-    assert reports[w.SCOPE_ID]["folder"] != reports[holdout.SCOPE_ID]["folder"]
+    reports = {sid: sealed.scope_report("stage1", sid) for sid in sealed.SEALED_SCOPES}
+    assert reports[WY]["folder"] != reports[HO]["folder"]
     for r in reports.values():
         assert all((Path(r["folder"]) / f).is_file() for f in r["files"])
     for sid in sealed.SEALED_SCOPES:
         with pytest.raises(sealed.SealedScopeOpeningError, match="already opened"):
-            scopes["claim"](sid)
+            O.claim(sid)
 
 
 # --------------------------------------------------------------------------- preflight script
@@ -536,37 +634,39 @@ def _preflight():
     return mod
 
 
-def test_preflight_per_scope_state_and_scoring_procedure(scopes, capsys):
+def test_preflight_per_scope_state_and_scoring_procedure(O, capsys):
     mod = _preflight()
-    root, tmp = str(scopes["root"]), str(scopes["tmp"])
-    proc = str(scopes["tmp"] / "procedure.json")
-    assert mod.main(["--out-root", root, "--open-scope", w.SCOPE_ID, "--scan-root", tmp,
-                     "--scoring-procedure", proc]) == 0
+    proc = str(O.procedure_path)
+    assert mod.main(["--open-scope", WY, "--scoring-procedure", proc]) == 0
     out = capsys.readouterr().out
     assert "evaluations 39" in out and "scope spatial_holdout_nonca" in out and "basins 250" in out
     assert "scoring files equal at this checkout" in out
-    scopes["claim"](w.SCOPE_ID)
-    assert mod.main(["--out-root", root, "--open-scope", w.SCOPE_ID]) == 2
+    assert sealed.stage_root("stage1").as_posix() in out
+    assert mod.main(["--open-scope", WY, "--scoring-procedure", proc, "--stage-id", "stage2"]) == 2
+    assert "procedure is for stage1" in capsys.readouterr().out
+    O.claim(WY)
+    assert mod.main(["--open-scope", WY]) == 2
     assert "REFUSE" in capsys.readouterr().out
     # the held-out scope may open later, but only with the same frozen scoring procedure
-    assert mod.main(["--out-root", root, "--open-scope", holdout.SCOPE_ID]) == 2
+    assert mod.main(["--open-scope", HO]) == 2
     assert "DIFFERENT or unchecked" in capsys.readouterr().out
     # the committed manifest differs from this synthetic one: refused as a different scored set
-    assert mod.main(["--out-root", root, "--open-scope", holdout.SCOPE_ID, "--scoring-procedure", proc]) == 2
+    assert mod.main(["--open-scope", HO, "--scoring-procedure", proc]) == 2
     capsys.readouterr()
-    assert mod.main(["--out-root", root, "--open-scope", holdout.SCOPE_ID, "--scan-root", tmp,
-                     "--scoring-procedure", proc, "--manifest", str(scopes["tmp"] / "manifest.json")]) == 0
+    assert mod.main(["--open-scope", HO, "--scoring-procedure", proc, "--manifest", str(O.manifest_path)]) == 0
     assert "-> identical" in capsys.readouterr().out
 
 
-def test_preflight_dry_run_plans_every_slot(tmp_path, capsys):
+def test_preflight_dry_run_plans_every_slot(O, capsys):
     mod = _preflight()
-    assert mod.main(["--plan-root", str(tmp_path / "p"), "--wy2026-package", "/v003",
-                     "--rotation-package", "/v002", "--holdout-basin-file", HOLDOUT_LIST]) == 0
+    args = ["--wy2026-package", str(O.v003), "--rotation-package", str(O.v002),
+            "--holdout-basin-file", str(O.holdout_list)]
+    assert mod.main(args) == 0
     out = capsys.readouterr().out
-    for slot in w.EVALUATION_SLOTS:
-        assert out.count(f"  {slot} ") == 20
-    assert not (tmp_path / "p").exists()
-    assert mod.main(["--holdout-periods", "wy2026", "--plan-root", str(tmp_path / "p"), "--wy2026-package", "/v",
-                     "--rotation-package", "/v", "--holdout-basin-file", HOLDOUT_LIST]) == 0
+    for slot, folder in w.SLOT_DIRS.items():
+        assert out.count(f"  {slot} ") == 20 and out.count(f" {folder}/runs/c") == 20
+    assert not sealed.stage_root("stage1").exists()
+    assert mod.main(["--holdout-periods", "wy2026", *args]) == 0
     assert "holdout_rotation_year" not in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        mod.main(args[:2])
