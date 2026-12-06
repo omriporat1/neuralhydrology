@@ -53,6 +53,7 @@ from __future__ import annotations
 
 import argparse
 import email.utils
+import hashlib
 import json
 import logging
 import os
@@ -285,6 +286,68 @@ def compute_active_chunks(
             clipped_e.strftime("%Y-%m-%dT%H:%M:%SZ"),
         ))
     return active
+
+
+# ---------------------------------------------------------------------------
+# Optional skip of water years before a site's catalogued record start
+# ---------------------------------------------------------------------------
+
+def load_record_starts(path: pathlib.Path) -> dict[str, pd.Timestamp | None]:
+    """Read a --record-start-file: CSV with columns STAID and record_start.
+
+    record_start is a date (catalog metadata: the first day of the site's
+    15-minute discharge record). A blank record_start means "request every
+    water year" for that site. Raises on a missing column, a duplicate STAID
+    or an unparseable date, so a malformed file stops the run before any
+    request instead of silently skipping years.
+    """
+    df = pd.read_csv(path, dtype=str, keep_default_na=False)
+    df.columns = [c.strip() for c in df.columns]
+    for col in ("STAID", "record_start"):
+        if col not in df.columns:
+            raise ValueError(f"--record-start-file {path} has no '{col}' column")
+    ids = df["STAID"].str.strip().str.zfill(8)
+    if ids.duplicated().any():
+        raise ValueError(f"--record-start-file {path} repeats STAIDs: "
+                         f"{sorted(set(ids[ids.duplicated()]))[:5]}")
+    out: dict[str, pd.Timestamp | None] = {}
+    for staid, raw in zip(ids, df["record_start"].str.strip()):
+        if not raw:
+            out[staid] = None
+            continue
+        ts = pd.Timestamp(raw)  # raises on a bad date
+        out[staid] = ts.tz_localize(None) if ts.tzinfo else ts
+    return out
+
+
+def split_chunks_by_record_start(
+    active_chunks: list[tuple[str, str, str]],
+    record_start: pd.Timestamp | None,
+    margin_wy: int,
+) -> tuple[list[tuple[str, str, str]], list[str]]:
+    """Return (chunks to request, labels of chunks skipped).
+
+    A chunk is skipped only when it ends before 1 October of the water year
+    that lies margin_wy water years before the water year containing
+    record_start. With record_start None nothing is skipped. Skipped chunks
+    are treated exactly like a request that returned no rows: nothing is
+    cached and nothing enters the hourly series, so the hourly grid and every
+    value written are the same as without the skip.
+    """
+    if record_start is None:
+        return list(active_chunks), []
+    start_wy = record_start.year + (1 if record_start.month >= 10 else 0)
+    first_kept_wy = start_wy - max(0, int(margin_wy))
+    cutoff = pd.Timestamp(f"{first_kept_wy - 1}-10-01T00:00:00")
+    keep: list[tuple[str, str, str]] = []
+    skipped: list[str] = []
+    for chunk in active_chunks:
+        chunk_end = pd.Timestamp(chunk[2].replace("Z", ""))
+        if chunk_end < cutoff:
+            skipped.append(chunk[0])
+        else:
+            keep.append(chunk)
+    return keep, skipped
 
 
 # ---------------------------------------------------------------------------
@@ -1077,6 +1140,9 @@ def write_canonical_nc(
         )
         ds["streamflow"].attrs["source_url"] = SOURCE_URLS[args_dict["source"]]
         ds["streamflow"].attrs["fetch_source"] = args_dict["source"]
+    # And the pre-record skip only when it was used (values are unaffected).
+    if args_dict.get("record_start_skip"):
+        ds["streamflow"].attrs["pre_record_skip"] = args_dict["record_start_skip"]
     ds["time"].attrs = {
         "timezone":    "UTC (naive datetime64; no tz offset stored)",
         "description": "UTC hourly, proleptic_gregorian calendar",
@@ -1169,6 +1235,8 @@ def process_staid(
     failed_log: list,
     active_chunks: list[tuple[str, str, str]],
     fetch_fn=fetch_iv_json,
+    record_starts: dict[str, pd.Timestamp | None] | None = None,
+    record_start_margin_wy: int = 1,
 ) -> dict:
     t_basin_start = time.time()
     staid = staid.strip().zfill(8)
@@ -1200,10 +1268,28 @@ def process_staid(
         "validate_issues": [],
     }
 
+    site_chunks = active_chunks
+    if record_starts is not None:
+        rs = record_starts.get(staid)
+        site_chunks, skipped = split_chunks_by_record_start(
+            active_chunks, rs, record_start_margin_wy)
+        result["record_start"] = None if rs is None else rs.strftime("%Y-%m-%d")
+        result["n_chunks_skipped_before_record"] = len(skipped)
+        if staid not in record_starts:
+            logger.info(f"[{staid}] not in --record-start-file: every water year requested")
+        elif rs is None:
+            logger.info(f"[{staid}] no record start given: every water year requested")
+        elif skipped:
+            logger.info(
+                f"[{staid}] {len(skipped)} water year(s) before the catalogued record start "
+                f"{rs:%Y-%m-%d} (margin {record_start_margin_wy} WY) not requested: "
+                f"{skipped[0]}..{skipped[-1]}"
+            )
+
     try:
         # Load or fetch active WY chunks (period-filtered)
         raw_df = load_or_fetch_all_chunks(
-            staid, raw_cache_dir, sess, force, dry_run, logger, failed_log, active_chunks,
+            staid, raw_cache_dir, sess, force, dry_run, logger, failed_log, site_chunks,
             fetch_fn=fetch_fn,
         )
         result["n_raw_obs"] = len(raw_df)
@@ -1341,6 +1427,21 @@ def parse_args() -> argparse.Namespace:
             "limit. Timing only."
         ),
     )
+    p.add_argument(
+        "--record-start-file", type=pathlib.Path, default=None,
+        help=(
+            "Optional CSV (STAID, record_start) of catalogued 15-minute record "
+            "start dates. Water years ending before the record start minus "
+            "--record-start-margin-wy water years are not requested and are "
+            "treated as empty, exactly like a request that returned no rows. "
+            "Blank record_start or a site not in the file: every water year is "
+            "requested. Needs --wy-chunks derived."
+        ),
+    )
+    p.add_argument(
+        "--record-start-margin-wy", type=int, default=1,
+        help="Water years still requested before the catalogued record start (default 1).",
+    )
     return p.parse_args()
 
 
@@ -1425,6 +1526,22 @@ def main() -> None:
             "fresh and bound to one source by the window lock."
         )
     print(f"Fetch source: {args.source}")
+    record_starts: dict[str, pd.Timestamp | None] | None = None
+    record_start_sha256: str | None = None
+    if args.record_start_file is not None:
+        if args.wy_chunks != "derived":
+            raise SystemExit("ERROR: --record-start-file needs --wy-chunks derived.")
+        if args.record_start_margin_wy < 0:
+            raise SystemExit("ERROR: --record-start-margin-wy must be >= 0.")
+        if not args.record_start_file.exists():
+            raise SystemExit(f"ERROR: --record-start-file not found: {args.record_start_file}")
+        record_starts = load_record_starts(args.record_start_file)
+        record_start_sha256 = hashlib.sha256(args.record_start_file.read_bytes()).hexdigest()
+        n_with = sum(1 for s in staids if record_starts.get(s) is not None)
+        print(
+            f"Record-start skip: {n_with}/{len(staids)} sites have a record start; "
+            f"margin {args.record_start_margin_wy} WY; file sha256 {record_start_sha256}"
+        )
     if args.wy_chunks == "derived":
         enforce_derived_window_lock(out_dir, active_chunks, args.dry_run, args.source)
 
@@ -1434,6 +1551,12 @@ def main() -> None:
         "start": args.start, "end": args.end, "wy_chunks": args.wy_chunks,
         "source": args.source,
     }
+    if record_starts is not None:
+        args_dict["record_start_skip"] = (
+            "water years ending before the catalogued 15-minute record start minus "
+            f"{args.record_start_margin_wy} water year(s) were not requested and were "
+            f"treated as empty; record-start file sha256 {record_start_sha256}"
+        )
     fetch_fn      = FETCHERS[args.source]
 
     global WATERDATA_MIN_INTERVAL
@@ -1461,6 +1584,8 @@ def main() -> None:
                 git_hash, generated_utc, args_dict,
                 acquisition_log, failed_log, active_chunks,
                 fetch_fn=fetch_fn,
+                record_starts=record_starts,
+                record_start_margin_wy=args.record_start_margin_wy,
             )
             # Polite delay between stations
             if not args.dry_run:
@@ -1505,6 +1630,10 @@ def main() -> None:
                 "force":        args.force,
                 **({"wy_chunks": args.wy_chunks} if args.wy_chunks != "legacy" else {}),
                 **({"source": args.source} if args.source != "legacy" else {}),
+                **({"record_start_file": str(args.record_start_file),
+                    "record_start_file_sha256": record_start_sha256,
+                    "record_start_margin_wy": args.record_start_margin_wy}
+                   if record_starts is not None else {}),
             },
             "n_hours_target":   n_hours,
             "n_stations":       len(staids),

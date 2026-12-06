@@ -216,6 +216,18 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     p.add_argument(
+        "--record-start-file", type=pathlib.Path, default=None,
+        help=(
+            "Passed to each shard: CSV (STAID, record_start) of catalogued record "
+            "starts; water years before the start minus the margin are not "
+            "requested (treated as empty). Needs --wy-chunks derived."
+        ),
+    )
+    p.add_argument(
+        "--record-start-margin-wy", type=int, default=1,
+        help="Passed to each shard with --record-start-file (default 1).",
+    )
+    p.add_argument(
         "--python", type=str, default=sys.executable,
         metavar="PATH",
         help="Python interpreter for shard subprocesses. Default: current interpreter.",
@@ -262,6 +274,8 @@ def main() -> None:
     print(f"  WY chunks:    {args.wy_chunks}")
     print(f"  Source:       {args.source}")
     print(f"  Min interval: {args.min_request_interval:g}s per shard")
+    if args.record_start_file is not None:
+        print(f"  Record start: {args.record_start_file} (margin {args.record_start_margin_wy} WY)")
     print(f"  Git:          {git_hash[:12]}")
     print("=" * 60)
 
@@ -295,6 +309,9 @@ def main() -> None:
             cmd.extend(["--source", args.source])
         if args.min_request_interval > 0:
             cmd.extend(["--min-request-interval", f"{args.min_request_interval:g}"])
+        if args.record_start_file is not None:
+            cmd.extend(["--record-start-file", str(args.record_start_file),
+                        "--record-start-margin-wy", str(args.record_start_margin_wy)])
 
         shard_records.append({
             "shard_id":     shard_id,
@@ -401,6 +418,9 @@ def main() -> None:
         "wy_chunks":          args.wy_chunks,
         "source":             args.source,
         "min_request_interval": args.min_request_interval,
+        **({"record_start_file": str(args.record_start_file),
+            "record_start_margin_wy": args.record_start_margin_wy}
+           if args.record_start_file is not None else {}),
         "dry_run":           args.dry_run,
         "force":              args.force,
         "n_pass":             n_pass,

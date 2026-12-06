@@ -531,3 +531,124 @@ def test_main_stops_loudly_records_reason_and_never_writes_key(monkeypatch, tmp_
         if f.is_file():
             assert key not in f.read_text(encoding="utf-8", errors="replace"), f
     assert key not in captured.out + captured.err
+
+
+# ---------------------------------------------------------------------------
+# Optional skip of water years before the catalogued record start
+# ---------------------------------------------------------------------------
+
+_CH = [("WY1993", "1992-09-30T23:45:00Z", "1993-09-30T23:59:59Z"),
+       ("WY1994", "1993-10-01T00:00:00Z", "1994-09-30T23:59:59Z"),
+       ("WY1995", "1994-10-01T00:00:00Z", "1995-09-30T23:59:59Z"),
+       ("WY1996", "1995-10-01T00:00:00Z", "1996-10-01T00:15:00Z")]
+
+
+@pytest.mark.parametrize("start, margin, skipped", [
+    (None, 1, []),
+    ("1995-03-15", 1, ["WY1993"]),            # record in WY1995; keep WY1994 as margin
+    ("1995-03-15", 0, ["WY1993", "WY1994"]),
+    ("1994-10-01", 0, ["WY1993", "WY1994"]),  # 1 Oct already belongs to WY1995
+    ("1994-09-30", 0, ["WY1993"]),
+    ("1996-06-01", 2, ["WY1993"]),
+    ("1980-01-01", 1, []),                    # record older than the period
+    ("2030-01-01", 1, ["WY1993", "WY1994", "WY1995", "WY1996"]),
+])
+def test_split_chunks_by_record_start(start, margin, skipped):
+    rs = None if start is None else pd.Timestamp(start)
+    keep, skip = rec.split_chunks_by_record_start(_CH, rs, margin)
+    assert skip == skipped
+    assert [c[0] for c in keep] == [c[0] for c in _CH if c[0] not in skipped]
+    assert all(c in _CH for c in keep)  # windows are not altered
+
+
+def test_load_record_starts_blank_means_no_skip(tmp_path):
+    f = tmp_path / "rs.csv"
+    f.write_text("STAID,record_start,note\n1234567,1995-03-15,x\n07654321,,y\n")
+    rs = rec.load_record_starts(f)
+    assert rs == {"01234567": pd.Timestamp("1995-03-15"), "07654321": None}
+
+
+@pytest.mark.parametrize("text", [
+    "STAID,start\n01234567,1995-03-15\n",                          # wrong column
+    "STAID,record_start\n01234567,1995-03-15\n1234567,1996-01-01\n",  # duplicate after zfill
+    "STAID,record_start\n01234567,not-a-date\n",
+])
+def test_load_record_starts_rejects_bad_files(tmp_path, text):
+    f = tmp_path / "rs.csv"
+    f.write_text(text)
+    with pytest.raises(Exception):
+        rec.load_record_starts(f)
+
+
+def test_record_start_file_requires_derived_chunks(monkeypatch, tmp_path):
+    f = tmp_path / "rs.csv"
+    f.write_text("STAID,record_start\n01234567,1995-03-15\n")
+    monkeypatch.setattr(sys, "argv", ["x", "--staids", "01234567", "--out-dir", str(tmp_path / "o"),
+                                      "--record-start-file", str(f), "--dry-run"])
+    with pytest.raises(SystemExit):
+        rec.main()
+
+
+def test_launcher_passes_record_start(monkeypatch):
+    launch = _load("launch_usgs_iv_recovery_shards")
+    monkeypatch.setattr(sys, "argv", ["x", "--out-root", "o"])
+    a = launch.parse_args()
+    assert a.record_start_file is None and a.record_start_margin_wy == 1
+    monkeypatch.setattr(sys, "argv", ["x", "--out-root", "o", "--record-start-file", "r.csv",
+                                      "--record-start-margin-wy", "2"])
+    a = launch.parse_args()
+    assert str(a.record_start_file) == "r.csv" and a.record_start_margin_wy == 2
+
+
+class _WindowSess:
+    """Fake Water Data API: answers each request from a fixed set of 15-min readings
+    inside the requested time window; records every window asked for."""
+
+    def __init__(self, readings):
+        self.readings = readings  # list of (utc timestamp, value)
+        self.windows = []
+        self.headers = {}
+
+    def get(self, url, params=None, timeout=None, stream=False):
+        s, e = (pd.Timestamp(x) for x in params["time"].split("/"))
+        self.windows.append(params["time"])
+        feats = [_feat(t.strftime("%Y-%m-%dT%H:%M:%S+00:00"), str(v))
+                 for t, v in self.readings if s <= t <= e]
+        return _Resp(_page(feats))
+
+
+def test_main_skip_gives_identical_hourly_values_with_fewer_requests(monkeypatch, tmp_path):
+    xr = pytest.importorskip("xarray")
+    # Readings only from 1995-11 on; the period starts in WY1993.
+    times = pd.date_range("1995-11-01T00:00:00Z", "1996-01-31T23:45:00Z", freq="15min")
+    readings = [(t, 10 + (i % 97) * 0.5) for i, t in enumerate(times)]
+    rs_file = tmp_path / "rs.csv"
+    rs_file.write_text("STAID,record_start\n01234567,1995-11-01\n")
+    results = {}
+    for name, extra in [("full", []), ("skip", ["--record-start-file", str(rs_file)])]:
+        sess = _WindowSess(readings)
+        monkeypatch.setattr(rec, "make_session", lambda source="legacy", s=sess: s)
+        monkeypatch.setattr(rec.time, "sleep", lambda *_: None)
+        out = tmp_path / name
+        monkeypatch.setattr(sys, "argv", [
+            "x", "--staids", "01234567", "--out-dir", str(out),
+            "--start", "1992-10-01T00:00:00Z", "--end", "1996-09-30T23:00:00Z",
+            "--wy-chunks", "derived", "--source", "waterdata", *extra,
+        ])
+        rec.main()
+        with xr.open_dataset(out / "canonical" / "01234567_hourly.nc") as ds:
+            ds.load()
+            results[name] = (ds, sess.windows,
+                             json.loads((out / "manifests" / "acquisition_manifest.json").read_text()))
+    full, skip = results["full"], results["skip"]
+    assert len(full[1]) == 4 and len(skip[1]) == 2      # WY1993 and WY1994 not requested
+    assert skip[1] == full[1][2:]                         # same windows for the kept years
+    np.testing.assert_array_equal(full[0]["time"].values, skip[0]["time"].values)
+    np.testing.assert_array_equal(full[0]["streamflow"].values, skip[0]["streamflow"].values)
+    assert np.isfinite(skip[0]["streamflow"].values).sum() > 0
+    assert "pre_record_skip" not in full[0]["streamflow"].attrs
+    assert "1 water year" in skip[0]["streamflow"].attrs["pre_record_skip"]
+    st = skip[2]["per_station"][0]
+    assert st["n_chunks_skipped_before_record"] == 2 and st["record_start"] == "1995-11-01"
+    assert skip[2]["args"]["record_start_margin_wy"] == 1
+    assert len(skip[2]["args"]["record_start_file_sha256"]) == 64
