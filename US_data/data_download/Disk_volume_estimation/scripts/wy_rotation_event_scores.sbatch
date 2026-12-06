@@ -16,12 +16,16 @@
 #                 observed events and counts per region and cycle, written once
 #                 with a sha256 manifest into out/frozen. Opens no prediction.
 #   MODE=score    one array task per cycle (1-5): reads the kept stage-C NH
-#                 result files through the stage-C reading code (sha256 checked),
+#                 result files through the stage-C reading code; the score file is
+#                 checked against STAGEC_SHA_<k> here and again in Python before any read,
 #                 builds predicted events, writes out/cycle<k>/cycle<k>_event_scores.json.
 #   MODE=compare  pools the five score files: recall / precision / CSI per region,
 #                 arm minus reference with a basin bootstrap (2,000 resamples,
 #                 seed 20261115) and k-of-5; C1 headline with C2 beside it.
 #                 Writes out/comparison. Reports only, no verdict.
+#
+# Every mode needs FLOOR_MM_H: "out" above is floor_<FLOOR_MM_H>/out, one output
+# root (and one frozen manifest) per threshold floor.
 #
 # Never opens WY2026, the spatial holdout or California; the log carries counts,
 # paths and sha256 values only, never a metric value.
@@ -35,13 +39,15 @@ set -euo pipefail
 : "${EXPECTED_COMMIT:?set the full 40-hex git commit this job is pinned to}"
 [[ "${EXPECTED_COMMIT}" =~ ^[0-9a-f]{40}$ ]] || { echo "EXPECTED_COMMIT is not a 40-hex commit" >&2; exit 1; }
 : "${MODE:?set MODE=freeze|score|compare}"
+: "${FLOOR_MM_H:?set FLOOR_MM_H (decided threshold floor, mm/h; it names the output root)}"
+[[ "${FLOOR_MM_H}" =~ ^[0-9]+(\.[0-9]+)?$ ]] || { echo "FLOOR_MM_H is not a plain decimal" >&2; exit 1; }
 
 FLASHNH_BASE=/sci/labs/efratmorin/omripo/Flash-NH
 REPO_WORKDIR="${FLASHNH_BASE}/repos/flash-nh/US_data/data_download/Disk_volume_estimation"
 CANONICAL_PYTHON="${FLASHNH_BASE}/envs/flashnh-moriah/bin/python"
 SL="${REPO_WORKDIR}/.scratch_local"
 JOB_ROOT="${SL}/wy_rotation_event_scores_v001"
-OUT_ROOT="${JOB_ROOT}/out"
+OUT_ROOT="${JOB_ROOT}/floor_${FLOOR_MM_H}/out"
 FROZEN_DIR="${OUT_ROOT}/frozen"
 SPLIT_CONTRACT="${SL}/wy_rotation_runs_v001/campaign/split_contract_v001.json"
 STAGEC_OUT="${SL}/wy_rotation_assessment_v001/out"
@@ -71,7 +77,6 @@ freeze)
     : "${THRESHOLDS_SHA:?set THRESHOLDS_SHA}"
     : "${BASIN_META:?set BASIN_META (basin_meta CSV: STAID, HUC02, DRAIN_SQKM, frac_snow)}"
     : "${BASIN_META_SHA:?set BASIN_META_SHA}"
-    : "${FLOOR_MM_H:?set FLOOR_MM_H (decided threshold floor, mm/h)}"
     [ ! -e "${FROZEN_DIR}/freeze_manifest.json" ] || { echo "${FROZEN_DIR} already frozen; written once" >&2; exit 1; }
     echo "${THRESHOLDS_SHA}  ${THRESHOLDS}" | sha256sum -c - || { echo "threshold file is not the pinned one" >&2; exit 1; }
     echo "${BASIN_META_SHA}  ${BASIN_META}" | sha256sum -c - || { echo "basin_meta is not the pinned one" >&2; exit 1; }
@@ -86,6 +91,12 @@ score)
     [[ "${SLURM_ARRAY_TASK_ID}" =~ ^[1-5]$ ]] || { echo "array index ${SLURM_ARRAY_TASK_ID} outside 1-5" >&2; exit 1; }
     : "${FROZEN_MANIFEST_SHA:?set FROZEN_MANIFEST_SHA (sha256 of out/frozen/freeze_manifest.json)}"
     K="${SLURM_ARRAY_TASK_ID}"
+    SHA_VAR="STAGEC_SHA_${K}"
+    STAGEC_SHA="${!SHA_VAR:-}"
+    [[ "${STAGEC_SHA}" =~ ^[0-9a-f]{64}$ ]] || { echo "set ${SHA_VAR} (64 lower-case hex)" >&2; exit 1; }
+    STAGEC_FILE="${STAGEC_OUT}/cycle${K}/scores/assessment_scores.json"
+    echo "${STAGEC_SHA}  ${STAGEC_FILE}" | sha256sum -c - \
+        || { echo "stage-C cycle ${K} score file is not the pinned one" >&2; exit 1; }
     echo "${FROZEN_MANIFEST_SHA}  ${FROZEN_DIR}/freeze_manifest.json" | sha256sum -c - \
         || { echo "frozen manifest is not the pinned one" >&2; exit 1; }
     [ ! -e "${OUT_ROOT}/cycle${K}/cycle${K}_event_scores.json" ] \
@@ -94,8 +105,8 @@ score)
     [ -z "${SMALL_CELLS_ACK:-}" ] || ACK=(--small-cells-ack "${SMALL_CELLS_ACK}")
     "${PY[@]}" score --project-root "${REPO_WORKDIR}" --cycle "${K}" --frozen-dir "${FROZEN_DIR}" \
         --frozen-manifest-sha256 "${FROZEN_MANIFEST_SHA}" \
-        --assessment-scores "${STAGEC_OUT}/cycle${K}/scores/assessment_scores.json" \
-        ${ACK[@]+"${ACK[@]}"} --out-dir "${OUT_ROOT}/cycle${K}"
+        --assessment-scores "${STAGEC_FILE}" --assessment-scores-sha256 "${STAGEC_SHA}" \
+        --expected-floor-mm-h "${FLOOR_MM_H}" ${ACK[@]+"${ACK[@]}"} --out-dir "${OUT_ROOT}/cycle${K}"
     ;;
 compare)
     : "${FROZEN_MANIFEST_SHA:?set FROZEN_MANIFEST_SHA}"
@@ -103,7 +114,8 @@ compare)
     SCORE_FILES=()
     for k in 1 2 3 4 5; do SCORE_FILES+=("${OUT_ROOT}/cycle${k}/cycle${k}_event_scores.json"); done
     "${PY[@]}" compare --frozen-dir "${FROZEN_DIR}" --frozen-manifest-sha256 "${FROZEN_MANIFEST_SHA}" \
-        --score-files "${SCORE_FILES[@]}" --out-dir "${OUT_ROOT}/comparison"
+        --score-files "${SCORE_FILES[@]}" --expected-floor-mm-h "${FLOOR_MM_H}" \
+        --out-dir "${OUT_ROOT}/comparison"
     ;;
 *)
     echo "unknown MODE=${MODE}" >&2; exit 1 ;;

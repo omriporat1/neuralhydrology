@@ -16,12 +16,15 @@ Three steps, each its own command, run in this order:
     lists per basin-year and the counts per group-cycle, then a manifest citing every input and output by
     sha256. Nothing here depends on any model.
 
-``score``  (one cycle; needs the frozen manifest's sha256, pinned after review)
-    Verifies the frozen files, loads the stage-C score file of the cycle, and for each kept NH result file
-    (sha256 must equal the one the stage-C score file cites) rebuilds the admitted series with the
-    stage-C reading code (:func:`wy_rotation_scoring.sealed_period_series`), checks that the observed
-    events rebuilt from it equal the frozen ones, builds the predicted events with the same threshold and
-    gap rule, matches them and counts hits, misses and false alarms per basin.
+``score``  (one cycle; needs the frozen manifest's and the stage-C score file's sha256, pinned after review)
+    Verifies the stage-C score file's sha256 before reading it, then the frozen files; for each kept NH
+    result file (sha256 must equal the one the stage-C score file cites) rebuilds the admitted series with
+    the stage-C reading code (:func:`wy_rotation_scoring.sealed_period_series`). The frozen observed events
+    stay authoritative: the package observations are re-read exactly as the freeze read them (their
+    fingerprint and events must equal the frozen ones), and the result file's observed series must agree
+    with them hour by hour within a relative :data:`OBS_GRID_RTOL` (NH stores float32). Predicted events
+    are built with the same threshold, matched to the frozen observed events, and hits, misses and false
+    alarms are counted per basin with the gap rule below.
 
 ``compare``  (after all five cycles)
     Pools the counts per group and cycle, forms the arm-minus-reference differences of CSI, recall and
@@ -37,8 +40,12 @@ inside each water year (the grid is the water year's target-time window).
 
 Gap rule (2026-12-03): a "bad" hour is an hour of the water-year grid without an admitted observation
 (missing target or no prediction because the 120 h input history holds a gap hour). An event, observed or
-predicted, whose span widened by 1 h on each side touches a run of >= 3 consecutive bad hours is dropped
-from its list; the dropped counts are reported.
+predicted, whose span widened by 1 h on each side touches a run of >= 3 consecutive bad hours "touches a
+gap". Matching runs on the full lists, before any gap drop (Omri, 2026-12-06). A matched pair in which
+either event touches a gap is dropped whole; an unmatched event that touches a gap is dropped. H counts the
+kept pairs, M the kept observed events without a match, F the kept predicted events without a match. All
+dropped counts are reported. The first 6 grid hours of each water year (no issue time) are bad hours by
+default; whether they should be is open (:data:`YEAR_START_HOURS_ARE_GAP`, a hook).
 """
 from __future__ import annotations
 
@@ -79,6 +86,15 @@ MATCH_TAU_H = 6       # each above-threshold span widened by +-6 h for matching
 MIN_DURATION_H = 1
 GAP_RUN_MIN_H = 3     # a run of >= 3 consecutive bad hours ...
 GAP_TOUCH_H = 1       # ... touching the event span widened by 1 h on each side drops the event
+# OPEN (draft C7, review finding 6): the first lead_hours grid hours of each water year have no issue time and
+# are bad hours, so an event starting on Oct 1 is dropped. Kept as built until Omri decides; recorded in the
+# freeze manifest. Set False to let those hours not count as bad.
+YEAR_START_HOURS_ARE_GAP = True
+# Package targets are read as float64; NH stores its observed series as float32 (the 2026-10-21 lesson: a
+# cross-run observation gate needs a tolerance). Hour by hour, the result file's observations must agree with
+# the package's within this relative tolerance; the frozen events come from the package values.
+OBS_GRID_RTOL = 1e-5
+GAP_COUNT_KEYS = ("n_sim_gap_touch", "n_pairs_dropped_gap", "n_obs_dropped_with_partner", "n_sim_dropped_with_partner")
 MIN_EVENTS_PER_CELL = 30
 MIN_USABLE_YEARS = 15
 SNOW_FRACTION_MIN = 0.3
@@ -165,19 +181,34 @@ def bad_runs(bad_mask) -> list[tuple[int, int]]:
     return [(int(a), int(b)) for a, b in zip(s[keep], e[keep])]
 
 
-def split_gap_events(events: Sequence[tuple], gap_runs: Sequence[tuple[int, int]]) -> tuple[list, list]:
-    """(kept, dropped): an event whose span widened by :data:`GAP_TOUCH_H` on each
-    side touches a run in ``gap_runs`` is dropped. No widening is clipped or
-    extended beyond the grid (a run cannot lie outside it)."""
+def grid_gap_runs(grid, *, lead_hours: int,
+                  year_start_hours_are_gap: bool = YEAR_START_HOURS_ARE_GAP) -> list[tuple[int, int]]:
+    """Gap runs of one water-year grid: bad hours are hours without a value. With
+    ``year_start_hours_are_gap`` False, the first ``lead_hours`` hours (no issue
+    time in the water year) do not count as bad (hook for the open year-start
+    question)."""
+    bad = ~np.isfinite(np.asarray(grid, dtype=np.float64))
+    if not year_start_hours_are_gap:
+        bad = bad.copy()
+        bad[:int(lead_hours)] = False
+    return bad_runs(bad)
+
+
+def touches_gap(events: Sequence[tuple], gap_runs: Sequence[tuple[int, int]]) -> list[bool]:
+    """Per event: does its span widened by :data:`GAP_TOUCH_H` on each side touch a
+    run in ``gap_runs``? No widening is clipped or extended beyond the grid (a run
+    cannot lie outside it)."""
     if not gap_runs:
-        return list(events), []
+        return [False] * len(events)
     gs = np.array([g[0] for g in gap_runs], dtype=np.int64)
     ge = np.array([g[1] for g in gap_runs], dtype=np.int64)
-    kept, dropped = [], []
-    for ev in events:
-        a, b = ev[0] - GAP_TOUCH_H, ev[1] + GAP_TOUCH_H
-        (dropped if bool(np.any((gs <= b) & (ge >= a))) else kept).append(ev)
-    return kept, dropped
+    return [bool(np.any((gs <= ev[1] + GAP_TOUCH_H) & (ge >= ev[0] - GAP_TOUCH_H))) for ev in events]
+
+
+def split_gap_events(events: Sequence[tuple], gap_runs: Sequence[tuple[int, int]]) -> tuple[list, list]:
+    """(kept, dropped) by :func:`touches_gap`."""
+    touch = touches_gap(events, gap_runs)
+    return ([e for e, t in zip(events, touch) if not t], [e for e, t in zip(events, touch) if t])
 
 
 def match_events(obs_events: Sequence[tuple], sim_events: Sequence[tuple],
@@ -208,30 +239,46 @@ def _window_max(values: np.ndarray, start: int, end: int, tau: int = MATCH_TAU_H
     return float(seg.max()) if seg.size else None
 
 
-def score_basin_year(obs_grid, sim_grid, threshold: float, obs_kept: Sequence[tuple],
-                     gap_runs: Sequence[tuple[int, int]]) -> dict[str, Any]:
+def score_basin_year(obs_grid, sim_grid, threshold: float, obs_events: Sequence[tuple],
+                     obs_gap_touch: Sequence[bool], gap_runs: Sequence[tuple[int, int]]) -> dict[str, Any]:
     """Hits, misses and false alarms of one basin-year at one line, with the hit
     errors and the two descriptive near-threshold ratios (decision point 7).
-    ``obs_kept`` are the frozen observed events (after the gap drop); predicted
-    events are built from ``sim_grid`` and gap-dropped with the same runs."""
+
+    ``obs_events`` are the frozen observed events (all of them, the list index is
+    the frozen event number) and ``obs_gap_touch`` their frozen gap flags.
+    Predicted events are built from ``sim_grid`` and flagged with the same gap
+    runs. Matching runs on the full lists; a pair with either event touching a gap
+    is dropped whole (Omri, 2026-12-06); unmatched events touching a gap are
+    dropped. Identity: H + M + n_obs_dropped_with_partner = number of observed
+    events not touching a gap."""
     obs = np.asarray(obs_grid, dtype=np.float64)
     sim = np.asarray(sim_grid, dtype=np.float64)
     t = float(threshold)
-    sim_all = build_events(sim, t)
-    sim_kept, sim_dropped = split_gap_events(sim_all, gap_runs)
-    obs_kept = [tuple(e) for e in obs_kept]
-    pairs = match_events(obs_kept, sim_kept)
-    mo = {i for i, _ in pairs}
-    ms = {j for _, j in pairs}
+    obs_events = [tuple(e) for e in obs_events]
+    otouch = [bool(x) for x in obs_gap_touch]
+    if len(otouch) != len(obs_events):
+        raise WyRotationEventScoreError("one gap flag per observed event is required")
+    sim_events = build_events(sim, t)
+    stouch = touches_gap(sim_events, gap_runs)
+    pairs = match_events(obs_events, sim_events)
+    kept_pairs = [(i, j) for i, j in pairs if not otouch[i] and not stouch[j]]
+    dropped_pairs = [(i, j) for i, j in pairs if otouch[i] or stouch[j]]
+    paired_o = {i for i, _ in pairs}
+    paired_s = {j for _, j in pairs}
+    miss_idx = [i for i in range(len(obs_events)) if not otouch[i] and i not in paired_o]
+    fa_idx = [j for j in range(len(sim_events)) if not stouch[j] and j not in paired_s]
     hits = []
-    for i, j in pairs:
-        o, s = obs_kept[i], sim_kept[j]
+    for i, j in kept_pairs:
+        o, s = obs_events[i], sim_events[j]
         hits.append([i, j, (s[3] - o[3]) / o[3], int(s[2]) - int(o[2])])
-    miss_ratio = [_ratio(_window_max(sim, o[0], o[1]), t) for i, o in enumerate(obs_kept) if i not in mo]
-    fa_ratio = [_ratio(_window_max(obs, s[0], s[1]), t) for j, s in enumerate(sim_kept) if j not in ms]
-    return {"H": len(pairs), "M": len(obs_kept) - len(pairs), "F": len(sim_kept) - len(pairs),
-            "n_sim_events": len(sim_kept), "n_sim_dropped_gap": len(sim_dropped),
-            "hits": hits, "miss_ratio": miss_ratio, "fa_ratio": fa_ratio}
+    miss_ratio = [_ratio(_window_max(sim, obs_events[i][0], obs_events[i][1]), t) for i in miss_idx]
+    fa_ratio = [_ratio(_window_max(obs, sim_events[j][0], sim_events[j][1]), t) for j in fa_idx]
+    return {"H": len(kept_pairs), "M": len(miss_idx), "F": len(fa_idx),
+            "n_sim_events": len(sim_events), "n_sim_gap_touch": int(sum(stouch)),
+            "n_pairs_dropped_gap": len(dropped_pairs),
+            "n_obs_dropped_with_partner": sum(1 for i, _ in dropped_pairs if not otouch[i]),
+            "n_sim_dropped_with_partner": sum(1 for _, j in dropped_pairs if not stouch[j]),
+            "hits": hits, "miss_obs": miss_idx, "miss_ratio": miss_ratio, "fa_ratio": fa_ratio}
 
 
 def _ratio(x: Optional[float], t: float) -> Optional[float]:
@@ -307,21 +354,19 @@ def _events_json(events) -> list[list]:
     return [[int(a), int(b), int(p), float(v)] for a, b, p, v in events]
 
 
-def _same_events(a: Sequence, b: Sequence, rtol: float) -> bool:
-    if len(a) != len(b):
-        return False
-    for x, y in zip(a, b):
-        if tuple(int(v) for v in x[:3]) != tuple(int(v) for v in y[:3]):
-            return False
-        if abs(float(x[3]) - float(y[3])) > rtol * max(abs(float(x[3])), abs(float(y[3])), 1e-12):
-            return False
-    return True
-
-
-# Package targets are read as float64 from the NetCDF; NH writes its observed series as float32 (the
-# 2026-10-21 lesson: cross-run observation gates need a tolerance). Peak values of the rebuilt observed
-# events must agree to this relative tolerance; event spans and peak hours must agree exactly.
-OBS_PEAK_RTOL = 1e-6
+def _package_obs(path: Path, sealing, history, area: float, grid_first: np.datetime64, n_hours: int,
+                 read: Optional[tuple] = None):
+    """Admitted package observations of one basin-cycle in m3/s, exactly as the freeze reads them:
+    (admitted issue dates, observations, grid index, grid). The freeze and the score step share it;
+    ``read`` passes an already-read (dates, values) pair of the same file and sealing."""
+    if read is None:
+        read = rot.read_admissible_period_targets(path, sealing=sealing, target=sc.TARGET, period=PERIOD)
+    dates, values = read
+    admitted = np.isfinite(values) & history.at(dates)
+    adm_dates = dates[admitted]
+    obs = np.asarray(runoff_mm_per_h_to_discharge_m3s(values[admitted], area), dtype=np.float64)
+    idx = grid_index(adm_dates, grid_first=grid_first, n_hours=n_hours, lead_hours=sealing.lead_hours)
+    return adm_dates, obs, idx, place_on_grid(idx, obs, n_hours)
 
 
 # ============================================================================ thresholds
@@ -347,6 +392,11 @@ def load_thresholds(path, *, expected_sha256: str, floor_mm_h: float, basin_meta
         raise WyRotationEventScoreError(f"threshold file {path} lacks column(s) {missing_cols}")
     if thr["STAID"].duplicated().any():
         raise WyRotationEventScoreError(f"threshold file {path} has duplicate STAID rows")
+    extra = sorted(set(thr["STAID"].astype(str)) - set(map(str, population)))
+    if extra:
+        raise WyRotationEventScoreError(
+            f"threshold file {path} has {len(extra)} STAID row(s) not in the development population, "
+            f"e.g. {extra[:5]}")
     meta = pd.read_csv(basin_meta, dtype={"STAID": str, "HUC02": str})
     missing_cols = [c for c in BASIN_META_COLUMNS if c not in meta.columns]
     if missing_cols:
@@ -436,9 +486,11 @@ def group_members(rows: Mapping[str, Mapping], regions: Sequence[str]) -> dict[s
 class _FreezeContext:
     """Per-cycle sealing, history mask and grid; built once per worker."""
 
-    def __init__(self, project_root, contract_path, data_dir):
+    def __init__(self, project_root, contract_path, data_dir,
+                 year_start_hours_are_gap: bool = YEAR_START_HOURS_ARE_GAP):
         self.root = Path(project_root)
         self.data_dir = Path(data_dir)
+        self.year_start_hours_are_gap = bool(year_start_hours_are_gap)
         gaps, self.gap_sha256 = sc.load_package_gap_timestamps(self.data_dir)
         self.cycles = {}
         for row in wy.ROTATION_TABLE_V001:
@@ -455,8 +507,9 @@ class _FreezeContext:
 _CTX: dict[str, Any] = {}
 
 
-def _init_worker(project_root, contract_path, data_dir, thresholds_rows):
-    _CTX["ctx"] = _FreezeContext(project_root, contract_path, data_dir)
+def _init_worker(project_root, contract_path, data_dir, thresholds_rows,
+                 year_start_hours_are_gap=YEAR_START_HOURS_ARE_GAP):
+    _CTX["ctx"] = _FreezeContext(project_root, contract_path, data_dir, year_start_hours_are_gap)
     _CTX["rows"] = thresholds_rows
 
 
@@ -496,14 +549,11 @@ def freeze_basin(basin: str, ctx: Optional[_FreezeContext] = None,
         if area is None:
             out[k] = {"status": STATUS_AREA_EXCLUDED, "area_reason": reason}
             continue
-        admitted = finite & c["history"].at(dates)
-        adm_dates = dates[admitted]
-        obs = np.asarray(runoff_mm_per_h_to_discharge_m3s(values[admitted], area), dtype=np.float64)
-        idx = grid_index(adm_dates, grid_first=c["grid_first"], n_hours=c["n_hours"],
-                         lead_hours=sealing.lead_hours)
-        grid = place_on_grid(idx, obs, c["n_hours"])
-        gaps = bad_runs(~np.isfinite(grid))
-        entry = {"status": STATUS_SCORED, "area_km2": area, "n_admitted": int(admitted.sum()),
+        adm_dates, obs, idx, grid = _package_obs(path, sealing, c["history"], area, c["grid_first"], c["n_hours"],
+                                                 read=(dates, values))
+        gaps = grid_gap_runs(grid, lead_hours=sealing.lead_hours,
+                             year_start_hours_are_gap=ctx.year_start_hours_are_gap)
+        entry = {"status": STATUS_SCORED, "area_km2": area, "n_admitted": int(idx.size),
                  "admitted_index_sha256": _index_sha256(idx),
                  "obs_fingerprint": sc.series_fingerprint(adm_dates, obs),
                  "n_bad_hours": int((~np.isfinite(grid)).sum()), "bad_runs": [list(g) for g in gaps], "lines": {}}
@@ -512,8 +562,10 @@ def freeze_basin(basin: str, ctx: Optional[_FreezeContext] = None,
             if t is None:
                 entry["lines"][line] = None
                 continue
-            kept, dropped = split_gap_events(build_events(grid, t), gaps)
-            entry["lines"][line] = {"T_m3s": t, "kept": _events_json(kept), "dropped": _events_json(dropped)}
+            events = build_events(grid, t)
+            touch = touches_gap(events, gaps)
+            entry["lines"][line] = {"T_m3s": t, "events": _events_json(events), "gap_touch": touch,
+                                    "n_kept": int(len(touch) - sum(touch)), "n_dropped": int(sum(touch))}
         out[k] = entry
     return out
 
@@ -530,8 +582,8 @@ def observed_counts(per_cycle: Mapping[int, Mapping[str, Mapping]], groups: Mapp
                     if not e or e["status"] != STATUS_SCORED or e["lines"].get(line) is None:
                         continue
                     n_b += 1
-                    n_ev += len(e["lines"][line]["kept"])
-                    n_dr += len(e["lines"][line]["dropped"])
+                    n_ev += int(e["lines"][line]["n_kept"])
+                    n_dr += int(e["lines"][line]["n_dropped"])
                 rows.append({"line": line, "group": gname, "cycle": int(k),
                              "water_year": int(wa.assessment_wy(k)), "n_basins": n_b, "n_events": n_ev,
                              "n_dropped_gap": n_dr, "below_min_events": bool(n_ev < MIN_EVENTS_PER_CELL)})
@@ -560,7 +612,8 @@ def _thresholds_csv_bytes(rows: Mapping[str, Mapping]) -> bytes:
 
 
 def freeze(*, project_root, contract_path, data_dir, thresholds_path, thresholds_sha256: str, floor_mm_h: float,
-           basin_meta, basin_meta_sha256: str, out_dir, selection_policy=None, workers: int = 1) -> dict[str, Any]:
+           basin_meta, basin_meta_sha256: str, out_dir, selection_policy=None, workers: int = 1,
+           year_start_hours_are_gap: bool = YEAR_START_HOURS_ARE_GAP) -> dict[str, Any]:
     """Write the frozen threshold table, observed event lists and counts, then the manifest (last)."""
     from .compact_selection import build_macro_region_map, load_selection_policy
 
@@ -581,12 +634,14 @@ def freeze(*, project_root, contract_path, data_dir, thresholds_path, thresholds
     groups = group_members(thr["rows"], regions)
 
     basins = sorted(population)
-    ctx = _FreezeContext(root, contract_path, data_dir)  # also checks every cycle's sealing up front
+    # also checks every cycle's sealing up front
+    ctx = _FreezeContext(root, contract_path, data_dir, year_start_hours_are_gap)
     if workers and workers > 1:
         from multiprocessing import Pool
 
         with Pool(int(workers), initializer=_init_worker,
-                  initargs=(root, str(contract_path), str(data_dir), thr["rows"])) as pool:
+                  initargs=(root, str(contract_path), str(data_dir), thr["rows"],
+                            bool(year_start_hours_are_gap))) as pool:
             results = pool.map(freeze_basin, basins, chunksize=8)
     else:
         results = [freeze_basin(b, ctx, thr["rows"]) for b in basins]
@@ -636,7 +691,9 @@ def freeze(*, project_root, contract_path, data_dir, thresholds_path, thresholds
         "population": {"n_basins": len(population), "sha256": wa.population_sha256(population)},
         "constants": {"floor_mm_h": thr["floor_mm_h"], "merge_gap_h": MERGE_GAP_H, "match_tau_h": MATCH_TAU_H,
                       "min_duration_h": MIN_DURATION_H, "gap_run_min_h": GAP_RUN_MIN_H,
-                      "gap_touch_h": GAP_TOUCH_H, "min_events_per_cell": MIN_EVENTS_PER_CELL,
+                      "gap_touch_h": GAP_TOUCH_H, "year_start_hours_are_gap": bool(year_start_hours_are_gap),
+                      "obs_grid_rtol": OBS_GRID_RTOL, "match_before_gap_drop": True,
+                      "min_events_per_cell": MIN_EVENTS_PER_CELL,
                       "min_usable_years": MIN_USABLE_YEARS, "snow_fraction_min": SNOW_FRACTION_MIN,
                       "seq_length": SEQ_LENGTH, "target": sc.TARGET, "period": PERIOD, "lines": list(LINES)},
         "regions": regions, "status_counts_per_cycle": status_counts, "threshold_counts": thr["counts"],
@@ -696,17 +753,52 @@ def _run_config(nh_run_dir: Path) -> dict:
     return cfg
 
 
-def score_cycle(*, cycle: int, frozen_dir, frozen_manifest_sha256: str, assessment_scores, out_dir,
-                project_root=None, small_cells_ack: Optional[str] = None) -> dict[str, Any]:
-    """Event scores of every stage-C evaluation of one cycle; written once."""
+def _frozen_package_obs(b: str, f: Mapping[str, Any], package_root: Path, sealing, history,
+                        grid_first: np.datetime64, n_hours: int, lead: int, year_start_gap: bool):
+    """Re-read the package observations of one frozen basin-cycle as the freeze did and check that they
+    give exactly the frozen fingerprint, admitted hours, gap runs and observed events (the frozen events
+    stay authoritative). Returns (grid, gap runs, admitted observations)."""
+    path = rot.package_series_path(package_root, b)
+    if path is None:
+        raise WyRotationEventScoreError(f"basin {b}: no package NetCDF in {package_root / 'time_series'}")
+    dates, obs, idx, grid = _package_obs(path, sealing, history, f["area_km2"], grid_first, n_hours)
+    if sc.series_fingerprint(dates, obs) != f["obs_fingerprint"] or _index_sha256(idx) != f["admitted_index_sha256"]:
+        raise WyRotationEventScoreError(f"basin {b}: package observations differ from the frozen ones")
+    gaps = grid_gap_runs(grid, lead_hours=lead, year_start_hours_are_gap=year_start_gap)
+    if [list(g) for g in gaps] != [list(g) for g in f["bad_runs"]]:
+        raise WyRotationEventScoreError(f"basin {b}: package gap runs differ from the frozen ones")
+    for line in LINES:
+        fl = f["lines"].get(line)
+        if fl is None:
+            continue
+        ev = build_events(grid, fl["T_m3s"])
+        if _events_json(ev) != fl["events"] or touches_gap(ev, gaps) != list(fl["gap_touch"]):
+            raise WyRotationEventScoreError(f"basin {b} line {line}: package observed events differ from the frozen")
+    return grid, gaps, obs
+
+
+def score_cycle(*, cycle: int, frozen_dir, frozen_manifest_sha256: str, assessment_scores,
+                assessment_scores_sha256: str, out_dir, project_root=None, small_cells_ack: Optional[str] = None,
+                expected_floor_mm_h: Optional[float] = None) -> dict[str, Any]:
+    """Event scores of every stage-C evaluation of one cycle; written once.
+
+    ``assessment_scores_sha256`` pins the stage-C score file (the canonical evidence set); it is checked
+    before anything is read. ``expected_floor_mm_h``, if given, must equal the frozen floor."""
     root = Path(project_root or _PROJECT_ROOT)
     cycle = int(cycle)
     awy = wa.assessment_wy(cycle)
+    stagec_sha = _check_sha(Path(assessment_scores), assessment_scores_sha256, "stage-C score file")
     frozen = load_frozen(frozen_dir, frozen_manifest_sha256)
+    m = frozen["manifest"]
+    if expected_floor_mm_h is not None and float(expected_floor_mm_h) != float(m["constants"]["floor_mm_h"]):
+        raise WyRotationEventScoreError(f"the frozen floor is {m['constants']['floor_mm_h']} mm/h, not the "
+                                        f"expected {expected_floor_mm_h}")
+    year_start_gap = bool(m["constants"].get("year_start_hours_are_gap", YEAR_START_HOURS_ARE_GAP))
     gate = small_cell_gate(frozen, small_cells_ack)
     fz = _frozen_cycle(frozen, cycle)
-    m = frozen["manifest"]
     summary, _rows = wa._load_assessment(Path(assessment_scores))
+    if sc.sha256_file(assessment_scores) != stagec_sha:
+        raise WyRotationEventScoreError(f"{assessment_scores} changed while it was read")
     if int(summary["cycle"]) != cycle or int(summary["water_year"]) != awy:
         raise WyRotationEventScoreError(f"{assessment_scores} is cycle {summary['cycle']}, not {cycle}")
     population = list(summary["population_basin_ids"])
@@ -739,6 +831,8 @@ def score_cycle(*, cycle: int, frozen_dir, frozen_manifest_sha256: str, assessme
     lead = int(fz["lead_hours"])
     basins_fz = fz["basins"]
     evals_out = {}
+    history = None          # built once per cycle from the first evaluation's (frozen-equal) sealing
+    pkg_cache: dict[str, tuple] = {}   # basin -> (package grid, gap runs, package obs)
     for run_id, epoch in evaluations:
         nh_run_dir = Path(summary["run_receipts"][run_id]["nh_run_dir"])
         pkl = period_results_path(nh_run_dir, PERIOD, epoch)
@@ -765,6 +859,11 @@ def score_cycle(*, cycle: int, frozen_dir, frozen_manifest_sha256: str, assessme
         info = wa.check_assessment_sealing(sealing, cycle=cycle, project_root=root)
         if info != fz["sealing"]:
             raise WyRotationEventScoreError(f"{nh_run_dir}: sealing differs from the frozen cycle-{cycle} sealing")
+        if history is None:
+            gap_ts, _gsha = sc.load_package_gap_timestamps(Path(str(package_root)))
+            history = sc.history_valid_mask(sealing, gap_ts, seq_length=SEQ_LENGTH, period=PERIOD)
+            if history.info != fz["history_mask"]:
+                raise WyRotationEventScoreError("the history mask rebuilt from the package differs from the frozen")
         got = sc.sealed_period_series(run_dir=nh_run_dir, period=PERIOD, epoch=epoch, package_root=package_root,
                                       basin_ids=expected, target_variable=sc.TARGET, lead_hours=lead)
         series = got["series"]
@@ -779,6 +878,7 @@ def score_cycle(*, cycle: int, frozen_dir, frozen_manifest_sha256: str, assessme
             raise WyRotationEventScoreError(f"G2 {run_id} epoch {epoch}: non-finite predictions in {nonfinite[:5]}")
         per_basin = {}
         n_bit_identical = 0
+        max_rel = 0.0
         for b in sorted(series):
             s = series[b]
             f = basins_fz.get(b)
@@ -789,36 +889,41 @@ def score_cycle(*, cycle: int, frozen_dir, frozen_manifest_sha256: str, assessme
             idx = grid_index(s.dates, grid_first=grid_first, n_hours=n_hours, lead_hours=lead)
             if idx.size != f["n_admitted"] or _index_sha256(idx) != f["admitted_index_sha256"]:
                 raise WyRotationEventScoreError(f"basin {b}: admitted hours differ from the frozen ones")
-            n_bit_identical += int(sc.series_fingerprint(s.dates, s.obs_m3s) == f["obs_fingerprint"])
-            obs_grid = place_on_grid(idx, s.obs_m3s, n_hours)
+            if b not in pkg_cache:
+                pkg_cache[b] = _frozen_package_obs(b, f, Path(str(package_root)), sealing, history, grid_first,
+                                                   n_hours, lead, year_start_gap)
+            pkg_grid, gaps, pkg_obs = pkg_cache[b]
+            sobs = np.asarray(s.obs_m3s, dtype=np.float64)
+            if not np.isclose(sobs, pkg_obs, rtol=OBS_GRID_RTOL, atol=0.0).all():
+                raise WyRotationEventScoreError(f"basin {b}: observations in the result file differ from the "
+                                                f"package beyond a relative {OBS_GRID_RTOL:g}")
+            n_bit_identical += int(sc.series_fingerprint(s.dates, sobs) == f["obs_fingerprint"])
+            nz = pkg_obs != 0
+            if nz.any():
+                max_rel = max(max_rel, float(np.max(np.abs(sobs[nz] - pkg_obs[nz]) / np.abs(pkg_obs[nz]))))
             sim_grid = place_on_grid(idx, s.sim_m3s, n_hours)
-            gaps = [tuple(g) for g in f["bad_runs"]]
             lines = {}
             for line in LINES:
                 fl = f["lines"].get(line)
                 if fl is None:
                     lines[line] = None
                     continue
-                kept, dropped = split_gap_events(build_events(obs_grid, fl["T_m3s"]), gaps)
-                if not (_same_events(_events_json(kept), fl["kept"], OBS_PEAK_RTOL)
-                        and _same_events(_events_json(dropped), fl["dropped"], OBS_PEAK_RTOL)):
-                    raise WyRotationEventScoreError(f"basin {b} line {line}: observed events rebuilt from the "
-                                                    f"result file differ from the frozen events")
-                lines[line] = score_basin_year(obs_grid, sim_grid, fl["T_m3s"], fl["kept"], gaps)
+                lines[line] = score_basin_year(pkg_grid, sim_grid, fl["T_m3s"], fl["events"], fl["gap_touch"], gaps)
             per_basin[b] = lines
         if sc.sha256_file(pkl) != before:
             raise WyRotationEventScoreError(f"{pkl} changed while it was read")
         evals_out[f"{run_id}:{epoch}"] = {"run_id": run_id, "epoch": epoch, "results_sha256": before,
                                           "roles": sorted(roles_by_eval[(run_id, epoch)]),
                                           "n_basins": len(per_basin), "n_obs_bit_identical": n_bit_identical,
-                                          "per_basin": per_basin}
+                                          "max_obs_rel_diff": max_rel, "per_basin": per_basin}
     record = {
         "schema": "flashnh_wy_rotation_event_scores", "schema_version": 1,
         "event_scores_version": EVENT_SCORES_VERSION, "module_sha256": sc.sha256_file(__file__),
         "repo_commit": _repo_commit(root), "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
         "cycle": cycle, "water_year": awy, "period": PERIOD,
         "frozen_manifest_sha256": frozen["manifest_sha256"], "small_cell_gate": gate,
-        "assessment_scores": {"path": str(assessment_scores), "sha256": sc.sha256_file(assessment_scores)},
+        "assessment_scores": {"path": str(assessment_scores), "sha256": stagec_sha},
+        "obs_grid_rtol": OBS_GRID_RTOL,
         "population_sha256": summary["population_sha256"],
         "roles": {role: {"run_id": i["run_id"], "epoch": int(i["epoch"]), "evaluation": f"{i['run_id']}:{int(i['epoch'])}"}
                   for role, i in sorted(summary["roles"].items())},
@@ -884,9 +989,13 @@ def _histogram(x: Sequence[float]) -> dict[str, Any]:
             "n": int(v.size)}
 
 
-def compare(*, frozen_dir, frozen_manifest_sha256: str, score_paths: Sequence, out_dir) -> dict[str, Any]:
+def compare(*, frozen_dir, frozen_manifest_sha256: str, score_paths: Sequence, out_dir,
+            expected_floor_mm_h: Optional[float] = None) -> dict[str, Any]:
     """Pool the five cycles' counts and write the comparison (numbers only, no verdict)."""
     frozen = load_frozen(frozen_dir, frozen_manifest_sha256)
+    fl_ = frozen["manifest"]["constants"]["floor_mm_h"]
+    if expected_floor_mm_h is not None and float(expected_floor_mm_h) != float(fl_):
+        raise WyRotationEventScoreError(f"the frozen floor is {fl_} mm/h, not the expected {expected_floor_mm_h}")
     thr = frozen["thresholds"]
     rows_thr = thr["rows"]
     population = sorted(rows_thr)
@@ -915,10 +1024,21 @@ def compare(*, frozen_dir, frozen_manifest_sha256: str, score_paths: Sequence, o
         raise WyRotationEventScoreError(f"cycles {cycles}: the comparison needs all {sc.N_CYCLES} cycles")
     frozen_cycles = {c: _frozen_cycle(frozen, c) for c in cycles}
 
+    # kept[line] -> (n_cycles, n_basins): frozen observed events not touching a gap (the cell sizes; the
+    # same for every model, so the small-cell rule does not depend on predictions)
+    kept: dict[str, np.ndarray] = {line: np.zeros((len(cycles), nb), dtype=np.int64) for line in LINES}
+    for ci, c in enumerate(cycles):
+        for b, e in frozen_cycles[c]["basins"].items():
+            if e["status"] != STATUS_SCORED:
+                continue
+            for line in LINES:
+                if e["lines"].get(line) is not None:
+                    kept[line][ci, pos[b]] = int(e["lines"][line]["n_kept"])
+
     # counts[role][line] -> (n_cycles, n_basins, 3) H, M, F; plus the per-role extras
     counts: dict[str, dict[str, np.ndarray]] = {}
     extras: dict[str, dict[str, dict[str, list]]] = {}
-    sim_dropped: dict[str, dict[str, dict[int, int]]] = {}
+    gap_counts: dict[str, dict[str, dict[str, dict[str, int]]]] = {}
     for ci, c in enumerate(cycles):
         rec = loaded[c][0]
         for role, rinfo in rec["roles"].items():
@@ -926,22 +1046,24 @@ def compare(*, frozen_dir, frozen_manifest_sha256: str, score_paths: Sequence, o
             arr = counts.setdefault(role, {line: np.zeros((len(cycles), nb, 3), dtype=np.int64) for line in LINES})
             ex = extras.setdefault(role, {line: {"rel_peak_error": [], "peak_time_error_h": [], "miss_ratio": [],
                                                  "fa_ratio": []} for line in LINES})
-            sd = sim_dropped.setdefault(role, {line: {} for line in LINES})
+            gc = gap_counts.setdefault(role, {line: {} for line in LINES})
             for b, lines in ev["per_basin"].items():
-                fb = frozen_cycles[c]["basins"][b]
                 for line in LINES:
                     v = lines.get(line)
                     if v is None:
                         continue
-                    if v["H"] + v["M"] != len(fb["lines"][line]["kept"]):
-                        raise WyRotationEventScoreError(f"cycle {c} {role} basin {b} {line}: H+M differs from the "
-                                                        "frozen observed event count")
+                    if v["H"] + v["M"] + v["n_obs_dropped_with_partner"] != kept[line][ci, pos[b]]:
+                        raise WyRotationEventScoreError(
+                            f"cycle {c} {role} basin {b} {line}: H + M + observed events dropped with a gap-touching "
+                            "partner differs from the frozen count of observed events not touching a gap")
                     arr[line][ci, pos[b]] = (v["H"], v["M"], v["F"])
                     ex[line]["rel_peak_error"] += [h[2] for h in v["hits"]]
                     ex[line]["peak_time_error_h"] += [h[3] for h in v["hits"]]
                     ex[line]["miss_ratio"] += v["miss_ratio"]
                     ex[line]["fa_ratio"] += v["fa_ratio"]
-                    sd[line][c] = sd[line].get(c, 0) + v["n_sim_dropped_gap"]
+                    g = gc[line].setdefault(str(c), {k: 0 for k in GAP_COUNT_KEYS})
+                    for k in GAP_COUNT_KEYS:
+                        g[k] += int(v[k])
 
     for cname, cdef in wa.COMPARISONS.items():
         for role in (cdef["arm"], cdef["base"]):
@@ -951,13 +1073,26 @@ def compare(*, frozen_dir, frozen_manifest_sha256: str, score_paths: Sequence, o
 
     weights = bootstrap_weights(nb)
 
-    def cell(a: np.ndarray, r: np.ndarray, mask: np.ndarray) -> dict[str, Any]:
-        sa, sr = (a * mask[:, None]).sum(axis=0), (r * mask[:, None]).sum(axis=0)
-        n_obs = int(sr[0] + sr[1])
-        if int(sa[0] + sa[1]) != n_obs:
-            raise WyRotationEventScoreError("arm and reference have different observed event counts")
-        base = {"n_obs_events": n_obs, "arm_HMF": sa.tolist(), "ref_HMF": sr.tolist()}
+    def small_reason(n_obs: int, n_per_cycle: Optional[np.ndarray] = None) -> Optional[str]:
+        """Why a cell reports counts only (None = rates are reported). A pooled cell needs >= 30 events
+        pooled and in every cycle (Omri, 2026-12-06: no five-cycle rate for a group with a small cycle)."""
         if n_obs < MIN_EVENTS_PER_CELL:
+            return f"fewer than {MIN_EVENTS_PER_CELL} observed events"
+        if n_per_cycle is not None:
+            small = [int(c) for c, n in zip(cycles, n_per_cycle) if n < MIN_EVENTS_PER_CELL]
+            if small:
+                return f"cycle(s) {small} hold fewer than {MIN_EVENTS_PER_CELL} observed events"
+        return None
+
+    def cell(a: np.ndarray, r: np.ndarray, kept_vec: np.ndarray, mask: np.ndarray,
+             n_per_cycle: Optional[np.ndarray] = None) -> dict[str, Any]:
+        sa, sr = (a * mask[:, None]).sum(axis=0), (r * mask[:, None]).sum(axis=0)
+        n_obs = int((kept_vec * mask).sum())
+        reason = small_reason(n_obs, n_per_cycle)
+        base = {"n_obs_events": n_obs, "arm_HMF": sa.tolist(), "ref_HMF": sr.tolist(),
+                "arm_n_obs_evaluated": int(sa[0] + sa[1]), "ref_n_obs_evaluated": int(sr[0] + sr[1]),
+                "counts_only_reason": reason}
+        if reason is not None:
             return {**base, "counts_only": True, "arm": None, "ref": None, "difference": None}
         ra, rr = rates(*sa), rates(*sr)
         return {**base, "counts_only": False, "arm": ra, "ref": rr, "difference": _diff(ra, rr)}
@@ -966,12 +1101,12 @@ def compare(*, frozen_dir, frozen_manifest_sha256: str, score_paths: Sequence, o
     for cname, cdef in wa.COMPARISONS.items():
         entry = {"arm": cdef["arm"], "base": cdef["base"], "kind": cdef["kind"], "lines": {}}
         for line in LINES:
-            A, R = counts[cdef["arm"]][line], counts[cdef["base"]][line]
+            A, R, K = counts[cdef["arm"]][line], counts[cdef["base"]][line], kept[line]
             lres = {}
             for g, mask in masks.items():
-                per_cycle = {str(c): {"water_year": int(wa.assessment_wy(c)), **cell(A[ci], R[ci], mask)}
+                per_cycle = {str(c): {"water_year": int(wa.assessment_wy(c)), **cell(A[ci], R[ci], K[ci], mask)}
                              for ci, c in enumerate(cycles)}
-                pooled = cell(A.sum(axis=0), R.sum(axis=0), mask)
+                pooled = cell(A.sum(axis=0), R.sum(axis=0), K.sum(axis=0), mask, (K * mask).sum(axis=1))
                 k5 = {}
                 for rate in RATES:
                     pd_ = None if pooled["difference"] is None else pooled["difference"][rate]
@@ -990,17 +1125,21 @@ def compare(*, frozen_dir, frozen_manifest_sha256: str, score_paths: Sequence, o
     for role in sorted(counts):
         absolute[role] = {}
         for line in LINES:
-            arr = counts[role][line]
+            arr, K = counts[role][line], kept[line]
             absolute[role][line] = {}
             for g, mask in masks.items():
                 per = {}
+                n_cyc = (K * mask).sum(axis=1)
                 for ci, c in enumerate(cycles):
                     s = (arr[ci] * mask[:, None]).sum(axis=0)
-                    per[str(c)] = {"HMF": s.tolist(), "rates": rates(*s) if s[0] + s[1] >= MIN_EVENTS_PER_CELL
-                                   else None}
+                    why = small_reason(int(n_cyc[ci]))
+                    per[str(c)] = {"HMF": s.tolist(), "n_obs_events": int(n_cyc[ci]), "counts_only_reason": why,
+                                   "rates": rates(*s) if why is None else None}
                 s = (arr.sum(axis=0) * mask[:, None]).sum(axis=0)
-                absolute[role][line][g] = {"pooled_HMF": s.tolist(), "pooled_rates": rates(*s) if s[0] + s[1] >=
-                                           MIN_EVENTS_PER_CELL else None, "per_cycle": per}
+                why = small_reason(int(n_cyc.sum()), n_cyc)
+                absolute[role][line][g] = {"pooled_HMF": s.tolist(), "n_obs_events": int(n_cyc.sum()),
+                                           "counts_only_reason": why,
+                                           "pooled_rates": rates(*s) if why is None else None, "per_cycle": per}
     hit_errors = {role: {line: {k: _quantiles(extras[role][line][k], HIT_QUANTILES)
                                 for k in ("rel_peak_error", "peak_time_error_h")} |
                          {"n_hits": len(extras[role][line]["rel_peak_error"])} for line in LINES}
@@ -1013,13 +1152,13 @@ def compare(*, frozen_dir, frozen_manifest_sha256: str, score_paths: Sequence, o
         fb = frozen_cycles[c]["basins"]
         for line in LINES:
             for g, mem in groups.items():
-                kept = dropped = 0
+                n_k = n_d = 0
                 for b in mem:
                     e = fb.get(b)
                     if e and e["status"] == STATUS_SCORED and e["lines"].get(line):
-                        kept += len(e["lines"][line]["kept"])
-                        dropped += len(e["lines"][line]["dropped"])
-                obs_counts.setdefault(line, {}).setdefault(g, {})[str(c)] = {"kept": kept, "dropped_gap": dropped}
+                        n_k += int(e["lines"][line]["n_kept"])
+                        n_d += int(e["lines"][line]["n_dropped"])
+                obs_counts.setdefault(line, {}).setdefault(g, {})[str(c)] = {"kept": n_k, "dropped_gap": n_d}
     record = {
         "schema": "flashnh_wy_rotation_event_comparison", "schema_version": 1,
         "event_scores_version": EVENT_SCORES_VERSION, "module_sha256": sc.sha256_file(__file__),
@@ -1030,7 +1169,15 @@ def compare(*, frozen_dir, frozen_manifest_sha256: str, score_paths: Sequence, o
             "rates": "pooled over the basins of a group (and the cycles, for 'pooled'): CSI = H/(H+M+F), "
                      "recall = H/(H+M), precision = H/(H+F)",
             "difference": "arm minus reference, on the same frozen observed events",
-            "counts_only": f"a cell with fewer than {MIN_EVENTS_PER_CELL} observed events reports counts only",
+            "gap_rule": "matching runs on the full event lists before any gap drop; a matched pair in which either "
+                        "event touches a gap run is dropped whole; unmatched events touching a gap are dropped. H = "
+                        "kept pairs, M = kept observed events without a match, F = kept predicted events without a "
+                        "match. An observed event dropped with its gap-touching predicted partner leaves H and M, "
+                        "so the observed events each model is evaluated on (arm_/ref_n_obs_evaluated) can differ "
+                        "slightly; n_obs_events is the frozen count of observed events not touching a gap",
+            "counts_only": f"a per-cycle cell with fewer than {MIN_EVENTS_PER_CELL} frozen observed events reports "
+                           f"counts only; a pooled cell reports counts only when its pooled total or any of its "
+                           f"cycles is under {MIN_EVENTS_PER_CELL} (no interval and no k then)",
             "k5": "cycles whose difference has the sign of the pooled difference (np.sign; 0 matches only 0), "
                   "over the cycles with a value (stage-C convention)",
             "bootstrap": f"{wa.N_BOOT} resamples of all population basins with replacement, default_rng("
@@ -1042,8 +1189,7 @@ def compare(*, frozen_dir, frozen_manifest_sha256: str, score_paths: Sequence, o
                               "descriptive only",
             "hit_errors": "relative peak error (sim - obs) / obs; peak-time error sim - obs in hours"},
         "comparisons": comparisons, "absolute_rates": absolute, "observed_event_counts": obs_counts,
-        "predicted_events_dropped_gap": {r: {l: {str(c): n for c, n in sorted(v.items())} for l, v in d.items()}
-                                         for r, d in sim_dropped.items()},
+        "gap_counts": {r: {l: dict(sorted(v.items())) for l, v in d.items()} for r, d in sorted(gap_counts.items())},
         "hit_errors": hit_errors, "near_threshold": near,
     }
     out = Path(out_dir)
@@ -1054,6 +1200,12 @@ def compare(*, frozen_dir, frozen_manifest_sha256: str, score_paths: Sequence, o
 
 def _f(x, nd: int = 3) -> str:
     return "-" if x is None else f"{x:+.{nd}f}"
+
+
+def _cell_text(cell: Mapping[str, Any]) -> str:
+    if cell["counts_only"]:
+        return f"counts only (n={cell['n_obs_events']})"
+    return _f(cell["difference"]["csi"])
 
 
 def render_markdown(record: Mapping[str, Any]) -> str:
@@ -1089,6 +1241,16 @@ def render_markdown(record: Mapping[str, Any]) -> str:
                 p = record["comparisons"][c]["lines"][line][g]["pooled"]
                 vals.append("counts only" if p["counts_only"] else _f(p["difference"]["csi"]))
             out.append(f"| {g} | {n} | " + " | ".join(vals) + " |")
+        cyc = [str(c) for c in record["cycles"]]
+        for c in ("C1", "C2"):
+            out += ["", f"### {c}: CSI difference by group and cycle (counts only below {MIN_EVENTS_PER_CELL} "
+                    "observed events; pooled needs every cycle at or above it)", "",
+                    "| group | " + " | ".join(f"cycle {k}" for k in cyc) + " | pooled |",
+                    "|---|" + "---|" * (len(cyc) + 1)]
+            for g in groups:
+                gr = record["comparisons"][c]["lines"][line][g]
+                vals = [_cell_text(gr["per_cycle"][k]) for k in cyc] + [_cell_text(gr["pooled"])]
+                out.append(f"| {g} | " + " | ".join(vals) + " |")
         out += ["", "### Observed events per cycle (kept / dropped by the gap rule), national", ""]
         oc = record["observed_event_counts"][line]["national"]
         out.append("| cycle | kept | dropped |")
@@ -1122,12 +1284,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     s.add_argument("--frozen-dir", required=True)
     s.add_argument("--frozen-manifest-sha256", required=True)
     s.add_argument("--assessment-scores", required=True)
+    s.add_argument("--assessment-scores-sha256", required=True)
+    s.add_argument("--expected-floor-mm-h", type=float, default=None)
     s.add_argument("--small-cells-ack", default=None)
     s.add_argument("--out-dir", required=True)
     c = sub.add_parser("compare", help="pool the five cycles")
     c.add_argument("--frozen-dir", required=True)
     c.add_argument("--frozen-manifest-sha256", required=True)
     c.add_argument("--score-files", required=True, nargs="+")
+    c.add_argument("--expected-floor-mm-h", type=float, default=None)
     c.add_argument("--out-dir", required=True)
     a = ap.parse_args(argv)
     if a.cmd == "freeze":
@@ -1139,12 +1304,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                           "status_counts": r["manifest"]["status_counts_per_cycle"]}, indent=1))
     elif a.cmd == "score":
         r = score_cycle(cycle=a.cycle, frozen_dir=a.frozen_dir, frozen_manifest_sha256=a.frozen_manifest_sha256,
-                        assessment_scores=a.assessment_scores, out_dir=a.out_dir, project_root=a.project_root,
-                        small_cells_ack=a.small_cells_ack)
+                        assessment_scores=a.assessment_scores, assessment_scores_sha256=a.assessment_scores_sha256,
+                        out_dir=a.out_dir, project_root=a.project_root, small_cells_ack=a.small_cells_ack,
+                        expected_floor_mm_h=a.expected_floor_mm_h)
         print(json.dumps({"path": str(r["path"]), "sha256": r["sha256"]}, indent=1))
     else:
         r = compare(frozen_dir=a.frozen_dir, frozen_manifest_sha256=a.frozen_manifest_sha256,
-                    score_paths=a.score_files, out_dir=a.out_dir)
+                    score_paths=a.score_files, out_dir=a.out_dir, expected_floor_mm_h=a.expected_floor_mm_h)
         print(json.dumps({"sha256": r["sha256"]}, indent=1))
     return 0
 

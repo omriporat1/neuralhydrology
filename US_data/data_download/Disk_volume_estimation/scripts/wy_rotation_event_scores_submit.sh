@@ -1,18 +1,31 @@
 #!/usr/bin/env bash
 # Submit the water-year-rotation event scores on Moriah (CPU, glacier).
 # PREPARED FOR REVIEW ONLY -- run only after Omri's go on a reviewed, pushed commit.
-# Two launches, one at a time, each its own go:
+# Two launches, one at a time, each its own go. Every mode needs FLOOR_MM_H: each
+# floor has its own output root .scratch_local/wy_rotation_event_scores_v001/floor_<FLOOR_MM_H>/out
+# with its own frozen manifest.
 #
 #   1. freeze (observations only; opens no prediction):
-#      MODE=freeze EXPECTED_COMMIT=<40-hex> DATA_DIR=<package> \
+#      MODE=freeze EXPECTED_COMMIT=<40-hex> FLOOR_MM_H=<decided floor> DATA_DIR=<package> \
 #        THRESHOLDS=<csv> THRESHOLDS_SHA=<sha256> BASIN_META=<csv> BASIN_META_SHA=<sha256> \
-#        FLOOR_MM_H=<decided floor> bash -l scripts/wy_rotation_event_scores_submit.sh
+#        bash -l scripts/wy_rotation_event_scores_submit.sh
 #
 #   2. score + compare, after the frozen lists and counts were inspected:
-#      MODE=score EXPECTED_COMMIT=<40-hex> FROZEN_MANIFEST_SHA=<sha256> \
-#        [SMALL_CELLS_ACK=<sha256 of out/frozen/observed_counts.csv>] \
+#      MODE=score EXPECTED_COMMIT=<40-hex> FLOOR_MM_H=<same floor> FROZEN_MANIFEST_SHA=<sha256> \
+#        STAGEC_SHA_1=... STAGEC_SHA_2=... STAGEC_SHA_3=... STAGEC_SHA_4=... STAGEC_SHA_5=... \
+#        [SMALL_CELLS_ACK=<sha256 of floor_<FLOOR_MM_H>/out/frozen/observed_counts.csv>] \
 #        bash -l scripts/wy_rotation_event_scores_submit.sh
 #      (five cycle tasks, then the comparison with --dependency=afterok)
+#
+#      STAGEC_SHA_k pins .scratch_local/wy_rotation_assessment_v001/out/cycle<k>/scores/assessment_scores.json.
+#      The canonical stage-C evidence set is Moriah array job 46935449 (local copy:
+#      .scratch_local/wy_rotation_assessment_v001/evidence_job46935449/), whose sha256 values are
+#        STAGEC_SHA_1=8def7805412df5e4eb0ad7cd63f1782838694255b8d85612a60a70abe0d927d7
+#        STAGEC_SHA_2=e7368368df9e198bc8990e55c597f2cf6dde8c67388e2188c08440559fd7291b
+#        STAGEC_SHA_3=bd13d453365848f21916109a6538aeaa13b5753b602d614181f17fe83c49cf66
+#        STAGEC_SHA_4=056da2cbc64f12f54793c4f266303f4effb1d0f33809327df2110c533e042188
+#        STAGEC_SHA_5=e8c2f8d9ead262e287779723121ec3f3eacd306ecd6cb24104f51f01ffd7381e
+#      They are required variables, not defaults: the launch states them explicitly.
 #
 # Refuses unless: the tracked tree is clean; a fast-forward pull lands on
 # EXPECTED_COMMIT; that commit is on origin/master (pushed); squeue answers
@@ -22,8 +35,11 @@ set -euo pipefail
 : "${EXPECTED_COMMIT:?set the full 40-hex git commit to launch}"
 [[ "${EXPECTED_COMMIT}" =~ ^[0-9a-f]{40}$ ]] || { echo "REFUSE: EXPECTED_COMMIT is not a 40-hex commit"; exit 2; }
 : "${MODE:?set MODE=freeze or MODE=score}"
+: "${FLOOR_MM_H:?set FLOOR_MM_H (the decided threshold floor, mm/h; it names the output root)}"
+[[ "${FLOOR_MM_H}" =~ ^[0-9]+(\.[0-9]+)?$ ]] || { echo "REFUSE: FLOOR_MM_H=${FLOOR_MM_H} is not a plain decimal"; exit 2; }
 ROOT=/sci/labs/efratmorin/omripo/Flash-NH/repos/flash-nh/US_data/data_download/Disk_volume_estimation
 J="${ROOT}/.scratch_local/wy_rotation_event_scores_v001"
+OUT="${J}/floor_${FLOOR_MM_H}/out"
 STAGEC_OUT="${ROOT}/.scratch_local/wy_rotation_assessment_v001/out"
 cd "${ROOT}"
 DIRTY=$(git status --porcelain --untracked-files=no)
@@ -44,32 +60,38 @@ fi
 mkdir -p "${J}/logs"
 sha256sum scripts/wy_rotation_event_scores.sbatch src/baseline/wy_rotation_event_scores.py \
     src/baseline/wy_rotation_scoring.py src/baseline/wy_rotation_assessment.py
-COMMON="ALL,EXPECTED_COMMIT=${EXPECTED_COMMIT}"
+COMMON="ALL,EXPECTED_COMMIT=${EXPECTED_COMMIT},FLOOR_MM_H=${FLOOR_MM_H}"
 
 case "${MODE}" in
 freeze)
-    for v in DATA_DIR THRESHOLDS THRESHOLDS_SHA BASIN_META BASIN_META_SHA FLOOR_MM_H; do
+    for v in DATA_DIR THRESHOLDS THRESHOLDS_SHA BASIN_META BASIN_META_SHA; do
         [ -n "${!v:-}" ] || { echo "REFUSE: MODE=freeze needs ${v}"; exit 2; }
     done
-    [ ! -e "${J}/out/frozen" ] || { echo "REFUSE: ${J}/out/frozen exists (frozen once)"; exit 2; }
+    [ ! -e "${OUT}/frozen" ] || { echo "REFUSE: ${OUT}/frozen exists (frozen once)"; exit 2; }
     [ -d "${DATA_DIR}/time_series" ] || { echo "REFUSE: ${DATA_DIR}/time_series is not a package folder"; exit 2; }
     echo "${THRESHOLDS_SHA}  ${THRESHOLDS}" | sha256sum -c - || { echo "REFUSE: threshold file is not the pinned one"; exit 2; }
     echo "${BASIN_META_SHA}  ${BASIN_META}" | sha256sum -c - || { echo "REFUSE: basin_meta is not the pinned one"; exit 2; }
     sbatch --job-name=flashnh-wyrot-events-freeze \
-        --export="${COMMON},MODE=freeze,DATA_DIR=${DATA_DIR},THRESHOLDS=${THRESHOLDS},THRESHOLDS_SHA=${THRESHOLDS_SHA},BASIN_META=${BASIN_META},BASIN_META_SHA=${BASIN_META_SHA},FLOOR_MM_H=${FLOOR_MM_H}" \
+        --export="${COMMON},MODE=freeze,DATA_DIR=${DATA_DIR},THRESHOLDS=${THRESHOLDS},THRESHOLDS_SHA=${THRESHOLDS_SHA},BASIN_META=${BASIN_META},BASIN_META_SHA=${BASIN_META_SHA}" \
         scripts/wy_rotation_event_scores.sbatch
     ;;
 score)
     : "${FROZEN_MANIFEST_SHA:?MODE=score needs FROZEN_MANIFEST_SHA}"
-    echo "${FROZEN_MANIFEST_SHA}  ${J}/out/frozen/freeze_manifest.json" | sha256sum -c - \
+    echo "${FROZEN_MANIFEST_SHA}  ${OUT}/frozen/freeze_manifest.json" | sha256sum -c - \
         || { echo "REFUSE: frozen manifest is not the pinned one"; exit 2; }
+    SHA_EXPORT=""
     for k in 1 2 3 4 5; do
-        [ -f "${STAGEC_OUT}/cycle${k}/scores/assessment_scores.json" ] \
-            || { echo "REFUSE: stage-C cycle ${k} has no kept score file"; exit 2; }
-        [ ! -e "${J}/out/cycle${k}" ] || { echo "REFUSE: ${J}/out/cycle${k} exists"; exit 2; }
+        v="STAGEC_SHA_${k}"
+        sha="${!v:-}"
+        [[ "${sha}" =~ ^[0-9a-f]{64}$ ]] || { echo "REFUSE: MODE=score needs ${v} (64 lower-case hex)"; exit 2; }
+        f="${STAGEC_OUT}/cycle${k}/scores/assessment_scores.json"
+        [ -f "${f}" ] || { echo "REFUSE: stage-C cycle ${k} has no kept score file"; exit 2; }
+        echo "${sha}  ${f}" | sha256sum -c - || { echo "REFUSE: stage-C cycle ${k} score file is not the pinned one"; exit 2; }
+        [ ! -e "${OUT}/cycle${k}" ] || { echo "REFUSE: ${OUT}/cycle${k} exists"; exit 2; }
+        SHA_EXPORT="${SHA_EXPORT},${v}=${sha}"
     done
-    [ ! -e "${J}/out/comparison" ] || { echo "REFUSE: ${J}/out/comparison exists"; exit 2; }
-    SCORE_EXPORT="${COMMON},MODE=score,FROZEN_MANIFEST_SHA=${FROZEN_MANIFEST_SHA}"
+    [ ! -e "${OUT}/comparison" ] || { echo "REFUSE: ${OUT}/comparison exists"; exit 2; }
+    SCORE_EXPORT="${COMMON},MODE=score,FROZEN_MANIFEST_SHA=${FROZEN_MANIFEST_SHA}${SHA_EXPORT}"
     [ -z "${SMALL_CELLS_ACK:-}" ] || SCORE_EXPORT="${SCORE_EXPORT},SMALL_CELLS_ACK=${SMALL_CELLS_ACK}"
     SCORE_JOB=$(sbatch --parsable --job-name=flashnh-wyrot-events-score --array=1-5 \
         --export="${SCORE_EXPORT}" scripts/wy_rotation_event_scores.sbatch)
