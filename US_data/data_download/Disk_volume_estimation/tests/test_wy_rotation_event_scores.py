@@ -146,8 +146,68 @@ def test_basin_year_counts_hit_errors_and_near_threshold_ratios():
     r = ev.score_basin_year(obs, sim, 5.0, obs_events, [False, False], [(283, 290)])
     assert (r["H"], r["M"], r["F"], r["n_sim_events"], r["n_sim_gap_touch"], r["n_pairs_dropped_gap"]) == \
         (1, 1, 1, 3, 1, 0)
-    assert r["hits"] == [[0, 0, pytest.approx((8 - 10) / 10), 2]]
+    # hit: peak lag +2, crossing lag +1 (starts 50 -> 51), slack = overlap of [44, 58] and [45, 60] = 14 h
+    assert r["hits"] == [[0, 0, pytest.approx((8 - 10) / 10), 2, 1, 14, False, False]]
     assert r["miss_ratio"] == [pytest.approx(4 / 5)] and r["fa_ratio"] == [pytest.approx(2.5 / 5)]
+    # the miss's nearest unmatched predicted event not touching a gap is the false alarm at 220 (+70 h);
+    # the gap-touching one at 281 does not count
+    assert r["miss_near_offset_h"] == [70]
+
+
+def test_timing_fields_per_hit_and_per_miss():
+    n = 400
+    obs = np.ones(n)
+    sim = np.ones(n)
+    # hit A: observed flat top (two hours at 9) and two pulses merged (gap of 5 h < 24 h)
+    obs[40:44] = [6.0, 9.0, 9.0, 6.0]
+    obs[49:51] = [7.0, 6.0]
+    sim[44:47] = [6.0, 8.0, 6.0]           # starts 4 h late, peaks 4 h late (first tied hour 41 -> 45)
+    # hit B: near the matching bound: observed 100, predicted 112 (lag +12, slack 1 h)
+    obs[100] = 9.0
+    sim[112] = 9.0
+    # misses: observed 200 and 300; unmatched predicted peaks at 230 (late +30 from 200) and 286 (early -14
+    # from 300, nearer than the -70 of 230; too far to match)
+    obs[200] = 9.0
+    obs[300] = 9.0
+    sim[230] = 9.0
+    sim[286] = 9.0
+    oe = ev.build_events(obs, 5.0)
+    assert [e[:3] for e in oe] == [(40, 50, 41), (100, 100, 100), (200, 200, 200), (300, 300, 300)]
+    assert ev.event_shape(obs, oe[0], 5.0) == (2, 2)
+    assert ev.event_shape(obs, oe[1], 5.0) == (1, 1)
+    r = ev.score_basin_year(obs, sim, 5.0, oe, [False] * 4, [])
+    assert (r["H"], r["M"], r["F"]) == (2, 2, 2)
+    assert dict(zip(ev.HIT_FIELDS, r["hits"][0]))["obs_flat_top"] is True
+    assert [h[3:] for h in r["hits"]] == [[4, 4, 15, True, True],
+                                          [12, 12, 1, False, False]]
+    assert ev.match_slack(oe[0], (44, 46, 45)) == 15           # [34, 56] and [38, 52] overlap on 38..52
+    assert r["miss_obs"] == [2, 3] and r["miss_near_offset_h"] == [30, -14]
+    # a tie in absolute offset goes to the earlier predicted event (the smaller index)
+    assert ev.nearest_offset((100, 100, 100), [(90, 90, 90), (110, 110, 110)], [0, 1]) == -10
+    assert ev.nearest_offset((100, 100, 100), [(90, 90, 90)], []) is None
+    # a predicted event 13 h after a one-hour observed event does not match: the +-12 h bound
+    o1 = np.ones(n)
+    s1 = np.ones(n)
+    o1[100] = 9.0
+    s1[113] = 9.0
+    r1 = ev.score_basin_year(o1, s1, 5.0, ev.build_events(o1, 5.0), [False], [])
+    assert (r1["H"], r1["M"], r1["F"], r1["miss_near_offset_h"]) == (0, 1, 1, [13])
+
+
+def test_timing_summary_counts_shares_and_near_misses():
+    hits = np.array([[0, 0, 2, 1, 14, 0, 0], [0, 1, 0, -1, 2, 1, 0], [1, 0, -3, 0, 1, 0, 1]], dtype=float)
+    misses = np.array([[0, 0, 30], [0, 1, -10], [1, 0, np.nan], [1, 1, 24], [1, 1, -25]], dtype=float)
+    t = ev.timing_summary(hits, misses)
+    assert t["n_hits"] == 3 and t["below_30_hits"] is True
+    assert t["peak_lag_h"]["quantiles"] == {"q25": -1.5, "q50": 0.0, "q75": 1.0}
+    assert (t["peak_lag_h"]["share_late"], t["peak_lag_h"]["share_on_time"], t["peak_lag_h"]["share_early"]) == \
+        pytest.approx((1 / 3, 1 / 3, 1 / 3))
+    assert t["crossing_lag_h"]["quantiles"]["q50"] == 0.0
+    assert t["share_near_bound"] == pytest.approx(2 / 3)
+    assert t["share_obs_flat_top"] == pytest.approx(1 / 3) and t["share_obs_multi_pulse"] == pytest.approx(1 / 3)
+    assert (t["n_misses"], t["n_near_miss_late"], t["n_near_miss_early"]) == (5, 1, 1)
+    e = ev.timing_summary(np.empty((0, 7)), np.empty((0, 3)))
+    assert e["n_hits"] == 0 and e["peak_lag_h"]["quantiles"] is None and e["share_near_bound"] is None
 
 
 def test_a_matched_pair_is_dropped_whole_when_either_event_touches_a_gap():
@@ -867,6 +927,12 @@ def test_score_counts_equal_a_plain_loop(world, frozen, fake_nh, scored):
         got = ev_["per_basin"][b]["q2"]
         assert (got["H"], got["M"], got["F"], got["n_sim_gap_touch"]) == (h, m, f, sum(x[3] for x in s_f))
         assert got["n_pairs_dropped_gap"] == len(pairs) - h
+        kept_pairs = sorted((i, j) for i, j in pairs if not o_f[i][3] and not s_f[j][3])
+        assert [x[:5] for x in got["hits"]] == [
+            [i, j, pytest.approx(got["hits"][k][2]), s_f[j][2] - o_f[i][2], s_f[j][0] - o_f[i][0]]
+            for k, (i, j) in enumerate(kept_pairs)]
+        assert [x[5] for x in got["hits"]] == [min(o_f[i][1], s_f[j][1]) - max(o_f[i][0], s_f[j][0]) + 13
+                                               for i, j in kept_pairs]
         n_hits += h
     assert n_hits > 0
 
@@ -937,6 +1003,56 @@ def test_compare_reports_near_threshold_checks_and_hit_errors(compared):
     near = compared["record"]["near_threshold"]["magw_flood"]["q2"]
     assert near["miss_ratio"]["histogram"]["n"] > 0 and near["fa_ratio"]["histogram"]["n"] > 0
     assert compared["record"]["hit_errors"]["base_flood"]["q2"]["n_hits"] > 0
+
+
+def test_compare_reports_timing_per_model_from_the_score_files(compared, scored):
+    rec = compared["record"]
+    for role in ("magw_flood", "base_flood"):
+        lags, cross, near_late, near_early, n_miss = [], [], 0, 0, 0
+        per_cycle_hits = {}
+        for k in range(1, 6):
+            r = scored[k]["record"]
+            assert r["hit_fields"] == list(ev.HIT_FIELDS)
+            e = r["evaluations"][r["roles"][role]["evaluation"]]
+            per_cycle_hits[str(k)] = 0
+            for v in e["per_basin"].values():
+                if v["q2"] is None:
+                    continue
+                lags += [h[3] for h in v["q2"]["hits"]]
+                cross += [h[4] for h in v["q2"]["hits"]]
+                per_cycle_hits[str(k)] += len(v["q2"]["hits"])
+                n_miss += len(v["q2"]["miss_near_offset_h"])
+                near_late += sum(1 for x in v["q2"]["miss_near_offset_h"] if x is not None and 0 < x <= 24)
+                near_early += sum(1 for x in v["q2"]["miss_near_offset_h"] if x is not None and -24 <= x < 0)
+        t = rec["timing"][role]["q2"]["national"]
+        assert t["pooled"]["n_hits"] == len(lags) > 0
+        assert t["pooled"]["peak_lag_h"]["quantiles"]["q50"] == pytest.approx(float(np.median(lags)))
+        assert t["pooled"]["crossing_lag_h"]["quantiles"]["q50"] == pytest.approx(float(np.median(cross)))
+        assert t["pooled"]["peak_lag_h"]["share_late"] == pytest.approx(float(np.mean(np.array(lags) > 0)))
+        assert (t["pooled"]["n_misses"], t["pooled"]["n_near_miss_late"], t["pooled"]["n_near_miss_early"]) == \
+            (n_miss, near_late, near_early)
+        assert {c: v["n_hits"] for c, v in t["per_cycle"].items()} == per_cycle_hits
+        # groups split the national hits
+        regions = [g for g in rec["timing"][role]["q2"] if g.startswith("region:")]
+        assert sum(rec["timing"][role]["q2"][g]["pooled"]["n_hits"] for g in regions) == len(lags)
+    assert rec["timing_comparison"]["status"].startswith("not implemented")
+    assert "+-12 h" in rec["definitions"]["timing"] and "+6 h" in rec["definitions"]["timing"]
+    md = (compared["out"] / ev.COMPARISON_MD).read_text(encoding="utf-8")
+    assert "### Timing per model, national" in md and "cannot appear as hits" in md
+
+
+def test_compare_refuses_score_files_with_another_hit_layout(world, frozen, scored, tmp_path):
+    paths = []
+    for k in range(1, 6):
+        rec = json.loads(Path(scored[k]["path"]).read_text())
+        if k == 3:
+            rec["hit_fields"] = rec["hit_fields"][:4]
+        q = tmp_path / f"c{k}.json"
+        q.write_text(json.dumps(rec))
+        paths.append(q)
+    with pytest.raises(ev.WyRotationEventScoreError, match="hit fields"):
+        ev.compare(frozen_dir=frozen["dir"], frozen_manifest_sha256=frozen["manifest_sha256"], score_paths=paths,
+                   out_dir=tmp_path / "cmp")
 
 
 def test_compare_is_deterministic(world, frozen, scored, compared):

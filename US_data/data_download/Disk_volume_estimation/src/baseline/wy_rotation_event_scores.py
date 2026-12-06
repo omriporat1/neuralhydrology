@@ -30,7 +30,15 @@ Three steps, each its own command, run in this order:
     Pools the counts per group and cycle, forms the arm-minus-reference differences of CSI, recall and
     precision for the stage-C comparisons C1-C4 (C1 first, C2 beside it), the k-of-5 sign count, the
     basin-bootstrap interval (2,000 resamples, seed 20261115, years kept together, as stage C), the absolute
-    rates per role, the dropped-event counts, the hit errors and the two descriptive near-threshold checks.
+    rates per role, the dropped-event counts, the hit errors, the two descriptive near-threshold checks and
+    the per-model timing summaries below.
+
+Timing (addendum of 2026-12-06, items 1-3 approved by Omri): per hit, the peak lag (predicted minus observed
+peak hour, positive = late; event-wide peak, first hour on a tie) and the threshold-crossing lag (predicted
+minus observed event start), with the matching slack, the observed event's flat-top and multi-pulse flags;
+per miss, the signed peak offset of the nearest unmatched predicted event. The model-vs-model timing
+comparison (item 4), the basin-attribute analysis (items 5-6) and a small-cell rule for lags are open and
+not implemented; hits keep the frozen observed event number so that common hits can be formed later.
 
 Event rule (2026-11-19, unchanged): an event is a run of hours with Q >= T, runs fewer than 24 h apart are
 merged, minimum duration 1 h, the peak is the largest value of the merged span. An observed and a
@@ -104,6 +112,13 @@ RATES = ("csi", "recall", "precision")
 NEAR_QUANTILES = (5, 10, 25, 50, 75, 90, 95)
 NEAR_BIN_EDGES = (0.0, 0.25, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 2.0, math.inf)
 HIT_QUANTILES = (10, 25, 50, 75, 90)
+# one hit, as stored in the score files (timing addendum items 1-3)
+HIT_FIELDS = ("obs_event", "sim_event", "rel_peak_error", "peak_lag_h", "crossing_lag_h", "match_slack_h",
+              "obs_flat_top", "obs_multi_pulse")
+TIMING_QUANTILES = (25, 50, 75)
+NEAR_BOUND_SLACK_H = 2     # a hit with a matching slack of <= 2 h is "near the matching bound"
+NEAR_MISS_WINDOW_H = 24    # a miss with an unmatched predicted peak within 24 h is a near miss (descriptive)
+MIN_HITS_TIMING = 30       # flag only: the small-cell rule for lags is open (no suppression)
 
 THRESHOLD_COLUMNS = ("STAID", "n_usable", "q2_m3s", "q5_m3s")
 BASIN_META_COLUMNS = ("STAID", "DRAIN_SQKM", "HUC02", "frac_snow")
@@ -239,6 +254,35 @@ def _window_max(values: np.ndarray, start: int, end: int, tau: int = MATCH_TAU_H
     return float(seg.max()) if seg.size else None
 
 
+def event_shape(values: np.ndarray, event: Sequence, threshold: float) -> tuple[int, int]:
+    """(hours at the peak value, above-threshold pulses) of ``event`` on ``values``: a flat top has more
+    than one hour at the maximum; a multi-pulse event was merged from more than one run of hours at or
+    above ``threshold``."""
+    a, b, k = int(event[0]), int(event[1]), int(event[2])
+    seg = values[a:b + 1]
+    with np.errstate(invalid="ignore"):
+        n_peak = int(np.sum(seg == values[k]))
+        n_pulses = int(runs(np.isfinite(seg) & (seg >= threshold))[0].size)
+    return n_peak, n_pulses
+
+
+def match_slack(o: Sequence, s: Sequence, tau: int = MATCH_TAU_H) -> int:
+    """Length in hours of the overlap of the two spans each widened by ``tau`` (>= 1 for a candidate
+    pair): how much further the pair could shift and still match."""
+    return int(min(o[1], s[1]) + tau - (max(o[0], s[0]) - tau) + 1)
+
+
+def nearest_offset(o: Sequence, sim_events: Sequence[tuple], candidates: Sequence[int]) -> Optional[int]:
+    """Signed peak offset (predicted minus observed, h) of the nearest predicted event among
+    ``candidates`` (smallest absolute offset, then smallest index), or None."""
+    best = None
+    for j in candidates:
+        d = int(sim_events[j][2]) - int(o[2])
+        if best is None or (abs(d), j) < (abs(best[0]), best[1]):
+            best = (d, j)
+    return None if best is None else best[0]
+
+
 def score_basin_year(obs_grid, sim_grid, threshold: float, obs_events: Sequence[tuple],
                      obs_gap_touch: Sequence[bool], gap_runs: Sequence[tuple[int, int]]) -> dict[str, Any]:
     """Hits, misses and false alarms of one basin-year at one line, with the hit
@@ -250,7 +294,10 @@ def score_basin_year(obs_grid, sim_grid, threshold: float, obs_events: Sequence[
     runs. Matching runs on the full lists; a pair with either event touching a gap
     is dropped whole (Omri, 2026-12-06); unmatched events touching a gap are
     dropped. Identity: H + M + n_obs_dropped_with_partner = number of observed
-    events not touching a gap."""
+    events not touching a gap.
+
+    Each hit is a list with the fields of :data:`HIT_FIELDS`; ``miss_near_offset_h`` gives, per miss, the
+    signed peak offset of the nearest unmatched predicted event not touching a gap (None if none)."""
     obs = np.asarray(obs_grid, dtype=np.float64)
     sim = np.asarray(sim_grid, dtype=np.float64)
     t = float(threshold)
@@ -270,7 +317,9 @@ def score_basin_year(obs_grid, sim_grid, threshold: float, obs_events: Sequence[
     hits = []
     for i, j in kept_pairs:
         o, s = obs_events[i], sim_events[j]
-        hits.append([i, j, (s[3] - o[3]) / o[3], int(s[2]) - int(o[2])])
+        n_peak, n_pulses = event_shape(obs, o, t)
+        hits.append([i, j, (s[3] - o[3]) / o[3], int(s[2]) - int(o[2]), int(s[0]) - int(o[0]),
+                     match_slack(o, s), n_peak > 1, n_pulses > 1])
     miss_ratio = [_ratio(_window_max(sim, obs_events[i][0], obs_events[i][1]), t) for i in miss_idx]
     fa_ratio = [_ratio(_window_max(obs, sim_events[j][0], sim_events[j][1]), t) for j in fa_idx]
     return {"H": len(kept_pairs), "M": len(miss_idx), "F": len(fa_idx),
@@ -278,7 +327,8 @@ def score_basin_year(obs_grid, sim_grid, threshold: float, obs_events: Sequence[
             "n_pairs_dropped_gap": len(dropped_pairs),
             "n_obs_dropped_with_partner": sum(1 for i, _ in dropped_pairs if not otouch[i]),
             "n_sim_dropped_with_partner": sum(1 for _, j in dropped_pairs if not stouch[j]),
-            "hits": hits, "miss_obs": miss_idx, "miss_ratio": miss_ratio, "fa_ratio": fa_ratio}
+            "hits": hits, "miss_obs": miss_idx, "miss_ratio": miss_ratio, "fa_ratio": fa_ratio,
+            "miss_near_offset_h": [nearest_offset(obs_events[i], sim_events, fa_idx) for i in miss_idx]}
 
 
 def _ratio(x: Optional[float], t: float) -> Optional[float]:
@@ -923,7 +973,7 @@ def score_cycle(*, cycle: int, frozen_dir, frozen_manifest_sha256: str, assessme
         "cycle": cycle, "water_year": awy, "period": PERIOD,
         "frozen_manifest_sha256": frozen["manifest_sha256"], "small_cell_gate": gate,
         "assessment_scores": {"path": str(assessment_scores), "sha256": stagec_sha},
-        "obs_grid_rtol": OBS_GRID_RTOL,
+        "obs_grid_rtol": OBS_GRID_RTOL, "hit_fields": list(HIT_FIELDS),
         "population_sha256": summary["population_sha256"],
         "roles": {role: {"run_id": i["run_id"], "epoch": int(i["epoch"]), "evaluation": f"{i['run_id']}:{int(i['epoch'])}"}
                   for role, i in sorted(summary["roles"].items())},
@@ -989,6 +1039,30 @@ def _histogram(x: Sequence[float]) -> dict[str, Any]:
             "n": int(v.size)}
 
 
+def _lag_summary(x: np.ndarray) -> dict[str, Any]:
+    if x.size == 0:
+        return {"quantiles": None, "share_late": None, "share_on_time": None, "share_early": None}
+    return {"quantiles": {f"q{q:g}": float(np.percentile(x, q)) for q in TIMING_QUANTILES},
+            "share_late": float(np.mean(x > 0)), "share_on_time": float(np.mean(x == 0)),
+            "share_early": float(np.mean(x < 0))}
+
+
+def timing_summary(hits: np.ndarray, misses: np.ndarray) -> dict[str, Any]:
+    """Per-model timing of one cell. ``hits``: rows (cycle index, basin pos, peak lag, crossing lag, slack,
+    flat top, multi pulse); ``misses``: rows (cycle index, basin pos, near offset or NaN)."""
+    n = int(hits.shape[0])
+    off = misses[:, 2] if misses.size else np.empty(0)
+    near = off[np.isfinite(off) & (np.abs(off) <= NEAR_MISS_WINDOW_H)]
+    return {"n_hits": n, f"below_{MIN_HITS_TIMING}_hits": n < MIN_HITS_TIMING,
+            "peak_lag_h": _lag_summary(hits[:, 2] if n else np.empty(0)),
+            "crossing_lag_h": _lag_summary(hits[:, 3] if n else np.empty(0)),
+            "share_near_bound": float(np.mean(hits[:, 4] <= NEAR_BOUND_SLACK_H)) if n else None,
+            "share_obs_flat_top": float(np.mean(hits[:, 5])) if n else None,
+            "share_obs_multi_pulse": float(np.mean(hits[:, 6])) if n else None,
+            "n_misses": int(off.size), "n_near_miss_late": int(np.sum(near > 0)),
+            "n_near_miss_early": int(np.sum(near < 0))}
+
+
 def compare(*, frozen_dir, frozen_manifest_sha256: str, score_paths: Sequence, out_dir,
             expected_floor_mm_h: Optional[float] = None) -> dict[str, Any]:
     """Pool the five cycles' counts and write the comparison (numbers only, no verdict)."""
@@ -1039,14 +1113,21 @@ def compare(*, frozen_dir, frozen_manifest_sha256: str, score_paths: Sequence, o
     counts: dict[str, dict[str, np.ndarray]] = {}
     extras: dict[str, dict[str, dict[str, list]]] = {}
     gap_counts: dict[str, dict[str, dict[str, dict[str, int]]]] = {}
+    # timing[role][line] -> {"hits": rows (cycle index, basin pos, peak lag, crossing lag, slack, flat, multi),
+    #                        "misses": rows (cycle index, basin pos, near offset or NaN)}
+    timing: dict[str, dict[str, dict[str, list]]] = {}
     for ci, c in enumerate(cycles):
         rec = loaded[c][0]
+        if rec.get("hit_fields") != list(HIT_FIELDS):
+            raise WyRotationEventScoreError(f"cycle {c}: score file hit fields {rec.get('hit_fields')} are not "
+                                            f"{list(HIT_FIELDS)}")
         for role, rinfo in rec["roles"].items():
             ev = rec["evaluations"][rinfo["evaluation"]]
             arr = counts.setdefault(role, {line: np.zeros((len(cycles), nb, 3), dtype=np.int64) for line in LINES})
             ex = extras.setdefault(role, {line: {"rel_peak_error": [], "peak_time_error_h": [], "miss_ratio": [],
                                                  "fa_ratio": []} for line in LINES})
             gc = gap_counts.setdefault(role, {line: {} for line in LINES})
+            tm = timing.setdefault(role, {line: {"hits": [], "misses": []} for line in LINES})
             for b, lines in ev["per_basin"].items():
                 for line in LINES:
                     v = lines.get(line)
@@ -1061,6 +1142,11 @@ def compare(*, frozen_dir, frozen_manifest_sha256: str, score_paths: Sequence, o
                     ex[line]["peak_time_error_h"] += [h[3] for h in v["hits"]]
                     ex[line]["miss_ratio"] += v["miss_ratio"]
                     ex[line]["fa_ratio"] += v["fa_ratio"]
+                    if len(v["miss_near_offset_h"]) != v["M"] or len(v["hits"]) != v["H"]:
+                        raise WyRotationEventScoreError(f"cycle {c} {role} basin {b} {line}: one record per hit "
+                                                        "and one near-miss offset per miss are required")
+                    tm[line]["hits"] += [(ci, pos[b], h[3], h[4], h[5], bool(h[6]), bool(h[7])) for h in v["hits"]]
+                    tm[line]["misses"] += [(ci, pos[b], np.nan if x is None else x) for x in v["miss_near_offset_h"]]
                     g = gc[line].setdefault(str(c), {k: 0 for k in GAP_COUNT_KEYS})
                     for k in GAP_COUNT_KEYS:
                         g[k] += int(v[k])
@@ -1147,6 +1233,19 @@ def compare(*, frozen_dir, frozen_manifest_sha256: str, score_paths: Sequence, o
     near = {role: {line: {k: {"quantiles": _quantiles(extras[role][line][k], NEAR_QUANTILES),
                               "histogram": _histogram(extras[role][line][k])} for k in ("miss_ratio", "fa_ratio")}
                    for line in LINES} for role in sorted(extras)}
+    in_group = {g: m.astype(bool) for g, m in masks.items()}
+    timing_out = {}
+    for role in sorted(timing):
+        timing_out[role] = {}
+        for line in LINES:
+            H = np.array(timing[role][line]["hits"], dtype=np.float64).reshape(-1, 7)
+            M = np.array(timing[role][line]["misses"], dtype=np.float64).reshape(-1, 3)
+            timing_out[role][line] = {}
+            for g, gm in in_group.items():
+                hg = H[gm[H[:, 1].astype(np.int64)]] if H.size else H
+                mg = M[gm[M[:, 1].astype(np.int64)]] if M.size else M
+                per = {str(c): timing_summary(hg[hg[:, 0] == ci], mg[mg[:, 0] == ci]) for ci, c in enumerate(cycles)}
+                timing_out[role][line][g] = {"pooled": timing_summary(hg, mg), "per_cycle": per}
     obs_counts = {}
     for c in cycles:
         fb = frozen_cycles[c]["basins"]
@@ -1187,10 +1286,25 @@ def compare(*, frozen_dir, frozen_manifest_sha256: str, score_paths: Sequence, o
             "near_threshold": f"miss: highest predicted flow within the observed event's +-{MATCH_TAU_H} h window / T; "
                               f"false alarm: highest observed flow within its +-{MATCH_TAU_H} h window / T; "
                               "descriptive only",
-            "hit_errors": "relative peak error (sim - obs) / obs; peak-time error sim - obs in hours"},
+            "hit_errors": "relative peak error (sim - obs) / obs; peak-time error sim - obs in hours",
+            "timing": "per hit, on the target-time axis, in whole hours, positive = the model is late. Peak lag: "
+                      "predicted minus observed peak hour (the peak is the largest value of the event's merged "
+                      "span, the first hour on a tie). Crossing lag: predicted minus observed event start (the "
+                      "first hour at or above the line's threshold). +6 h equals persistence timing at the 6 h "
+                      "lead. Lags beyond about +-12 h cannot appear as hits (the +-6 h matching windows): such a "
+                      "timing error shows as a miss plus a false alarm. Censoring display: the share of hits "
+                      f"with a matching slack (overlap of the widened spans) of <= {NEAR_BOUND_SLACK_H} h; per "
+                      "miss, the nearest unmatched predicted event not touching a gap, counted when its peak "
+                      f"is within {NEAR_MISS_WINDOW_H} h, late or early (descriptive; it may be a genuine false "
+                      "alarm). Checks: shares of hits whose observed peak is a flat top (more than one hour at "
+                      "the maximum) and whose observed event merged several pulses. Per model, no comparison "
+                      "and no suppression: the timing comparison basis and a small-cell rule for lags are open "
+                      f"(cells under {MIN_HITS_TIMING} hits are flagged only)"},
         "comparisons": comparisons, "absolute_rates": absolute, "observed_event_counts": obs_counts,
         "gap_counts": {r: {l: dict(sorted(v.items())) for l, v in d.items()} for r, d in sorted(gap_counts.items())},
-        "hit_errors": hit_errors, "near_threshold": near,
+        "hit_errors": hit_errors, "near_threshold": near, "timing": timing_out,
+        "timing_comparison": {"status": "not implemented: the comparison basis is open (timing addendum item "
+                                        "4); hits carry the frozen observed event number for common hits"},
     }
     out = Path(out_dir)
     sha = sc._write_new(out / COMPARISON_JSON, record)
@@ -1206,6 +1320,21 @@ def _cell_text(cell: Mapping[str, Any]) -> str:
     if cell["counts_only"]:
         return f"counts only (n={cell['n_obs_events']})"
     return _f(cell["difference"]["csi"])
+
+
+def _share(x: Optional[float]) -> str:
+    return "-" if x is None else f"{x:.2f}"
+
+
+def _iqr_text(lag: Mapping[str, Any]) -> str:
+    q = lag["quantiles"]
+    return "-" if q is None else f"{q['q50']:+.1f} [{q['q25']:+.1f}, {q['q75']:+.1f}]"
+
+
+def _shares_text(lag: Mapping[str, Any]) -> str:
+    if lag["quantiles"] is None:
+        return "-"
+    return f"{lag['share_late']:.2f} / {lag['share_on_time']:.2f} / {lag['share_early']:.2f}"
 
 
 def render_markdown(record: Mapping[str, Any]) -> str:
@@ -1251,6 +1380,18 @@ def render_markdown(record: Mapping[str, Any]) -> str:
                 gr = record["comparisons"][c]["lines"][line][g]
                 vals = [_cell_text(gr["per_cycle"][k]) for k in cyc] + [_cell_text(gr["pooled"])]
                 out.append(f"| {g} | " + " | ".join(vals) + " |")
+        out += ["", "### Timing per model, national, pooled over five cycles (hours, positive = late)", "",
+                "Lags beyond about +-12 h cannot appear as hits; +6 h equals persistence timing. Per model "
+                "only: the model-vs-model timing comparison is not implemented (its basis is open).", "",
+                "| role | hits | peak lag median [IQR] | late / on time / early | crossing lag median [IQR] | "
+                f"near bound (<= {NEAR_BOUND_SLACK_H} h) | flat top | multi pulse | near misses late / early |",
+                "|---|---|---|---|---|---|---|---|---|"]
+        for role, tl in record["timing"].items():
+            t = tl[line]["national"]["pooled"]
+            pk, cr = t["peak_lag_h"], t["crossing_lag_h"]
+            out.append(f"| {role} | {t['n_hits']} | {_iqr_text(pk)} | {_shares_text(pk)} | {_iqr_text(cr)} | "
+                       f"{_share(t['share_near_bound'])} | {_share(t['share_obs_flat_top'])} | "
+                       f"{_share(t['share_obs_multi_pulse'])} | {t['n_near_miss_late']} / {t['n_near_miss_early']} |")
         out += ["", "### Observed events per cycle (kept / dropped by the gap rule), national", ""]
         oc = record["observed_event_counts"][line]["national"]
         out.append("| cycle | kept | dropped |")
