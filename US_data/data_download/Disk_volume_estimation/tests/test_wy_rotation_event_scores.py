@@ -308,6 +308,21 @@ def test_paired_timing_comparison_on_common_hits_equals_a_plain_loop():
     boot = ev.weighted_median_bootstrap(d_abs, pos, w)
     assert r["bootstrap_peak"]["median_abs_difference"]["interval"] == pytest.approx(
         [np.percentile(boot[np.isfinite(boot)], q) for q in wa.BOOT_PERCENTILES])
+    # the crossing lag gets the same treatment (Omri, 2026-12-06, review F3)
+    c_sgn = np.array([ck[k][4] - rk[k][4] for k in common], dtype=float)
+    assert p["crossing_lag_h"]["median_signed_difference"] == pytest.approx(float(np.median(c_sgn)))
+    for name, d in (("median_abs_difference", c_abs), ("median_signed_difference", c_sgn)):
+        cb = ev.weighted_median_bootstrap(d, pos, w)
+        got = r["bootstrap_crossing"][name]
+        assert got["interval"] == pytest.approx([np.percentile(cb[np.isfinite(cb)], q) for q in wa.BOOT_PERCENTILES])
+        assert got["n_undefined"] == int((~np.isfinite(cb)).sum())
+    per_c = [float(np.median([abs(ck[k][4]) - abs(rk[k][4]) for k in common if k[0] == ci])) for ci in range(5)]
+    pc_ = p["crossing_lag_h"]["median_abs_difference"]
+    assert r["k5_crossing_abs"] == {"k_sign_agrees_with_pooled": int(sum(np.sign(d) == np.sign(pc_) for d in per_c)),
+                                    "k_candidate_closer": int(sum(d < 0 for d in per_c)), "n_cycles_with_value": 5}
+    # 2,000 resamples, seed 20261115: the stage-C weights
+    assert w.shape == (2000, nb) and (wa.N_BOOT, wa.BOOTSTRAP_SEED) == (2000, 20261115)
+    assert np.array_equal(w, ev.bootstrap_weights(nb, seed=20261115, n_boot=2000))
     # one cycle under 30 common hits: that cycle and the pooled cell report counts only
     ref2, cand2 = _paired_rows(np.random.default_rng(12), nb, [40, 35, 29, 31, 44])
     r2 = ev.paired_timing_comparison(ref2, cand2, cycles=[1, 2, 3, 4, 5], mask=np.ones(nb, bool), weights=w)
@@ -315,6 +330,11 @@ def test_paired_timing_comparison_on_common_hits_equals_a_plain_loop():
     assert r2["pooled"]["counts_only"] and "cycle(s) [3]" in r2["pooled"]["counts_only_reason"]
     assert r2["pooled"]["peak_lag_h"]["median_abs_difference"] is None and r2["bootstrap_peak"] is None
     assert r2["k5_peak_abs"]["k_sign_agrees_with_pooled"] is None and r2["k5_peak_abs"]["n_cycles_with_value"] == 4
+    # the same small-cell rule for the crossing lag
+    assert r2["per_cycle"]["3"]["crossing_lag_h"]["median_abs_difference"] is None
+    assert r2["pooled"]["crossing_lag_h"]["median_abs_difference"] is None and r2["bootstrap_crossing"] is None
+    assert r2["k5_crossing_abs"]["k_sign_agrees_with_pooled"] is None
+    assert r2["k5_crossing_abs"]["k_candidate_closer"] is None and r2["k5_crossing_abs"]["n_cycles_with_value"] == 4
     # generic: swapping the roles flips the signed difference
     r3 = ev.paired_timing_comparison(cand, ref, cycles=[1, 2, 3, 4, 5], mask=mask, weights=w)
     assert r3["pooled"]["peak_lag_h"]["median_signed_difference"] == pytest.approx(float(np.median(-d_sgn)))
@@ -1367,6 +1387,61 @@ def test_compare_reports_timing_on_common_hits_for_every_comparison(compared, sc
     d = rec["definitions"]
     assert "0 agrees only with a pooled 0" in d["timing_comparison"]
     assert "near-miss partner of several misses" in d["timing"]
+
+
+def test_compare_gives_the_crossing_lag_the_peak_lag_treatment_for_every_comparison_and_line(compared, scored):
+    """Omri, 2026-12-06 (review F3): on common hits the crossing lag gets the basin bootstrap interval of the
+    absolute and the signed median difference, k-of-5 and the 30-common-hit rule, on both lines, C1-C4."""
+    rec = compared["record"]
+    w = ev.bootstrap_weights(len(POP))
+    md = (compared["out"] / ev.COMPARISON_MD).read_text(encoding="utf-8")
+    n_full = 0
+    for cname, cdef in wa.COMPARISONS.items():
+        e = rec["timing_comparison"][cname]
+        assert (e["reference"], e["candidate"]) == (cdef["base"], cdef["arm"])
+        for line in ev.LINES:
+            ref, cand = _hits_by_key(scored, cdef["base"], line), _hits_by_key(scored, cdef["arm"], line)
+            common = sorted(set(ref) & set(cand))
+            nat = e["lines"][line]["national"]
+            p = nat["pooled"]
+            assert p["n_common_hits"] == len(common)
+            per_cycle = {k: sum(1 for x in common if x[0] == k) for k in range(1, 6)}
+            small = len(common) < ev.MIN_HITS_TIMING or min(per_cycle.values()) < ev.MIN_HITS_TIMING
+            assert p["counts_only"] is small
+            c_abs = np.array([abs(cand[k][1]) - abs(ref[k][1]) for k in common], dtype=float)
+            c_sgn = np.array([cand[k][1] - ref[k][1] for k in common], dtype=float)
+            cr = p["crossing_lag_h"]
+            assert (cr["n_candidate_closer"], cr["n_same"], cr["n_candidate_further"]) == (
+                int((c_abs < 0).sum()), int((c_abs == 0).sum()), int((c_abs > 0).sum()))
+            if small:
+                assert nat["bootstrap_crossing"] is None and cr["median_abs_difference"] is None
+                assert nat["k5_crossing_abs"]["k_sign_agrees_with_pooled"] is None
+                assert f"| {cname} | {cdef['arm']} vs {cdef['base']} | crossing | {len(common)} | counts only |" in md
+                continue
+            n_full += 1
+            assert cr["median_abs_difference"] == pytest.approx(float(np.median(c_abs)))
+            assert cr["median_signed_difference"] == pytest.approx(float(np.median(c_sgn)))
+            pos = np.array([POP.index(k[1]) for k in common])
+            for name, d in (("median_abs_difference", c_abs), ("median_signed_difference", c_sgn)):
+                boot = ev.weighted_median_bootstrap(d, pos, w)
+                got = nat["bootstrap_crossing"][name]
+                assert got["interval"] == pytest.approx([np.percentile(boot[np.isfinite(boot)], q)
+                                                         for q in wa.BOOT_PERCENTILES])
+                assert got["n_undefined"] == int((~np.isfinite(boot)).sum())
+            per_k = [float(np.median([c_abs[i] for i, x in enumerate(common) if x[0] == k])) for k in range(1, 6)]
+            pc = cr["median_abs_difference"]
+            assert nat["k5_crossing_abs"] == {
+                "k_sign_agrees_with_pooled": int(sum(np.sign(d) == np.sign(pc) for d in per_k)),
+                "k_candidate_closer": int(sum(d < 0 for d in per_k)), "n_cycles_with_value": 5}
+            if line == ev.LINES[0]:   # the markdown table is written for every line; check its crossing row once
+                b = nat["bootstrap_crossing"]
+                k5 = nat["k5_crossing_abs"]
+                row = (f"| {cname} | {cdef['arm']} vs {cdef['base']} | crossing | {len(common)} | "
+                       f"{ev._f(pc, 1)} | {ev._ci_text(b['median_abs_difference'])} | "
+                       f"{k5['k_candidate_closer']}/5 | {k5['k_sign_agrees_with_pooled']}/5 | ")
+                assert row in md
+    assert n_full >= 1        # the fixture reaches the full branch at least once
+    assert "the peak lag and the crossing lag alike" in rec["definitions"]["timing_comparison"]
 
 
 def test_compare_states_the_evaluated_observed_events_per_model(compared):

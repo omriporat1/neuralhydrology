@@ -1284,8 +1284,11 @@ def paired_timing_comparison(ref_hits, cand_hits, *, cycles: Sequence[int], mask
     |candidate| - |reference| (negative = the candidate is closer to the observed timing) and the signed
     difference candidate - reference. Per cycle and pooled: the medians and the closer / same / further
     counts; counts only under :data:`MIN_HITS_TIMING` common hits (pooled: also when any cycle is under it).
-    Pooled: the basin bootstrap (same weights as the CSI interval) of both peak medians, and k-of-5 of the
-    absolute peak difference (sign agreement with the pooled value, and cycles with the candidate closer)."""
+    Pooled, for the peak lag and the crossing lag alike (Omri, 2026-12-06, review finding F3; timing addendum
+    4B "the crossing lag gets the same treatment"): the basin bootstrap (same weights as the CSI interval) of
+    the absolute and the signed median difference, and k-of-5 of the absolute difference (sign agreement with
+    the pooled value, and cycles with the candidate closer). Keys: ``k5_peak_abs`` / ``bootstrap_peak`` and
+    ``k5_crossing_abs`` / ``bootstrap_crossing``."""
     m = np.asarray(mask, dtype=bool)
     ref = {(int(r[0]), int(r[1]), int(r[2])): (float(r[3]), float(r[4])) for r in ref_hits if m[int(r[1])]}
     cand = {(int(r[0]), int(r[1]), int(r[2])): (float(r[3]), float(r[4])) for r in cand_hits if m[int(r[1])]}
@@ -1316,17 +1319,23 @@ def paired_timing_comparison(ref_hits, cand_hits, *, cycles: Sequence[int], mask
                                     n_in(ref, i), n_in(cand, i))}
     reason = timing_counts_only_reason(len(keys), n_cyc, cycles, what="common hits")
     pooled = cell(np.ones(len(keys), dtype=bool), reason, len(ref), len(cand))
-    pd_ = pooled["peak_lag_h"]["median_abs_difference"]
-    ds = [v["peak_lag_h"]["median_abs_difference"] for v in per_cycle.values()
-          if v["peak_lag_h"]["median_abs_difference"] is not None]
-    k5 = {"k_sign_agrees_with_pooled": None if pd_ is None else int(sum(np.sign(d) == np.sign(pd_) for d in ds)),
-          "k_candidate_closer": None if pd_ is None else int(sum(d < 0 for d in ds)),
-          "n_cycles_with_value": len(ds)}
-    boot = None
-    if reason is None:
-        boot = {"median_abs_difference": _interval(weighted_median_bootstrap(pk_abs, pos, weights)),
-                "median_signed_difference": _interval(weighted_median_bootstrap(pk_sgn, pos, weights))}
-    return {"pooled": pooled, "per_cycle": per_cycle, "k5_peak_abs": k5, "bootstrap_peak": boot}
+
+    def k5_of(lag):
+        pd_ = pooled[lag]["median_abs_difference"]
+        ds = [v[lag]["median_abs_difference"] for v in per_cycle.values() if v[lag]["median_abs_difference"] is not None]
+        return {"k_sign_agrees_with_pooled": None if pd_ is None else int(sum(np.sign(d) == np.sign(pd_) for d in ds)),
+                "k_candidate_closer": None if pd_ is None else int(sum(d < 0 for d in ds)),
+                "n_cycles_with_value": len(ds)}
+
+    def boot_of(d_abs, d_sgn):
+        if reason is not None:
+            return None
+        return {"median_abs_difference": _interval(weighted_median_bootstrap(d_abs, pos, weights)),
+                "median_signed_difference": _interval(weighted_median_bootstrap(d_sgn, pos, weights))}
+
+    return {"pooled": pooled, "per_cycle": per_cycle,
+            "k5_peak_abs": k5_of("peak_lag_h"), "bootstrap_peak": boot_of(pk_abs, pk_sgn),
+            "k5_crossing_abs": k5_of("crossing_lag_h"), "bootstrap_crossing": boot_of(cr_abs, cr_sgn)}
 
 
 def basin_median_lags(rows: np.ndarray, n_basins: int, min_hits: int) -> tuple[np.ndarray, np.ndarray]:
@@ -1801,8 +1810,9 @@ def compare(*, frozen_dir, frozen_manifest_sha256: str, score_paths: Sequence, o
                                  "|reference lag| (negative = the candidate is closer to the observed timing; the "
                                  "main number is its median for the peak lag) and candidate - reference (signed). "
                                  f"Counts only under {MIN_HITS_TIMING} common hits (pooled: also when any cycle is "
-                                 "under it). Pooled: the CSI basin bootstrap of both peak medians (median of the "
-                                 "expanded resample); k-of-5 of the absolute peak difference: cycles agreeing in sign "
+                                 "under it). Pooled, for the peak lag and the crossing lag alike (Omri, 2026-12-06): the "
+                                 "CSI basin bootstrap of the absolute and the signed median difference (median of the "
+                                 "expanded resample); k-of-5 of the absolute difference: cycles agreeing in sign "
                                  "with the pooled value (np.sign: a cycle median of exactly 0 agrees only with a "
                                  "pooled 0), and cycles with the candidate closer (negative median; 0 is not closer). "
                                  "Generic over any two models scored against the same frozen manifest. Common hits "
@@ -1869,28 +1879,31 @@ def _ci_text(b: Optional[Mapping[str, Any]], nd: int = 1) -> str:
 
 def _timing_comparison_md(record: Mapping[str, Any], line: str) -> list[str]:
     out = ["", "### Timing on common hits, national, pooled over five cycles (candidate minus reference, hours)", "",
-           "Common hits: observed events both models hit. Main number: median of |candidate peak lag| - "
-           "|reference peak lag| (negative = the candidate's peak is closer to the observed peak); signed "
-           f"difference beside it. Counts only below {MIN_HITS_TIMING} common hits (pooled: also when any cycle is "
+           "Common hits: observed events both models hit. Main number: median of |candidate lag| - "
+           "|reference lag| (negative = the candidate is closer to the observed timing); signed difference beside "
+           "it. First line of each comparison: the peak lag; second line: the crossing lag (event start), with the "
+           f"same interval and k. Counts only below {MIN_HITS_TIMING} common hits (pooled: also when any cycle is "
            "below it). Common hits leave out the floods only one model caught.", "",
-           "| comparison | candidate vs reference | common hits | median diff abs peak lag | 95% | k closer | "
-           "k sign | median diff signed peak lag | 95% | closer / same / further | median diff abs crossing lag |",
+           "| comparison | candidate vs reference | lag | common hits | median diff abs lag | 95% | k closer | "
+           "k sign | median diff signed lag | 95% | closer / same / further |",
            "|---|---|---|---|---|---|---|---|---|---|---|"]
     for cname, e in record["timing_comparison"].items():
         g = e["lines"][line]["national"]
-        p, k, b = g["pooled"], g["k5_peak_abs"], g["bootstrap_peak"]
-        pk, cr = p["peak_lag_h"], p["crossing_lag_h"]
-        cnt = f"{pk['n_candidate_closer']} / {pk['n_same']} / {pk['n_candidate_further']}"
-        if p["counts_only"]:
-            out.append(f"| {cname} | {e['candidate']} vs {e['reference']} | {p['n_common_hits']} | counts only | - | - "
-                       f"| - | - | - | {cnt} | - |")
-            continue
-        kk = "-" if k["k_candidate_closer"] is None else f"{k['k_candidate_closer']}/{k['n_cycles_with_value']}"
-        ks = "-" if k["k_sign_agrees_with_pooled"] is None else f"{k['k_sign_agrees_with_pooled']}/{k['n_cycles_with_value']}"
-        out.append(f"| {cname} | {e['candidate']} vs {e['reference']} | {p['n_common_hits']} | "
-                   f"{_f(pk['median_abs_difference'], 1)} | {_ci_text(b['median_abs_difference'])} | {kk} | {ks} | "
-                   f"{_f(pk['median_signed_difference'], 1)} | {_ci_text(b['median_signed_difference'])} | {cnt} | "
-                   f"{_f(cr['median_abs_difference'], 1)} |")
+        p = g["pooled"]
+        for lag, lag_key, k, b in (("peak", "peak_lag_h", g["k5_peak_abs"], g["bootstrap_peak"]),
+                                   ("crossing", "crossing_lag_h", g["k5_crossing_abs"], g["bootstrap_crossing"])):
+            x = p[lag_key]
+            cnt = f"{x['n_candidate_closer']} / {x['n_same']} / {x['n_candidate_further']}"
+            head = f"| {cname} | {e['candidate']} vs {e['reference']} | {lag} | {p['n_common_hits']} | "
+            if p["counts_only"]:
+                out.append(head + f"counts only | - | - | - | - | - | {cnt} |")
+                continue
+            kk = "-" if k["k_candidate_closer"] is None else f"{k['k_candidate_closer']}/{k['n_cycles_with_value']}"
+            ks = ("-" if k["k_sign_agrees_with_pooled"] is None
+                  else f"{k['k_sign_agrees_with_pooled']}/{k['n_cycles_with_value']}")
+            out.append(head + f"{_f(x['median_abs_difference'], 1)} | {_ci_text(b['median_abs_difference'])} | "
+                       f"{kk} | {ks} | {_f(x['median_signed_difference'], 1)} | "
+                       f"{_ci_text(b['median_signed_difference'])} | {cnt} |")
     return out
 
 
