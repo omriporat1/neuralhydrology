@@ -1514,6 +1514,13 @@ def compare(*, frozen_dir, frozen_manifest_sha256: str, score_paths: Sequence, o
             raise WyRotationEventScoreError(f"{p} was scored against another frozen manifest")
         if rec["population_sha256"] != frozen["manifest"]["population"]["sha256"]:
             raise WyRotationEventScoreError(f"{p} has another population")
+        for key in ("event_scores_version", "module_sha256"):
+            # one scoring procedure: every score file comes from the module that wrote the freeze (so the five
+            # files also agree with each other)
+            if rec.get(key) != frozen["manifest"].get(key):
+                raise WyRotationEventScoreError(
+                    f"{p} has {key} {rec.get(key)!r}, but the freeze has {frozen['manifest'].get(key)!r}: "
+                    "freeze and scores must come from one version of the scoring module")
         c = int(rec["cycle"])
         if c in loaded:
             raise WyRotationEventScoreError(f"two score files for cycle {c}")
@@ -1740,7 +1747,9 @@ def compare(*, frozen_dir, frozen_manifest_sha256: str, score_paths: Sequence, o
         "definitions": {
             "rates": "pooled over the basins of a group (and the cycles, for 'pooled'): CSI = H/(H+M+F), "
                      "recall = H/(H+M), precision = H/(H+F)",
-            "difference": "arm minus reference, on the same frozen observed events",
+            "difference": "arm minus reference, on the same frozen observed events, less those dropped with a "
+                          "gap-touching predicted partner (this can differ by model; arm_/ref_n_obs_evaluated give "
+                          "the per-model number evaluated)",
             "gap_rule": "matching runs on the full event lists before any gap drop; a matched pair in which either "
                         "event touches a gap run is dropped whole; unmatched events touching a gap are dropped. H = "
                         "kept pairs, M = kept observed events without a match, F = kept predicted events without a "
@@ -1769,7 +1778,8 @@ def compare(*, frozen_dir, frozen_manifest_sha256: str, score_paths: Sequence, o
                       f"with a matching slack (overlap of the widened spans) of <= {NEAR_BOUND_SLACK_H} h; per "
                       "miss, the nearest unmatched predicted event not touching a gap, counted when its peak "
                       f"is within {NEAR_MISS_WINDOW_H} h, late or early (descriptive; it may be a genuine false "
-                      "alarm). Checks: shares of hits whose observed peak is a flat top (more than one hour at "
+                      "alarm; one unmatched predicted event can be the near-miss partner of several misses). "
+                      "Checks: shares of hits whose observed peak is a flat top (more than one hour at "
                       "the maximum) and whose observed event merged several pulses. A cell with fewer than "
                       f"{MIN_HITS_TIMING} hits reports counts only; a pooled cell also when any cycle is under "
                       f"{MIN_HITS_TIMING}",
@@ -1780,13 +1790,15 @@ def compare(*, frozen_dir, frozen_manifest_sha256: str, score_paths: Sequence, o
                                  f"Counts only under {MIN_HITS_TIMING} common hits (pooled: also when any cycle is "
                                  "under it). Pooled: the CSI basin bootstrap of both peak medians (median of the "
                                  "expanded resample); k-of-5 of the absolute peak difference: cycles agreeing in sign "
-                                 "with the pooled value, and cycles with the candidate closer (negative median). "
+                                 "with the pooled value (np.sign: a cycle median of exactly 0 agrees only with a "
+                                 "pooled 0), and cycles with the candidate closer (negative median; 0 is not closer). "
                                  "Generic over any two models scored against the same frozen manifest. Common hits "
                                  "leave out the floods only one model caught: read beside recall and CSI",
             "attributes": f"national, per model and line: each basin's median signed peak lag over its hits pooled "
                           f"over the cycles (basins with >= {MIN_HITS_BASIN_ATTRIBUTE} hits; per cycle, >= "
                           f"{MIN_HITS_BASIN_ATTRIBUTE_CYCLE}); Spearman (average ranks) with the basin bootstrap; "
-                          f"k-of-5 over the cycles with >= {MIN_BASINS_ATTRIBUTE} basins; bins fixed at the freeze "
+                          f"k-of-5 over the cycles with >= {MIN_BASINS_ATTRIBUTE} basins (cycles whose Spearman has "
+                          f"the sign of the pooled one; np.sign, so 0 agrees only with 0); bins fixed at the freeze "
                           "(development-basin quintiles); cells under "
                           f"{MIN_BASINS_ATTRIBUTE} basins report counts only. Area is official and descriptive; "
                           "slope and flashiness are interpretation; basins without a value are counted and left out",
@@ -1918,7 +1930,9 @@ def render_markdown(record: Mapping[str, Any]) -> str:
     """Numbers only, C1 first with C2 beside it; no verdict."""
     out = ["# Event scores WY2021-2025 (rotation assessment years): numbers only, no verdict", "",
            f"Frozen manifest sha256 `{record['frozen_manifest_sha256']}`. Differences are arm minus reference "
-           "on the same observed events; 95% interval from a basin bootstrap; k = cycles of 5 agreeing in sign.",
+           "on the same frozen observed events, less those dropped with a gap-touching predicted partner (this can "
+           "differ by model: the number each model is evaluated on is given beside); 95% interval from a basin "
+           "bootstrap; k = cycles of 5 agreeing in sign.",
            ""]
     for line in LINES:
         label = "2-year flood (main line)" if line == "q2" else "5-year flood (secondary line)"
@@ -1935,6 +1949,13 @@ def render_markdown(record: Mapping[str, Any]) -> str:
                           "-" if k["k_sign_agrees_with_pooled"] is None else
                           f"{k['k_sign_agrees_with_pooled']}/{k['n_cycles_with_value']}"]
             out.append(f"| {rate} | " + " | ".join(cells) + " |")
+        ev_cells = []
+        for c in ("C1", "C2"):
+            p = record["comparisons"][c]["lines"][line]["national"]["pooled"]
+            ev_cells += [f"{p['arm_n_obs_evaluated']} / {p['ref_n_obs_evaluated']}", "", ""]
+        out.append("| observed events evaluated (arm / reference) | " + " | ".join(ev_cells) + " |")
+        n_frozen = record["comparisons"]["C1"]["lines"][line]["national"]["pooled"]["n_obs_events"]
+        out += ["", f"Frozen observed events not touching a gap (national, pooled): {n_frozen}."]
         out += ["", "### All comparisons by group, pooled CSI difference (counts only below "
                 f"{MIN_EVENTS_PER_CELL} events)", ""]
         groups = list(record["comparisons"]["C1"]["lines"][line])

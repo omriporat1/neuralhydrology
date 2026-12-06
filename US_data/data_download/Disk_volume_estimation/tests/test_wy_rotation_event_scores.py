@@ -883,6 +883,7 @@ class FakeNH:
         self.ctx = ev._FreezeContext(world["root"], world["contract"], world["data_dir"])
         self.cache = {}
         self.obs_edit = None
+        self.sim_edit = None
         self.area_excluded = []
         self.sim_nan = False
 
@@ -912,6 +913,8 @@ class FakeNH:
             if self.obs_edit:
                 obs = self.obs_edit(b, cycle, obs)
             sim = _sim_m3s(run, epoch, b, cycle, obs)
+            if self.sim_edit:
+                sim = self.sim_edit(run, epoch, b, cycle, dates, sim)
             if self.sim_nan:
                 sim[0] = np.nan
             series[b] = sc.SealedBasinSeries(basin_id=b, freq="1h", area_km2=area, dates=dates, obs_m3s=obs,
@@ -975,7 +978,7 @@ def fake_nh(world, frozen):
     mp.setattr(wa, "_load_assessment", lambda path: (json.loads(Path(path).read_text()), {}))
     yield fake
     mp.undo()
-    fake.obs_edit, fake.area_excluded, fake.sim_nan = None, [], False
+    fake.obs_edit, fake.sim_edit, fake.area_excluded, fake.sim_nan = None, None, [], False
 
 
 def _ack(frozen):
@@ -1297,16 +1300,126 @@ def test_compare_reports_timing_on_common_hits_for_every_comparison(compared, sc
     assert (p["n_common_hits"], p["n_ref_hits"], p["n_cand_hits"]) == (len(common), len(ref), len(cand))
     per_cycle_common = {str(k): sum(1 for x in common if x[0] == k) for k in range(1, 6)}
     assert {c: v["n_common_hits"] for c, v in nat["per_cycle"].items()} == per_cycle_common
-    if min(per_cycle_common.values()) >= 30:
-        assert p["peak_lag_h"]["median_abs_difference"] == pytest.approx(float(np.median(d_abs)))
-        assert p["peak_lag_h"]["median_signed_difference"] == pytest.approx(float(np.median(d_sgn)))
-        lo, hi = nat["bootstrap_peak"]["median_abs_difference"]["interval"]
-        assert lo <= p["peak_lag_h"]["median_abs_difference"] <= hi or lo <= hi
-    else:
-        assert p["counts_only"] and nat["bootstrap_peak"] is None
+    # the 4-basin fixture takes the full branch nationally (>= 30 common hits in every cycle)
+    assert min(per_cycle_common.values()) >= 30, per_cycle_common
+    assert not p["counts_only"] and p["counts_only_reason"] is None
+    assert p["peak_lag_h"]["median_abs_difference"] == pytest.approx(float(np.median(d_abs)))
+    assert p["peak_lag_h"]["median_signed_difference"] == pytest.approx(float(np.median(d_sgn)))
+    # the interval: the same basin bootstrap recomputed from the plain common hits
+    pos = np.array([POP.index(k[1]) for k in common])
+    w = ev.bootstrap_weights(len(POP))
+    for name, d in (("median_abs_difference", d_abs), ("median_signed_difference", d_sgn)):
+        boot = ev.weighted_median_bootstrap(np.asarray(d, dtype=float), pos, w)
+        got = nat["bootstrap_peak"][name]
+        assert got["interval"] == pytest.approx([np.percentile(boot[np.isfinite(boot)], q)
+                                                 for q in wa.BOOT_PERCENTILES])
+        assert got["n_undefined"] == int((~np.isfinite(boot)).sum())
+    per_k = [float(np.median([d_abs[i] for i, x in enumerate(common) if x[0] == k])) for k in range(1, 6)]
+    pd_ = p["peak_lag_h"]["median_abs_difference"]
+    assert nat["k5_peak_abs"] == {"k_sign_agrees_with_pooled": int(sum(np.sign(d) == np.sign(pd_) for d in per_k)),
+                                  "k_candidate_closer": int(sum(d < 0 for d in per_k)), "n_cycles_with_value": 5}
     assert "common hits" in rec["definitions"]["timing_comparison"]
     md = (compared["out"] / ev.COMPARISON_MD).read_text(encoding="utf-8")
     assert "### Timing on common hits" in md and "| C1 | magw_flood vs base_flood |" in md
+    d = rec["definitions"]
+    assert "0 agrees only with a pooled 0" in d["timing_comparison"]
+    assert "near-miss partner of several misses" in d["timing"]
+
+
+def test_compare_states_the_evaluated_observed_events_per_model(compared):
+    rec = compared["record"]
+    assert "less those dropped with a gap-touching predicted partner" in rec["definitions"]["difference"]
+    md = (compared["out"] / ev.COMPARISON_MD).read_text(encoding="utf-8")
+    assert "on the same observed events;" not in md
+    assert "less those dropped with a gap-touching predicted partner" in md
+    for line in ev.LINES:
+        p1 = rec["comparisons"]["C1"]["lines"][line]["national"]["pooled"]
+        p2 = rec["comparisons"]["C2"]["lines"][line]["national"]["pooled"]
+        row = (f"| observed events evaluated (arm / reference) | {p1['arm_n_obs_evaluated']} / "
+               f"{p1['ref_n_obs_evaluated']} |  |  | {p2['arm_n_obs_evaluated']} / {p2['ref_n_obs_evaluated']} |  |  |")
+        assert row in md
+
+
+def test_compare_refuses_score_files_from_another_module_version(world, frozen, scored, tmp_path):
+    paths = [scored[k]["path"] for k in range(1, 6)]
+    for key, bad in (("module_sha256", "3" * 64), ("event_scores_version", "wy_rotation_event_scores_v000")):
+        rec = json.loads(Path(paths[2]).read_text(encoding="utf-8"))
+        assert rec[key] == frozen["manifest"][key]
+        rec[key] = bad
+        alt = tmp_path / f"cycle3_{key}.json"
+        alt.write_text(json.dumps(rec), encoding="utf-8")
+        out = world["root"] / "out" / f"compare_bad_{key}"
+        with pytest.raises(ev.WyRotationEventScoreError, match=f"{key}.*one version of the scoring module"):
+            ev.compare(frozen_dir=frozen["dir"], frozen_manifest_sha256=frozen["manifest_sha256"],
+                       score_paths=paths[:2] + [alt] + paths[3:], out_dir=out)
+        assert not out.exists()
+
+
+def test_compare_a_pair_dropped_by_a_gap_for_one_model_is_not_a_common_hit(world, frozen, fake_nh, scored):
+    """One model's predicted partner of observed flood O is stretched back to a gap run, so its pair is dropped;
+    the other model still hits O. O must leave the first model's evaluated events and the common hits."""
+    base, magw = _hits_by_key(scored, "base_flood", "q2"), _hits_by_key(scored, "magw_flood", "q2")
+    pick = None
+    for (k, b, o) in sorted(set(base) & set(magw)):
+        if k == 1:
+            continue
+        rec = json.loads((frozen["dir"] / ev.FROZEN_EVENTS_TEMPLATE.format(cycle=k)).read_text())
+        e = rec["basins"][b]
+        o_ev = e["lines"]["q2"]["events"][o]
+        before = [r for r in e["bad_runs"] if r[1] < o_ev[0] - 1]
+        if not before:
+            continue
+        g_end = max(r[1] for r in before)
+        dates, _ = fake_nh.base(b, k, fake_nh.frozen_area[(b, k)])
+        c = fake_nh.ctx.cycles[k]
+        idx = ev.grid_index(dates, grid_first=c["grid_first"], n_hours=c["n_hours"], lead_hours=6)
+        span = np.arange(g_end + 1, o_ev[2] + 1)
+        if np.isin(span, idx).all():          # admitted from the gap's end up to O's peak
+            pick = (k, b, o, g_end, o_ev, idx, e["lines"])
+            break
+    assert pick is not None, "no flood in the fixture follows a gap run"
+    k, b, o, g_end, o_ev, idx_k, lines_k = pick
+    top = max(v["T_m3s"] for v in lines_k.values() if v is not None)
+
+    def stretch(run, epoch, basin, cycle, dates, sim):
+        if (run, epoch) != ROLE_EVAL["magw_flood"] or basin != b or cycle != k:
+            return sim
+        sim = sim.copy()
+        sim[(idx_k >= g_end + 1) & (idx_k <= o_ev[2])] = 3.0 * top
+        sim[idx_k == o_ev[2]] = 50.0 * top    # its peak at O's peak: the match goes to O
+        return sim
+
+    fake_nh.sim_edit = stretch
+    try:
+        new = _score(world, frozen, k, world["root"] / "out" / "scores_gapcase")
+    finally:
+        fake_nh.sim_edit = None
+    sc_new = dict(scored)
+    sc_new[k] = new
+    base2, magw2 = _hits_by_key(sc_new, "base_flood", "q2"), _hits_by_key(sc_new, "magw_flood", "q2")
+    assert (k, b, o) in base2 and (k, b, o) not in magw2
+    r_new = new["record"]
+    cell = r_new["evaluations"][r_new["roles"]["magw_flood"]["evaluation"]]["per_basin"][b]["q2"]
+    assert cell["n_obs_dropped_with_partner"] >= 1 and o not in cell["miss_obs"]
+    out = world["root"] / "out" / "compare_gapcase"
+    rec = ev.compare(frozen_dir=frozen["dir"], frozen_manifest_sha256=frozen["manifest_sha256"],
+                     score_paths=[sc_new[c]["path"] for c in range(1, 6)], out_dir=out)["record"]
+    common = set(base2) & set(magw2)
+    nat = rec["timing_comparison"]["C1"]["lines"]["q2"]["national"]
+    assert nat["pooled"]["n_common_hits"] == len(common)
+    assert nat["per_cycle"][str(k)]["n_common_hits"] == sum(1 for x in common if x[0] == k)
+    # the arm (magw_flood) is evaluated on fewer observed events than the reference here
+    p = rec["comparisons"]["C1"]["lines"]["q2"]["national"]["pooled"]
+    n_dropped = {role: 0 for role in ("base_flood", "magw_flood")}
+    for role in n_dropped:
+        for c in range(1, 6):
+            r = sc_new[c]["record"]
+            ev_ = r["evaluations"][r["roles"][role]["evaluation"]]
+            n_dropped[role] += sum(v["q2"]["n_obs_dropped_with_partner"] for v in ev_["per_basin"].values()
+                                   if v["q2"] is not None)
+    assert p["arm_n_obs_evaluated"] == p["n_obs_events"] - n_dropped["magw_flood"]
+    assert p["ref_n_obs_evaluated"] == p["n_obs_events"] - n_dropped["base_flood"]
+    assert n_dropped["magw_flood"] >= 1
 
 
 def test_compare_reports_observed_events_removed_by_the_year_start_gaps(compared, frozen):
