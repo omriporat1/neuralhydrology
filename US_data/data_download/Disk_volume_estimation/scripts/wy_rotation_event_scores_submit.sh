@@ -8,7 +8,11 @@
 #   1. freeze (observations only; opens no prediction):
 #      MODE=freeze EXPECTED_COMMIT=<40-hex> FLOOR_MM_H=<decided floor> DATA_DIR=<package> \
 #        THRESHOLDS=<csv> THRESHOLDS_SHA=<sha256> BASIN_META=<csv> BASIN_META_SHA=<sha256> \
+#        SLOPE=<csv> SLOPE_SHA=<sha256> [SLOPE_COLUMN=SLOPE_PCT] \
+#        [FLASHINESS=<csv> FLASHINESS_SHA=<sha256> [FLASHINESS_COLUMN=rbi]] \
 #        bash -l scripts/wy_rotation_event_scores_submit.sh
+#      SLOPE: basin attribute file with STAID or gauge_id (e.g. the package attributes/attributes.csv).
+#      FLASHINESS is optional (observation-only, from the threshold session) and refuses without its sha.
 #
 #   2. score + compare, after the frozen lists and counts were inspected:
 #      MODE=score EXPECTED_COMMIT=<40-hex> FLOOR_MM_H=<same floor> FROZEN_MANIFEST_SHA=<sha256> \
@@ -64,15 +68,24 @@ COMMON="ALL,EXPECTED_COMMIT=${EXPECTED_COMMIT},FLOOR_MM_H=${FLOOR_MM_H}"
 
 case "${MODE}" in
 freeze)
-    for v in DATA_DIR THRESHOLDS THRESHOLDS_SHA BASIN_META BASIN_META_SHA; do
+    for v in DATA_DIR THRESHOLDS THRESHOLDS_SHA BASIN_META BASIN_META_SHA SLOPE SLOPE_SHA; do
         [ -n "${!v:-}" ] || { echo "REFUSE: MODE=freeze needs ${v}"; exit 2; }
     done
+    if [ -n "${FLASHINESS:-}" ] || [ -n "${FLASHINESS_SHA:-}" ]; then
+        [ -n "${FLASHINESS:-}" ] && [ -n "${FLASHINESS_SHA:-}" ] \
+            || { echo "REFUSE: FLASHINESS and FLASHINESS_SHA go together (the flashiness file must be pinned)"; exit 2; }
+    fi
     [ ! -e "${OUT}/frozen" ] || { echo "REFUSE: ${OUT}/frozen exists (frozen once)"; exit 2; }
     [ -d "${DATA_DIR}/time_series" ] || { echo "REFUSE: ${DATA_DIR}/time_series is not a package folder"; exit 2; }
     echo "${THRESHOLDS_SHA}  ${THRESHOLDS}" | sha256sum -c - || { echo "REFUSE: threshold file is not the pinned one"; exit 2; }
     echo "${BASIN_META_SHA}  ${BASIN_META}" | sha256sum -c - || { echo "REFUSE: basin_meta is not the pinned one"; exit 2; }
-    sbatch --job-name=flashnh-wyrot-events-freeze \
-        --export="${COMMON},MODE=freeze,DATA_DIR=${DATA_DIR},THRESHOLDS=${THRESHOLDS},THRESHOLDS_SHA=${THRESHOLDS_SHA},BASIN_META=${BASIN_META},BASIN_META_SHA=${BASIN_META_SHA}" \
+    echo "${SLOPE_SHA}  ${SLOPE}" | sha256sum -c - || { echo "REFUSE: slope file is not the pinned one"; exit 2; }
+    FREEZE_EXPORT="${COMMON},MODE=freeze,DATA_DIR=${DATA_DIR},THRESHOLDS=${THRESHOLDS},THRESHOLDS_SHA=${THRESHOLDS_SHA},BASIN_META=${BASIN_META},BASIN_META_SHA=${BASIN_META_SHA},SLOPE=${SLOPE},SLOPE_SHA=${SLOPE_SHA},SLOPE_COLUMN=${SLOPE_COLUMN:-SLOPE_PCT}"
+    if [ -n "${FLASHINESS:-}" ]; then
+        echo "${FLASHINESS_SHA}  ${FLASHINESS}" | sha256sum -c - || { echo "REFUSE: flashiness file is not the pinned one"; exit 2; }
+        FREEZE_EXPORT="${FREEZE_EXPORT},FLASHINESS=${FLASHINESS},FLASHINESS_SHA=${FLASHINESS_SHA},FLASHINESS_COLUMN=${FLASHINESS_COLUMN:-rbi}"
+    fi
+    sbatch --job-name=flashnh-wyrot-events-freeze --export="${FREEZE_EXPORT}" \
         scripts/wy_rotation_event_scores.sbatch
     ;;
 score)

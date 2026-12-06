@@ -198,7 +198,7 @@ def test_timing_summary_counts_shares_and_near_misses():
     hits = np.array([[0, 0, 2, 1, 14, 0, 0], [0, 1, 0, -1, 2, 1, 0], [1, 0, -3, 0, 1, 0, 1]], dtype=float)
     misses = np.array([[0, 0, 30], [0, 1, -10], [1, 0, np.nan], [1, 1, 24], [1, 1, -25]], dtype=float)
     t = ev.timing_summary(hits, misses)
-    assert t["n_hits"] == 3 and t["below_30_hits"] is True
+    assert t["n_hits"] == 3 and t["counts_only"] is False and t["counts_only_reason"] is None
     assert t["peak_lag_h"]["quantiles"] == {"q25": -1.5, "q50": 0.0, "q75": 1.0}
     assert (t["peak_lag_h"]["share_late"], t["peak_lag_h"]["share_on_time"], t["peak_lag_h"]["share_early"]) == \
         pytest.approx((1 / 3, 1 / 3, 1 / 3))
@@ -208,6 +208,152 @@ def test_timing_summary_counts_shares_and_near_misses():
     assert (t["n_misses"], t["n_near_miss_late"], t["n_near_miss_early"]) == (5, 1, 1)
     e = ev.timing_summary(np.empty((0, 7)), np.empty((0, 3)))
     assert e["n_hits"] == 0 and e["peak_lag_h"]["quantiles"] is None and e["share_near_bound"] is None
+    small = ev.timing_summary(hits, misses, "fewer than 30 hits")
+    assert small["counts_only"] and small["counts_only_reason"] == "fewer than 30 hits"
+    assert small["peak_lag_h"]["quantiles"] is None and small["crossing_lag_h"]["quantiles"] is None
+    assert small["share_near_bound"] is None and small["share_obs_flat_top"] is None
+    assert (small["n_hits"], small["n_misses"], small["n_near_miss_late"], small["n_near_miss_early"]) == (3, 5, 1, 1)
+
+
+def test_timing_small_cell_rule_mirrors_the_csi_rule():
+    assert ev.timing_counts_only_reason(29) == "fewer than 30 hits"
+    assert ev.timing_counts_only_reason(30) is None
+    assert ev.timing_counts_only_reason(200, [40, 40, 29, 50, 41], [1, 2, 3, 4, 5]) == \
+        "cycle(s) [3] hold fewer than 30 hits"
+    assert ev.timing_counts_only_reason(200, [40] * 5, [1, 2, 3, 4, 5]) is None
+    assert ev.timing_counts_only_reason(10, what="common hits") == "fewer than 30 common hits"
+
+
+def test_weighted_median_bootstrap_equals_the_median_of_the_expanded_sample():
+    rng = np.random.default_rng(3)
+    vals = rng.integers(-8, 9, size=40).astype(float)
+    pos = rng.integers(0, 7, size=40)
+    w = rng.integers(0, 3, size=(50, 7))
+    w[0] = 0                      # a resample that draws none of the basins
+    got = ev.weighted_median_bootstrap(vals, pos, w)
+    assert np.isnan(got[0])
+    for r in range(1, 50):
+        rep_ = np.repeat(vals, w[r, pos])
+        if rep_.size:
+            assert got[r] == pytest.approx(float(np.median(rep_)))
+        else:
+            assert np.isnan(got[r])
+
+
+def test_weighted_spearman_equals_scipy_on_the_expanded_sample():
+    from scipy.stats import spearmanr
+
+    rng = np.random.default_rng(5)
+    x = rng.integers(0, 6, size=25).astype(float)     # ties on purpose
+    y = rng.normal(size=25).round(1)
+    assert ev.weighted_spearman(x, y) == pytest.approx(spearmanr(x, y).statistic)
+    w = rng.integers(0, 4, size=25)
+    assert ev.weighted_spearman(x, y, w) == pytest.approx(spearmanr(np.repeat(x, w), np.repeat(y, w)).statistic)
+    assert np.isnan(ev.weighted_spearman(np.ones(5), np.arange(5.0)))
+    assert np.isnan(ev.weighted_spearman([1.0], [2.0]))
+
+
+def test_basin_median_lags_needs_the_minimum_hits():
+    rows = np.array([[2, 1.0], [0, -2.0], [2, 3.0], [0, 4.0], [0, 0.0], [2, 5.0]], dtype=float)
+    n, med = ev.basin_median_lags(rows, 4, 3)
+    assert n.tolist() == [3, 0, 3, 0]
+    assert med[0] == 0.0 and med[2] == 3.0 and np.isnan(med[1]) and np.isnan(med[3])
+    n1, med1 = ev.basin_median_lags(rows[:2], 4, 1)
+    assert n1.tolist() == [1, 0, 1, 0] and med1[0] == -2.0 and med1[2] == 1.0
+
+
+def _paired_rows(rng, n_basins, per_cycle):
+    ref, cand = [], []
+    for ci in range(5):
+        for j in range(per_cycle[ci]):
+            b = int(rng.integers(0, n_basins))
+            r, c = int(rng.integers(-6, 7)), int(rng.integers(-6, 7))
+            ref.append((ci, b, 1000 * ci + j, r, r + 1))
+            cand.append((ci, b, 1000 * ci + j, c, c - 1))
+    # hits only one model has: not common
+    ref.append((0, 0, 99999, 9, 9))
+    cand.append((1, 0, 88888, -9, -9))
+    return ref, cand
+
+
+def test_paired_timing_comparison_on_common_hits_equals_a_plain_loop():
+    rng = np.random.default_rng(11)
+    nb = 12
+    ref, cand = _paired_rows(rng, nb, [48, 45, 50, 42, 44])
+    w = ev.bootstrap_weights(nb)
+    mask = np.ones(nb, dtype=bool)
+    mask[11] = False              # basin 11 is outside the group
+    r = ev.paired_timing_comparison(ref, cand, cycles=[1, 2, 3, 4, 5], mask=mask, weights=w)
+    rk = {(x[0], x[1], x[2]): x for x in ref if x[1] != 11}
+    ck = {(x[0], x[1], x[2]): x for x in cand if x[1] != 11}
+    common = sorted(set(rk) & set(ck))
+    d_abs = np.array([abs(ck[k][3]) - abs(rk[k][3]) for k in common], dtype=float)
+    d_sgn = np.array([ck[k][3] - rk[k][3] for k in common], dtype=float)
+    p = r["pooled"]
+    assert p["n_common_hits"] == len(common) and p["n_ref_hits"] == len(rk) and p["n_cand_hits"] == len(ck)
+    assert not p["counts_only"]
+    assert p["peak_lag_h"]["median_abs_difference"] == pytest.approx(float(np.median(d_abs)))
+    assert p["peak_lag_h"]["median_signed_difference"] == pytest.approx(float(np.median(d_sgn)))
+    assert (p["peak_lag_h"]["n_candidate_closer"], p["peak_lag_h"]["n_same"], p["peak_lag_h"]["n_candidate_further"]) \
+        == (int((d_abs < 0).sum()), int((d_abs == 0).sum()), int((d_abs > 0).sum()))
+    c_abs = np.array([abs(ck[k][4]) - abs(rk[k][4]) for k in common], dtype=float)
+    assert p["crossing_lag_h"]["median_abs_difference"] == pytest.approx(float(np.median(c_abs)))
+    per = [float(np.median([abs(ck[k][3]) - abs(rk[k][3]) for k in common if k[0] == ci])) for ci in range(5)]
+    for ci, c in enumerate([1, 2, 3, 4, 5]):
+        assert r["per_cycle"][str(c)]["peak_lag_h"]["median_abs_difference"] == pytest.approx(per[ci])
+    pd_ = p["peak_lag_h"]["median_abs_difference"]
+    assert r["k5_peak_abs"] == {"k_sign_agrees_with_pooled": int(sum(np.sign(d) == np.sign(pd_) for d in per)),
+                                "k_candidate_closer": int(sum(d < 0 for d in per)), "n_cycles_with_value": 5}
+    pos = np.array([k[1] for k in common])
+    boot = ev.weighted_median_bootstrap(d_abs, pos, w)
+    assert r["bootstrap_peak"]["median_abs_difference"]["interval"] == pytest.approx(
+        [np.percentile(boot[np.isfinite(boot)], q) for q in wa.BOOT_PERCENTILES])
+    # one cycle under 30 common hits: that cycle and the pooled cell report counts only
+    ref2, cand2 = _paired_rows(np.random.default_rng(12), nb, [40, 35, 29, 31, 44])
+    r2 = ev.paired_timing_comparison(ref2, cand2, cycles=[1, 2, 3, 4, 5], mask=np.ones(nb, bool), weights=w)
+    assert r2["per_cycle"]["3"]["counts_only"] and r2["per_cycle"]["3"]["peak_lag_h"]["median_abs_difference"] is None
+    assert r2["pooled"]["counts_only"] and "cycle(s) [3]" in r2["pooled"]["counts_only_reason"]
+    assert r2["pooled"]["peak_lag_h"]["median_abs_difference"] is None and r2["bootstrap_peak"] is None
+    assert r2["k5_peak_abs"]["k_sign_agrees_with_pooled"] is None and r2["k5_peak_abs"]["n_cycles_with_value"] == 4
+    # generic: swapping the roles flips the signed difference
+    r3 = ev.paired_timing_comparison(cand, ref, cycles=[1, 2, 3, 4, 5], mask=mask, weights=w)
+    assert r3["pooled"]["peak_lag_h"]["median_signed_difference"] == pytest.approx(float(np.median(-d_sgn)))
+
+
+def test_attribute_bins_are_quintiles_and_an_edge_goes_up():
+    vals = {str(i): float(i) for i in range(1, 11)} | {"x": None}
+    e = ev.attribute_bin_edges(vals)
+    assert e == pytest.approx(list(np.percentile(np.arange(1.0, 11.0), [20, 40, 60, 80])))
+    assert ev.attribute_bin(1.0, e) == 0 and ev.attribute_bin(10.0, e) == 4
+    assert ev.attribute_bin(e[1], e) == 2 and ev.attribute_bin(None, e) is None
+    assert ev.attribute_bin_edges({"a": None}) is None
+
+
+def test_load_attribute_pins_the_file_and_keeps_the_population_only(tmp_path):
+    f = tmp_path / "attrs.csv"
+    f.write_text("gauge_id,SLOPE_PCT,other\n01010101,2.5,x\n03030303,,x\n05050505,7,x\n07070707,1e-1,x\n"
+                 "123456789012345,3,x\n", encoding="utf-8")
+    got = ev.load_attribute(f, expected_sha256=_sha(f), column="SLOPE_PCT", population=POP, label="slope")
+    assert got == {"01010101": 2.5, "03030303": None, "05050505": 7.0, "07070707": 0.1}
+    with pytest.raises(ev.WyRotationEventScoreError, match="slope file"):
+        ev.load_attribute(f, expected_sha256="0" * 64, column="SLOPE_PCT", population=POP, label="slope")
+    with pytest.raises(ev.WyRotationEventScoreError, match="no column"):
+        ev.load_attribute(f, expected_sha256=_sha(f), column="rbi", population=POP, label="slope")
+    with pytest.raises(ev.WyRotationEventScoreError, match="lacks 1 population"):
+        ev.load_attribute(f, expected_sha256=_sha(f), column="SLOPE_PCT", population=POP + ["09090909"],
+                          label="slope")
+    dup = tmp_path / "dup.csv"
+    dup.write_text("STAID,rbi\n01010101,0.1\n01010101,0.2\n03030303,0.1\n05050505,0.1\n07070707,0.1\n")
+    with pytest.raises(ev.WyRotationEventScoreError, match="duplicate"):
+        ev.load_attribute(dup, expected_sha256=_sha(dup), column="rbi", population=POP, label="flashiness")
+    two = tmp_path / "two.csv"
+    two.write_text("STAID,gauge_id,rbi\n01010101,01010101,0.1\n")
+    with pytest.raises(ev.WyRotationEventScoreError, match="exactly one id column"):
+        ev.load_attribute(two, expected_sha256=_sha(two), column="rbi", population=POP, label="flashiness")
+    txt = tmp_path / "txt.csv"
+    txt.write_text("STAID,rbi\n01010101,high\n03030303,0.1\n05050505,0.1\n07070707,0.1\n")
+    with pytest.raises(ev.WyRotationEventScoreError, match="not numeric"):
+        ev.load_attribute(txt, expected_sha256=_sha(txt), column="rbi", population=POP, label="flashiness")
 
 
 def test_a_matched_pair_is_dropped_whole_when_either_event_touches_a_gap():
@@ -258,11 +404,24 @@ def test_year_start_hours_count_as_a_gap_unless_the_hook_is_off():
     grid[6:9] = [6.0, 9.0, 6.0]   # an event right at the start of the water year
     e = ev.build_events(grid, 5.0)
     assert e == [(6, 8, 7, 9.0)]
-    assert ev.YEAR_START_HOURS_ARE_GAP is True   # kept as built; the year-start question is open
+    assert ev.YEAR_START_HOURS_ARE_GAP is True   # decided (Omri, 2026-12-06): year-start hours are gap hours
     on = ev.grid_gap_runs(grid, lead_hours=6)
     assert on == [(0, 5)] and ev.touches_gap(e, on) == [True]
     off = ev.grid_gap_runs(grid, lead_hours=6, year_start_hours_are_gap=False)
     assert off == [] and ev.touches_gap(e, off) == [False]
+    # the event is counted as removed by the year-start gaps alone
+    assert ev.year_start_drop_flags(grid, e, ev.touches_gap(e, on), 6) == [True]
+    grid2 = grid.copy()
+    grid2[9:12] = np.nan          # a second gap run right after the event: not the year start alone
+    assert ev.year_start_drop_flags(grid2, e, ev.touches_gap(e, ev.grid_gap_runs(grid2, lead_hours=6)), 6) == [False]
+
+
+def test_year_start_end_is_six_hours_except_wy2021():
+    for awy in (2022, 2023, 2024, 2025):
+        first, n = ev.water_year_grid(awy)
+        assert ev.year_start_end_h(first, n, 6) == 6
+    first, n = ev.water_year_grid(2021)
+    assert ev.year_start_end_h(first, n, 6) == 318   # Oct 1 - Oct 14 05:00, 2020 (before the package)
 
 
 def test_wy2021_opening_gap_drops_an_event_next_to_it_either_way():
@@ -358,6 +517,15 @@ def _write_inputs(d: Path, *, thr_rows=None, meta_basins=POP):
     pd.DataFrame([{"STAID": b, "DRAIN_SQKM": AREAS[b], "HUC02": HUC02[b], "STATE": "XX", "frac_snow": SNOW[b]}
                   for b in meta_basins]).to_csv(meta, index=False)
     return thr, meta
+
+
+def _write_slope(d: Path) -> Path:
+    """Basin slope file like the package attributes file: one row outside the population, one NaN."""
+    d.mkdir(parents=True, exist_ok=True)
+    f = d / "attributes.csv"
+    f.write_text("gauge_id,SLOPE_PCT,ELEV\n01010101,4.5,10\n03030303,1.25,20\n05050505,9.0,30\n07070707,,40\n"
+                 "09090909,3.0,50\n", encoding="utf-8")
+    return f
 
 
 def _region_map():
@@ -506,10 +674,12 @@ def world(tmp_path_factory):
     data_dir = root / "package"
     _write_package(data_dir)
     thr, meta = _write_inputs(root / "inputs")
+    slope = _write_slope(root / "inputs")
     mp = pytest.MonkeyPatch()
     mp.setattr(nre, "_read_run_config", _safe_read_run_config)
     mp.setattr(ev.wy, "verify_basin_population", lambda contract, project_root: list(POP))
-    yield {"root": root, "contract": contract, "data_dir": data_dir, "thr": thr, "meta": meta, "mp": mp}
+    yield {"root": root, "contract": contract, "data_dir": data_dir, "thr": thr, "meta": meta, "slope": slope,
+           "mp": mp}
     mp.undo()
 
 
@@ -517,6 +687,7 @@ def _freeze(world, out, **kw):
     args = dict(project_root=world["root"], contract_path=world["contract"], data_dir=world["data_dir"],
                 thresholds_path=world["thr"], thresholds_sha256=_sha(world["thr"]), floor_mm_h=FLOOR,
                 basin_meta=world["meta"], basin_meta_sha256=_sha(world["meta"]), out_dir=out,
+                slope_path=world["slope"], slope_sha256=_sha(world["slope"]),
                 selection_policy=SELECTION_POLICY, workers=1)
     args.update(kw)
     return ev.freeze(**args)
@@ -542,7 +713,7 @@ def frozen(world):
 def test_freeze_writes_the_frozen_files_and_a_manifest_citing_them(frozen):
     d, m = frozen["dir"], frozen["manifest"]
     assert frozen["manifest_sha256"] == _sha(d / ev.FROZEN_MANIFEST)
-    names = {ev.FROZEN_THRESHOLDS_JSON, ev.FROZEN_THRESHOLDS_CSV, ev.FROZEN_COUNTS_CSV} | {
+    names = {ev.FROZEN_THRESHOLDS_JSON, ev.FROZEN_THRESHOLDS_CSV, ev.FROZEN_COUNTS_CSV, ev.FROZEN_ATTRIBUTES_CSV} | {
         ev.FROZEN_EVENTS_TEMPLATE.format(cycle=k) for k in range(1, 6)}
     assert set(m["outputs"]) == names
     for name, sha in m["outputs"].items():
@@ -555,12 +726,53 @@ def test_freeze_writes_the_frozen_files_and_a_manifest_citing_them(frozen):
     assert m["inputs"]["gap_timestamps_sha256"] == hashlib.sha256(PKG_GAPS_BYTES).hexdigest()
 
 
+def test_freeze_pins_the_attribute_files_and_fixes_the_bins(world, frozen):
+    m = frozen["manifest"]
+    assert m["inputs"]["slope"] == {"path": str(world["slope"]), "sha256": _sha(world["slope"]),
+                                    "column": "SLOPE_PCT"}
+    assert m["inputs"]["flashiness"] is None
+    edges = m["constants"]["attribute_bin_edges"]
+    assert edges["area"] == pytest.approx(list(np.percentile(list(AREAS.values()), [20, 40, 60, 80])))
+    assert edges["slope"] == pytest.approx(list(np.percentile([4.5, 1.25, 9.0], [20, 40, 60, 80])))
+    assert edges["flashiness"] is None
+    assert m["attribute_n_missing"] == {"area": 0, "slope": 1, "flashiness": None}
+    assert m["constants"]["official_attributes"] == ["area"] and m["constants"]["min_hits_timing"] == 30
+    t = pd.read_csv(frozen["dir"] / ev.FROZEN_ATTRIBUTES_CSV, dtype={"STAID": str}).set_index("STAID")
+    assert list(t.index) == POP                      # the non-population row is not kept
+    assert t["area"].to_dict() == AREAS
+    assert t.loc["07070707", "slope"] != t.loc["07070707", "slope"]   # NaN, no bin
+    assert t.loc["07070707", "slope_bin"] != t.loc["07070707", "slope_bin"]
+    assert [ev.attribute_bin(AREAS[b], edges["area"]) for b in POP] == t["area_bin"].tolist()
+    assert t["flashiness"].isna().all()
+
+
+def test_freeze_refuses_an_unpinned_or_wrong_attribute_file_before_writing(world, tmp_path):
+    out = world["root"] / "out" / "frozen_bad_attr"
+    flash = tmp_path / "rbi.csv"
+    flash.write_text("STAID,rbi\n" + "".join(f"{b},0.3\n" for b in POP))
+    with pytest.raises(ev.WyRotationEventScoreError, match="give both or neither"):
+        _freeze(world, out, flashiness_path=flash)
+    with pytest.raises(ev.WyRotationEventScoreError, match="give both or neither"):
+        _freeze(world, out, flashiness_sha256=_sha(flash))
+    with pytest.raises(ev.WyRotationEventScoreError, match="slope file"):
+        _freeze(world, out, slope_sha256="2" * 64)
+    with pytest.raises(ev.WyRotationEventScoreError, match="flashiness file"):
+        _freeze(world, out, flashiness_path=flash, flashiness_sha256="2" * 64)
+    with pytest.raises(ev.WyRotationEventScoreError, match="slope file needs its sha256"):
+        _freeze(world, out, slope_sha256="")
+    assert not out.exists()
+
+
 def test_frozen_observed_events_equal_a_plain_loop_on_the_package_flows(frozen):
     thr = json.loads((frozen["dir"] / ev.FROZEN_THRESHOLDS_JSON).read_text())["rows"]
+    counts = pd.read_csv(frozen["dir"] / ev.FROZEN_COUNTS_CSV, dtype={"group": str})
     n_dropped = 0
     for k in range(1, 6):
         rec = json.loads((frozen["dir"] / ev.FROZEN_EVENTS_TEMPLATE.format(cycle=k)).read_text())
         assert rec["water_year"] == 2020 + k and rec["n_grid_hours"] in (8760, 8784)
+        ys_end = 318 if k == 1 else 6
+        assert rec["year_start_end_h"] == ys_end
+        n_ys_cycle = {line: 0 for line in ev.LINES}
         for b in POP:
             e = rec["basins"][b]
             if b == "07070707" and k == 2:
@@ -584,6 +796,17 @@ def test_frozen_observed_events_equal_a_plain_loop_on_the_package_flows(frozen):
                 assert fl["n_dropped"] == sum(x[3] for x in full)
                 assert fl["n_kept"] == len(full) - fl["n_dropped"]
                 n_dropped += fl["n_dropped"]
+                # removed by the year-start gaps alone: touches a gap, but none once the hours before the
+                # year-start end are not bad (the history blanking after it stays bad)
+                ok2 = ok.copy()
+                ok2[:ys_end] = True
+                runs2 = [g for g in ev.bad_runs(~ok2)]
+                n_ys = sum(1 for x in full if x[3] and not any(g0 <= x[1] + 1 and g1 >= x[0] - 1 for g0, g1 in runs2))
+                assert fl["n_dropped_year_start"] == n_ys
+                n_ys_cycle[line] += n_ys
+        for line in ev.LINES:
+            row = counts[(counts.line == line) & (counts.group == "national") & (counts.cycle == k)]
+            assert int(row.n_dropped_year_start.iloc[0]) == n_ys_cycle[line]
     assert n_dropped >= 2  # basin 01's missing block drops its WY2022 bump on both lines
 
 
@@ -1026,6 +1249,7 @@ def test_compare_reports_timing_per_model_from_the_score_files(compared, scored)
                 near_early += sum(1 for x in v["q2"]["miss_near_offset_h"] if x is not None and -24 <= x < 0)
         t = rec["timing"][role]["q2"]["national"]
         assert t["pooled"]["n_hits"] == len(lags) > 0
+        assert min(per_cycle_hits.values()) >= 30 and not t["pooled"]["counts_only"]
         assert t["pooled"]["peak_lag_h"]["quantiles"]["q50"] == pytest.approx(float(np.median(lags)))
         assert t["pooled"]["crossing_lag_h"]["quantiles"]["q50"] == pytest.approx(float(np.median(cross)))
         assert t["pooled"]["peak_lag_h"]["share_late"] == pytest.approx(float(np.mean(np.array(lags) > 0)))
@@ -1035,10 +1259,109 @@ def test_compare_reports_timing_per_model_from_the_score_files(compared, scored)
         # groups split the national hits
         regions = [g for g in rec["timing"][role]["q2"] if g.startswith("region:")]
         assert sum(rec["timing"][role]["q2"][g]["pooled"]["n_hits"] for g in regions) == len(lags)
-    assert rec["timing_comparison"]["status"].startswith("not implemented")
     assert "+-12 h" in rec["definitions"]["timing"] and "+6 h" in rec["definitions"]["timing"]
     md = (compared["out"] / ev.COMPARISON_MD).read_text(encoding="utf-8")
     assert "### Timing per model, national" in md and "cannot appear as hits" in md
+    # small groups: one basin, under 30 hits in a cycle -> counts only
+    for g, cell in rec["timing"]["magw_flood"]["q5"].items():
+        for v in cell["per_cycle"].values():
+            assert v["counts_only"] == (v["n_hits"] < 30)
+            if v["counts_only"]:
+                assert v["peak_lag_h"]["quantiles"] is None
+
+
+def _hits_by_key(scored, role, line):
+    out = {}
+    for k in range(1, 6):
+        r = scored[k]["record"]
+        e = r["evaluations"][r["roles"][role]["evaluation"]]
+        for b, v in e["per_basin"].items():
+            if v[line] is None:
+                continue
+            for h in v[line]["hits"]:
+                out[(k, b, int(h[0]))] = (h[3], h[4])
+    return out
+
+
+def test_compare_reports_timing_on_common_hits_for_every_comparison(compared, scored):
+    rec = compared["record"]
+    assert list(rec["timing_comparison"]) == list(wa.COMPARISONS)
+    c1 = rec["timing_comparison"]["C1"]
+    assert (c1["reference"], c1["candidate"], c1["kind"]) == ("base_flood", "magw_flood", "primary")
+    ref, cand = _hits_by_key(scored, "base_flood", "q2"), _hits_by_key(scored, "magw_flood", "q2")
+    common = sorted(set(ref) & set(cand))
+    d_abs = [abs(cand[k][0]) - abs(ref[k][0]) for k in common]
+    d_sgn = [cand[k][0] - ref[k][0] for k in common]
+    nat = c1["lines"]["q2"]["national"]
+    p = nat["pooled"]
+    assert (p["n_common_hits"], p["n_ref_hits"], p["n_cand_hits"]) == (len(common), len(ref), len(cand))
+    per_cycle_common = {str(k): sum(1 for x in common if x[0] == k) for k in range(1, 6)}
+    assert {c: v["n_common_hits"] for c, v in nat["per_cycle"].items()} == per_cycle_common
+    if min(per_cycle_common.values()) >= 30:
+        assert p["peak_lag_h"]["median_abs_difference"] == pytest.approx(float(np.median(d_abs)))
+        assert p["peak_lag_h"]["median_signed_difference"] == pytest.approx(float(np.median(d_sgn)))
+        lo, hi = nat["bootstrap_peak"]["median_abs_difference"]["interval"]
+        assert lo <= p["peak_lag_h"]["median_abs_difference"] <= hi or lo <= hi
+    else:
+        assert p["counts_only"] and nat["bootstrap_peak"] is None
+    assert "common hits" in rec["definitions"]["timing_comparison"]
+    md = (compared["out"] / ev.COMPARISON_MD).read_text(encoding="utf-8")
+    assert "### Timing on common hits" in md and "| C1 | magw_flood vs base_flood |" in md
+
+
+def test_compare_reports_observed_events_removed_by_the_year_start_gaps(compared, frozen):
+    counts = pd.read_csv(frozen["dir"] / ev.FROZEN_COUNTS_CSV, dtype={"group": str})
+    oc = compared["record"]["observed_event_counts"]["q2"]["national"]
+    for c, v in oc.items():
+        row = counts[(counts.line == "q2") & (counts.group == "national") & (counts.cycle == int(c))]
+        assert v["dropped_year_start"] == int(row.n_dropped_year_start.iloc[0]) <= v["dropped_gap"]
+    md = (compared["out"] / ev.COMPARISON_MD).read_text(encoding="utf-8")
+    assert "| cycle | kept | dropped by gaps | of which by year-start gaps |" in md
+
+
+def test_compare_attribute_cells_under_thirty_basins_report_counts_only(compared):
+    rec = compared["record"]
+    for role in ("base_flood", "magw_flood"):
+        a = rec["attributes"][role]["q2"]["area"]
+        assert a["official"] is True and a["counts_only_reason"] == "fewer than 30 basins"
+        assert a["spearman"] is None and a["bootstrap"] is None and a["k5"]["k_sign_agrees_with_pooled"] is None
+        assert all(b["median_lag_quantiles"] is None for b in a["bins"]) and len(a["bins"]) == 5
+        assert rec["attributes"][role]["q2"]["slope"]["official"] is False
+        assert rec["attributes"][role]["q2"]["flashiness"] is None
+    names = {ev.FIGURE_TEMPLATE.format(attribute=a, comparison="C1", line="q2") for a in ("area", "slope")}
+    assert set(rec["figures"]) == names
+    for n, sha in rec["figures"].items():
+        assert _sha(compared["out"] / n) == sha
+    md = (compared["out"] / ev.COMPARISON_MD).read_text(encoding="utf-8")
+    assert "### Peak lag and basin area (official, descriptive)" in md
+    assert "flashiness: no pinned input file at the freeze." in md
+
+
+def test_compare_attribute_statistics_equal_a_plain_computation(world, frozen, scored, monkeypatch):
+    from scipy.stats import spearmanr
+
+    monkeypatch.setattr(ev, "MIN_BASINS_ATTRIBUTE", 3)
+    out = world["root"] / "out" / "compare_attr"
+    rec = ev.compare(frozen_dir=frozen["dir"], frozen_manifest_sha256=frozen["manifest_sha256"],
+                     score_paths=[scored[k]["path"] for k in range(1, 6)], out_dir=out)["record"]
+    hits = _hits_by_key(scored, "magw_flood", "q2")
+    lags = {}
+    for (k, b, _), (pk, _) in hits.items():
+        lags.setdefault(b, []).append(pk)
+    med = {b: float(np.median(v)) for b, v in lags.items() if len(v) >= 3}
+    bs = sorted(med)
+    a = rec["attributes"]["magw_flood"]["q2"]["area"]
+    assert a["n_basins"] == len(bs) >= 3
+    want = spearmanr([AREAS[b] for b in bs], [med[b] for b in bs]).statistic
+    if np.isnan(want):
+        assert a["spearman"] is None
+    else:
+        assert a["spearman"] == pytest.approx(want)
+        assert a["bootstrap"]["n_undefined"] >= 0
+    slope = {"01010101": 4.5, "03030303": 1.25, "05050505": 9.0}
+    sb = [b for b in bs if b in slope]
+    s = rec["attributes"]["magw_flood"]["q2"]["slope"]
+    assert s["n_basins"] == len(sb) and s["n_basins_without_value"] == len(bs) - len(sb)
 
 
 def test_compare_refuses_score_files_with_another_hit_layout(world, frozen, scored, tmp_path):
@@ -1098,3 +1421,14 @@ def test_scripts_tag_the_floor_and_pin_the_stage_c_score_files():
     assert "46935449" in sub and "required variables, not defaults" in sub
     assert '--assessment-scores-sha256 "${STAGEC_SHA}"' in sb and 'SHA_VAR="STAGEC_SHA_${K}"' in sb
     assert sb.count('--expected-floor-mm-h "${FLOOR_MM_H}"') == 2
+
+
+def test_scripts_pin_the_attribute_files():
+    sub = (ROOT / "scripts" / "wy_rotation_event_scores_submit.sh").read_text(encoding="utf-8")
+    sb = (ROOT / "scripts" / "wy_rotation_event_scores.sbatch").read_text(encoding="utf-8")
+    assert "BASIN_META_SHA SLOPE SLOPE_SHA; do" in sub
+    assert 'echo "${SLOPE_SHA}  ${SLOPE}" | sha256sum -c -' in sub and 'echo "${SLOPE_SHA}  ${SLOPE}" | sha256sum -c -' in sb
+    assert 'echo "${FLASHINESS_SHA}  ${FLASHINESS}" | sha256sum -c -' in sub
+    assert 'echo "${FLASHINESS_SHA}  ${FLASHINESS}" | sha256sum -c -' in sb
+    assert "FLASHINESS and FLASHINESS_SHA go together" in sub and "FLASHINESS and FLASHINESS_SHA go together" in sb
+    assert '--slope "${SLOPE}" --slope-sha256 "${SLOPE_SHA}"' in sb

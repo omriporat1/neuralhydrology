@@ -30,15 +30,24 @@ Three steps, each its own command, run in this order:
     Pools the counts per group and cycle, forms the arm-minus-reference differences of CSI, recall and
     precision for the stage-C comparisons C1-C4 (C1 first, C2 beside it), the k-of-5 sign count, the
     basin-bootstrap interval (2,000 resamples, seed 20261115, years kept together, as stage C), the absolute
-    rates per role, the dropped-event counts, the hit errors, the two descriptive near-threshold checks and
-    the per-model timing summaries below.
+    rates per role, the dropped-event counts, the hit errors, the two descriptive near-threshold checks, the
+    per-model timing summaries, the timing comparison on common hits and the basin-attribute summaries below.
 
-Timing (addendum of 2026-12-06, items 1-3 approved by Omri): per hit, the peak lag (predicted minus observed
-peak hour, positive = late; event-wide peak, first hour on a tie) and the threshold-crossing lag (predicted
-minus observed event start), with the matching slack, the observed event's flat-top and multi-pulse flags;
-per miss, the signed peak offset of the nearest unmatched predicted event. The model-vs-model timing
-comparison (item 4), the basin-attribute analysis (items 5-6) and a small-cell rule for lags are open and
-not implemented; hits keep the frozen observed event number so that common hits can be formed later.
+Timing (addendum of 2026-12-06, all items approved by Omri the same day): per hit, the peak lag (predicted
+minus observed peak hour, positive = late; event-wide peak, first hour on a tie) and the threshold-crossing lag
+(predicted minus observed event start), with the matching slack, the observed event's flat-top and multi-pulse
+flags; per miss, the signed peak offset of the nearest unmatched predicted event. Two models are compared on
+their common hits (observed events both hit, keyed by the frozen observed event number): the main number is
+the median paired difference in absolute peak lag (candidate minus reference; negative = the candidate's peak
+is closer), the signed difference beside it, with the basin bootstrap and k-of-5. The comparison is generic
+over any reference and candidate scored against the same frozen manifest (stage 1 against stage 2 later),
+not only the stage-C arms. A timing cell (per model, or common hits) with fewer than 30 hits reports counts
+only. Basin attributes: drainage area is official and descriptive (per-basin median signed peak lag over at
+least 3 hits pooled over the cycles; Spearman with a basin-bootstrap interval; k-of-5 on cycles with at least
+30 basins; five area bins fixed at the freeze from the development-basin quintiles; one figure). Slope and the
+Richards-Baker flashiness index are interpretation. All attribute files are pinned by sha256 in the freeze
+manifest; flashiness is optional and comes from the threshold session's observation-only step, never from
+sealed data.
 
 Event rule (2026-11-19, unchanged): an event is a run of hours with Q >= T, runs fewer than 24 h apart are
 merged, minimum duration 1 h, the peak is the largest value of the merged span. An observed and a
@@ -52,8 +61,9 @@ predicted, whose span widened by 1 h on each side touches a run of >= 3 consecut
 gap". Matching runs on the full lists, before any gap drop (Omri, 2026-12-06). A matched pair in which
 either event touches a gap is dropped whole; an unmatched event that touches a gap is dropped. H counts the
 kept pairs, M the kept observed events without a match, F the kept predicted events without a match. All
-dropped counts are reported. The first 6 grid hours of each water year (no issue time) are bad hours by
-default; whether they should be is open (:data:`YEAR_START_HOURS_ARE_GAP`, a hook).
+dropped counts are reported. Year-start gaps (Omri, 2026-12-06): the first 6 grid hours of each water year
+(no issue time) and, in WY2021, Oct 1-13 (before the package starts) are bad hours; the freeze reports per
+line and cycle how many observed events the year-start gaps alone removed.
 """
 from __future__ import annotations
 
@@ -94,9 +104,9 @@ MATCH_TAU_H = 6       # each above-threshold span widened by +-6 h for matching
 MIN_DURATION_H = 1
 GAP_RUN_MIN_H = 3     # a run of >= 3 consecutive bad hours ...
 GAP_TOUCH_H = 1       # ... touching the event span widened by 1 h on each side drops the event
-# OPEN (draft C7, review finding 6): the first lead_hours grid hours of each water year have no issue time and
-# are bad hours, so an event starting on Oct 1 is dropped. Kept as built until Omri decides; recorded in the
-# freeze manifest. Set False to let those hours not count as bad.
+# DECIDED (Omri, 2026-12-06; draft C7, review finding 6): the first lead_hours grid hours of each water year
+# (no issue time) and WY2021's Oct 1-13 (before the package) are bad hours. Recorded in the freeze manifest;
+# the number of observed events the year-start gaps alone removed is reported per line and cycle.
 YEAR_START_HOURS_ARE_GAP = True
 # Package targets are read as float64; NH stores its observed series as float32 (the 2026-10-21 lesson: a
 # cross-run observation gate needs a tolerance). Hour by hour, the result file's observations must agree with
@@ -118,7 +128,18 @@ HIT_FIELDS = ("obs_event", "sim_event", "rel_peak_error", "peak_lag_h", "crossin
 TIMING_QUANTILES = (25, 50, 75)
 NEAR_BOUND_SLACK_H = 2     # a hit with a matching slack of <= 2 h is "near the matching bound"
 NEAR_MISS_WINDOW_H = 24    # a miss with an unmatched predicted peak within 24 h is a near miss (descriptive)
-MIN_HITS_TIMING = 30       # flag only: the small-cell rule for lags is open (no suppression)
+MIN_HITS_TIMING = 30       # a timing cell (per model hits, or common hits) under 30 reports counts only
+MIN_HITS_BASIN_ATTRIBUTE = 3        # a basin enters the pooled attribute summaries with >= 3 hits
+MIN_HITS_BASIN_ATTRIBUTE_CYCLE = 1  # ... and a single cycle's Spearman with >= 1 hit in that cycle
+MIN_BASINS_ATTRIBUTE = 30           # a Spearman or bin cell needs >= 30 basins (else counts only)
+ATTRIBUTE_BIN_QUANTILES = (20, 40, 60, 80)  # five bins from the development-basin quintiles
+ATTRIBUTES = ("area", "slope", "flashiness")
+OFFICIAL_ATTRIBUTES = ("area",)     # slope and flashiness are interpretation
+ATTRIBUTE_ID_COLUMNS = ("STAID", "gauge_id")
+DEFAULT_SLOPE_COLUMN = "SLOPE_PCT"  # GAGES-II mean watershed slope (percent) in the package attributes file
+DEFAULT_FLASHINESS_COLUMN = "rbi"
+FIGURE_COMPARISON = "C1"
+FIGURE_LINE = "q2"
 
 THRESHOLD_COLUMNS = ("STAID", "n_usable", "q2_m3s", "q5_m3s")
 BASIN_META_COLUMNS = ("STAID", "DRAIN_SQKM", "HUC02", "frac_snow")
@@ -128,6 +149,8 @@ FROZEN_THRESHOLDS_JSON = "event_thresholds.json"
 FROZEN_THRESHOLDS_CSV = "event_thresholds.csv"
 FROZEN_EVENTS_TEMPLATE = "observed_events_cycle{cycle}.json"
 FROZEN_COUNTS_CSV = "observed_counts.csv"
+FROZEN_ATTRIBUTES_CSV = "basin_attributes.csv"
+FIGURE_TEMPLATE = "{attribute}_vs_peak_lag_{comparison}_{line}.png"
 FROZEN_MANIFEST = "freeze_manifest.json"
 SCORE_TEMPLATE = "cycle{cycle}_event_scores.json"
 COMPARISON_JSON = "event_score_comparison.json"
@@ -207,6 +230,27 @@ def grid_gap_runs(grid, *, lead_hours: int,
         bad = bad.copy()
         bad[:int(lead_hours)] = False
     return bad_runs(bad)
+
+
+def year_start_end_h(grid_first, n_hours: int, lead_hours: int) -> int:
+    """End (exclusive grid index) of the year-start hours of a water-year grid: the first ``lead_hours``
+    hours (no issue time in the water year) and, in WY2021, every hour before the package's first target
+    hour (Oct 1 to Oct 14 06:00, 2020; index 318). They are gap hours (Omri, 2026-12-06); this end only
+    serves the count of observed events they remove."""
+    first_target = np.datetime64(wy.PACKAGE_FIRST_HOUR.to_datetime64(), "ns") + np.timedelta64(int(lead_hours), "h")
+    off = int((first_target - np.datetime64(grid_first, "ns")) // np.timedelta64(1, "h"))
+    return int(min(int(n_hours), max(int(lead_hours), off)))
+
+
+def year_start_drop_flags(grid, events: Sequence[tuple], touch: Sequence[bool], year_start_end: int) -> list[bool]:
+    """Per event: removed only because of the year-start gaps, i.e. it touches a gap run (``touch``) but
+    would touch none if the hours before ``year_start_end`` were not bad."""
+    bad = ~np.isfinite(np.asarray(grid, dtype=np.float64))
+    bad[:int(year_start_end)] = False
+    without = touches_gap(events, bad_runs(bad))
+    if len(without) != len(touch):
+        raise WyRotationEventScoreError("one gap flag per event is required")
+    return [bool(t and not w) for t, w in zip(touch, without)]
 
 
 def touches_gap(events: Sequence[tuple], gap_runs: Sequence[tuple[int, int]]) -> list[bool]:
@@ -505,6 +549,70 @@ def load_thresholds(path, *, expected_sha256: str, floor_mm_h: float, basin_meta
     return {"floor_mm_h": floor, "rows": rows, "counts": counts}
 
 
+def load_attribute(path, *, expected_sha256: str, column: str, population: Sequence[str],
+                   label: str) -> dict[str, Optional[float]]:
+    """One basin attribute per population basin from a CSV pinned by sha256 (id column ``STAID`` or
+    ``gauge_id``, read as text). Rows outside the population (e.g. held-out basins in the package file) are
+    ignored and nothing of them is kept; a population basin without a row or a duplicate id refuses; a
+    non-finite value is kept as None (counted, left out of the summaries)."""
+    import pandas as pd
+
+    _check_sha(Path(path), expected_sha256, f"{label} file")
+    head = pd.read_csv(path, nrows=0)
+    ids = [c for c in ATTRIBUTE_ID_COLUMNS if c in head.columns]
+    if len(ids) != 1:
+        raise WyRotationEventScoreError(f"{label} file {path} needs exactly one id column of {ATTRIBUTE_ID_COLUMNS}")
+    if column not in head.columns:
+        raise WyRotationEventScoreError(f"{label} file {path} has no column {column!r}")
+    idc = ids[0]
+    df = pd.read_csv(path, usecols=[idc, column], dtype={idc: str})
+    if df[idc].duplicated().any():
+        raise WyRotationEventScoreError(f"{label} file {path} has duplicate {idc} rows")
+    df = df.set_index(idc)
+    pop = sorted(map(str, population))
+    missing = sorted(set(pop) - set(df.index))
+    if missing:
+        raise WyRotationEventScoreError(f"{label} file {path} lacks {len(missing)} population basin(s), "
+                                        f"e.g. {missing[:5]}")
+    try:
+        vals = pd.to_numeric(df.loc[pop, column], errors="raise")
+    except (ValueError, TypeError) as exc:
+        raise WyRotationEventScoreError(f"{label} file {path} column {column!r} is not numeric: {exc}") from exc
+    out: dict[str, Optional[float]] = {}
+    for b, v in vals.items():
+        v = float(v)
+        out[str(b)] = v if math.isfinite(v) else None
+    return out
+
+
+def attribute_bin_edges(values: Mapping[str, Optional[float]]) -> Optional[list[float]]:
+    """Quintile edges (linear percentiles 20/40/60/80) over the basins with a value; None without values."""
+    v = np.array([x for x in values.values() if x is not None], dtype=np.float64)
+    if v.size == 0:
+        return None
+    return [float(x) for x in np.percentile(v, ATTRIBUTE_BIN_QUANTILES)]
+
+
+def attribute_bin(value: Optional[float], edges: Optional[Sequence[float]]) -> Optional[int]:
+    """Bin 0-4 of ``value`` (a value equal to an edge goes to the upper bin); None without a value."""
+    if value is None or edges is None:
+        return None
+    return int(np.searchsorted(np.asarray(edges, dtype=np.float64), value, side="right"))
+
+
+def _attributes_csv_bytes(table: Mapping[str, Mapping[str, Any]]) -> bytes:
+    cols = ["STAID"] + [c for a in ATTRIBUTES for c in (a, f"{a}_bin")]
+
+    def fmt(v):
+        if v is None:
+            return ""
+        if isinstance(v, float):
+            return repr(v)
+        return str(v)
+    out = [",".join(cols)] + [",".join(fmt(table[b].get(c)) for c in cols) for b in sorted(table)]
+    return ("\n".join(out) + "\n").encode("utf-8")
+
+
 def _count_values(values) -> dict[str, int]:
     out: dict[str, int] = {}
     for v in values:
@@ -551,7 +659,7 @@ class _FreezeContext:
             history = sc.history_valid_mask(sealing, gaps, seq_length=SEQ_LENGTH, period=PERIOD)
             first, n = water_year_grid(info["assessment_wy"])
             self.cycles[k] = {"sealing": sealing, "info": info, "history": history, "grid_first": first,
-                              "n_hours": n}
+                              "n_hours": n, "year_start_end": year_start_end_h(first, n, sealing.lead_hours)}
 
 
 _CTX: dict[str, Any] = {}
@@ -614,19 +722,22 @@ def freeze_basin(basin: str, ctx: Optional[_FreezeContext] = None,
                 continue
             events = build_events(grid, t)
             touch = touches_gap(events, gaps)
+            ys = year_start_drop_flags(grid, events, touch, c["year_start_end"])
             entry["lines"][line] = {"T_m3s": t, "events": _events_json(events), "gap_touch": touch,
-                                    "n_kept": int(len(touch) - sum(touch)), "n_dropped": int(sum(touch))}
+                                    "n_kept": int(len(touch) - sum(touch)), "n_dropped": int(sum(touch)),
+                                    "n_dropped_year_start": int(sum(ys))}
         out[k] = entry
     return out
 
 
 def observed_counts(per_cycle: Mapping[int, Mapping[str, Mapping]], groups: Mapping[str, set]) -> list[dict]:
-    """Counts per (line, group, cycle): basins scored on the line, kept events, gap-dropped events."""
+    """Counts per (line, group, cycle): basins scored on the line, kept events, gap-dropped events and, of
+    those, the events the year-start gaps alone removed."""
     rows = []
     for line in LINES:
         for gname, members in groups.items():
             for k in sorted(per_cycle):
-                n_b = n_ev = n_dr = 0
+                n_b = n_ev = n_dr = n_ys = 0
                 for b in sorted(members):
                     e = per_cycle[k].get(b)
                     if not e or e["status"] != STATUS_SCORED or e["lines"].get(line) is None:
@@ -634,14 +745,17 @@ def observed_counts(per_cycle: Mapping[int, Mapping[str, Mapping]], groups: Mapp
                     n_b += 1
                     n_ev += int(e["lines"][line]["n_kept"])
                     n_dr += int(e["lines"][line]["n_dropped"])
+                    n_ys += int(e["lines"][line]["n_dropped_year_start"])
                 rows.append({"line": line, "group": gname, "cycle": int(k),
                              "water_year": int(wa.assessment_wy(k)), "n_basins": n_b, "n_events": n_ev,
-                             "n_dropped_gap": n_dr, "below_min_events": bool(n_ev < MIN_EVENTS_PER_CELL)})
+                             "n_dropped_gap": n_dr, "n_dropped_year_start": n_ys,
+                             "below_min_events": bool(n_ev < MIN_EVENTS_PER_CELL)})
     return rows
 
 
 def _counts_csv_bytes(rows: Sequence[Mapping]) -> bytes:
-    cols = ("line", "group", "cycle", "water_year", "n_basins", "n_events", "n_dropped_gap", "below_min_events")
+    cols = ("line", "group", "cycle", "water_year", "n_basins", "n_events", "n_dropped_gap", "n_dropped_year_start",
+            "below_min_events")
     lines = [",".join(cols)] + [",".join(str(r[c]) for c in cols) for r in rows]
     return ("\n".join(lines) + "\n").encode("utf-8")
 
@@ -662,11 +776,19 @@ def _thresholds_csv_bytes(rows: Mapping[str, Mapping]) -> bytes:
 
 
 def freeze(*, project_root, contract_path, data_dir, thresholds_path, thresholds_sha256: str, floor_mm_h: float,
-           basin_meta, basin_meta_sha256: str, out_dir, selection_policy=None, workers: int = 1,
+           basin_meta, basin_meta_sha256: str, out_dir, slope_path, slope_sha256: str,
+           slope_column: str = DEFAULT_SLOPE_COLUMN, flashiness_path=None, flashiness_sha256: Optional[str] = None,
+           flashiness_column: str = DEFAULT_FLASHINESS_COLUMN, selection_policy=None, workers: int = 1,
            year_start_hours_are_gap: bool = YEAR_START_HOURS_ARE_GAP) -> dict[str, Any]:
-    """Write the frozen threshold table, observed event lists and counts, then the manifest (last)."""
+    """Write the frozen threshold table, observed event lists, counts and basin attributes, then the
+    manifest (last). The slope file is required and pinned; the flashiness file is optional (it comes later
+    from the threshold session's observation-only step) but refuses unless pinned."""
     from .compact_selection import build_macro_region_map, load_selection_policy
 
+    if (flashiness_path is None) != (flashiness_sha256 is None):
+        raise WyRotationEventScoreError("the flashiness file and its sha256 go together: give both or neither")
+    if not slope_sha256:
+        raise WyRotationEventScoreError("the slope file needs its sha256")
     root = Path(project_root).resolve()
     out = Path(out_dir).resolve()
     if root not in out.parents:
@@ -682,6 +804,21 @@ def freeze(*, project_root, contract_path, data_dir, thresholds_path, thresholds
                           region_map=region_map)
     regions = region_names(region_map, thr["rows"])
     groups = group_members(thr["rows"], regions)
+    attr_values = {"area": {b: float(thr["rows"][b]["DRAIN_SQKM"]) for b in population},
+                   "slope": load_attribute(slope_path, expected_sha256=slope_sha256, column=slope_column,
+                                           population=population, label="slope")}
+    attr_values["flashiness"] = (load_attribute(flashiness_path, expected_sha256=flashiness_sha256,
+                                                column=flashiness_column, population=population,
+                                                label="flashiness")
+                                 if flashiness_path is not None else None)
+    attr_edges = {a: (attribute_bin_edges(v) if v is not None else None) for a, v in attr_values.items()}
+    attr_table = {b: {"STAID": b} for b in population}
+    for a, vals in attr_values.items():
+        for b in population:
+            v = None if vals is None else vals[b]
+            attr_table[b][a] = v
+            attr_table[b][f"{a}_bin"] = attribute_bin(v, attr_edges[a])
+    attr_missing = {a: (None if v is None else sum(1 for x in v.values() if x is None)) for a, v in attr_values.items()}
 
     basins = sorted(population)
     # also checks every cycle's sealing up front
@@ -720,6 +857,7 @@ def freeze(*, project_root, contract_path, data_dir, thresholds_path, thresholds
                   "water_year": int(c["info"]["assessment_wy"]), "period": PERIOD, "sealing": c["info"],
                   "grid_first_utc": str(np.datetime_as_string(c["grid_first"], unit="s")),
                   "n_grid_hours": c["n_hours"], "lead_hours": int(c["sealing"].lead_hours),
+                  "year_start_end_h": int(c["year_start_end"]),
                   "seq_length": SEQ_LENGTH, "history_mask": c["history"].info,
                   "no_finite_target": sorted(b for b, s in status.items() if s == STATUS_NO_FINITE_TARGET),
                   "area_excluded": sorted(b for b, s in status.items() if s == STATUS_AREA_EXCLUDED),
@@ -727,6 +865,7 @@ def freeze(*, project_root, contract_path, data_dir, thresholds_path, thresholds
         outputs[name] = sc._write_new(out / name, record)
     counts = observed_counts(per_cycle, groups)
     outputs[FROZEN_COUNTS_CSV] = sc._write_bytes_once(out / FROZEN_COUNTS_CSV, _counts_csv_bytes(counts))
+    outputs[FROZEN_ATTRIBUTES_CSV] = sc._write_bytes_once(out / FROZEN_ATTRIBUTES_CSV, _attributes_csv_bytes(attr_table))
     small = [{k: r[k] for k in ("line", "group", "cycle", "n_events")} for r in counts if r["below_min_events"]]
     manifest = {
         "schema": "flashnh_wy_rotation_event_freeze_manifest", "schema_version": 1,
@@ -737,7 +876,11 @@ def freeze(*, project_root, contract_path, data_dir, thresholds_path, thresholds
                    "selection_policy": {"path": str(policy_path), "sha256": sc.sha256_file(policy_path)},
                    "split_contract": {"path": str(contract_path), "contract_id": contract.get("contract_id"),
                                       "checksum_sha256": contract["checksum_sha256"]},
-                   "data_dir": str(Path(data_dir).resolve()), "gap_timestamps_sha256": ctx.gap_sha256},
+                   "data_dir": str(Path(data_dir).resolve()), "gap_timestamps_sha256": ctx.gap_sha256,
+                   "slope": {"path": str(slope_path), "sha256": slope_sha256.lower(), "column": slope_column},
+                   "flashiness": (None if flashiness_path is None else
+                                  {"path": str(flashiness_path), "sha256": flashiness_sha256.lower(),
+                                   "column": flashiness_column})},
         "population": {"n_basins": len(population), "sha256": wa.population_sha256(population)},
         "constants": {"floor_mm_h": thr["floor_mm_h"], "merge_gap_h": MERGE_GAP_H, "match_tau_h": MATCH_TAU_H,
                       "min_duration_h": MIN_DURATION_H, "gap_run_min_h": GAP_RUN_MIN_H,
@@ -745,7 +888,14 @@ def freeze(*, project_root, contract_path, data_dir, thresholds_path, thresholds
                       "obs_grid_rtol": OBS_GRID_RTOL, "match_before_gap_drop": True,
                       "min_events_per_cell": MIN_EVENTS_PER_CELL,
                       "min_usable_years": MIN_USABLE_YEARS, "snow_fraction_min": SNOW_FRACTION_MIN,
-                      "seq_length": SEQ_LENGTH, "target": sc.TARGET, "period": PERIOD, "lines": list(LINES)},
+                      "seq_length": SEQ_LENGTH, "target": sc.TARGET, "period": PERIOD, "lines": list(LINES),
+                      "min_hits_timing": MIN_HITS_TIMING, "min_hits_basin_attribute": MIN_HITS_BASIN_ATTRIBUTE,
+                      "min_hits_basin_attribute_cycle": MIN_HITS_BASIN_ATTRIBUTE_CYCLE,
+                      "min_basins_attribute": MIN_BASINS_ATTRIBUTE,
+                      "attribute_bin_quantiles": list(ATTRIBUTE_BIN_QUANTILES),
+                      "attribute_bin_edges": attr_edges, "official_attributes": list(OFFICIAL_ATTRIBUTES),
+                      "area_source": "basin_meta DRAIN_SQKM (km2)"},
+        "attribute_n_missing": attr_missing,
         "regions": regions, "status_counts_per_cycle": status_counts, "threshold_counts": thr["counts"],
         "small_cells": small, "n_small_cells": len(small), "n_cells": len(counts),
         "outputs": outputs,
@@ -1047,20 +1197,295 @@ def _lag_summary(x: np.ndarray) -> dict[str, Any]:
             "share_early": float(np.mean(x < 0))}
 
 
-def timing_summary(hits: np.ndarray, misses: np.ndarray) -> dict[str, Any]:
+def timing_summary(hits: np.ndarray, misses: np.ndarray, counts_only_reason: Optional[str] = None) -> dict[str, Any]:
     """Per-model timing of one cell. ``hits``: rows (cycle index, basin pos, peak lag, crossing lag, slack,
-    flat top, multi pulse); ``misses``: rows (cycle index, basin pos, near offset or NaN)."""
+    flat top, multi pulse); ``misses``: rows (cycle index, basin pos, near offset or NaN). With a
+    ``counts_only_reason`` (a small cell), only the counts are reported."""
     n = int(hits.shape[0])
     off = misses[:, 2] if misses.size else np.empty(0)
     near = off[np.isfinite(off) & (np.abs(off) <= NEAR_MISS_WINDOW_H)]
-    return {"n_hits": n, f"below_{MIN_HITS_TIMING}_hits": n < MIN_HITS_TIMING,
-            "peak_lag_h": _lag_summary(hits[:, 2] if n else np.empty(0)),
-            "crossing_lag_h": _lag_summary(hits[:, 3] if n else np.empty(0)),
-            "share_near_bound": float(np.mean(hits[:, 4] <= NEAR_BOUND_SLACK_H)) if n else None,
-            "share_obs_flat_top": float(np.mean(hits[:, 5])) if n else None,
-            "share_obs_multi_pulse": float(np.mean(hits[:, 6])) if n else None,
+    show = n > 0 and counts_only_reason is None
+    return {"n_hits": n, "counts_only": counts_only_reason is not None, "counts_only_reason": counts_only_reason,
+            "peak_lag_h": _lag_summary(hits[:, 2] if show else np.empty(0)),
+            "crossing_lag_h": _lag_summary(hits[:, 3] if show else np.empty(0)),
+            "share_near_bound": float(np.mean(hits[:, 4] <= NEAR_BOUND_SLACK_H)) if show else None,
+            "share_obs_flat_top": float(np.mean(hits[:, 5])) if show else None,
+            "share_obs_multi_pulse": float(np.mean(hits[:, 6])) if show else None,
             "n_misses": int(off.size), "n_near_miss_late": int(np.sum(near > 0)),
             "n_near_miss_early": int(np.sum(near < 0))}
+
+
+def timing_counts_only_reason(n_hits: int, n_per_cycle: Optional[Sequence[int]] = None,
+                              cycles: Optional[Sequence[int]] = None, what: str = "hits") -> Optional[str]:
+    """The timing small-cell rule (Omri, 2026-12-06; the CSI rule on hits): a cell under
+    :data:`MIN_HITS_TIMING` hits reports counts only; a pooled cell also when any cycle is under it."""
+    if n_hits < MIN_HITS_TIMING:
+        return f"fewer than {MIN_HITS_TIMING} {what}"
+    if n_per_cycle is not None:
+        small = [int(c) for c, n in zip(cycles, n_per_cycle) if n < MIN_HITS_TIMING]
+        if small:
+            return f"cycle(s) {small} hold fewer than {MIN_HITS_TIMING} {what}"
+    return None
+
+
+def weighted_median_bootstrap(values, pos, weights: np.ndarray) -> np.ndarray:
+    """Per resample, the median of the expanded sample in which item i appears ``weights[r, pos[i]]`` times
+    (a drawn basin brings all its items): the mean of the lower and upper middle values, the np.median
+    convention. NaN for a resample that draws none of the items' basins."""
+    v = np.asarray(values, dtype=np.float64)
+    order = np.argsort(v, kind="stable")
+    v = v[order]
+    p = np.asarray(pos, dtype=np.int64)[order]
+    out = np.full(weights.shape[0], np.nan)
+    if v.size == 0:
+        return out
+    for r in range(weights.shape[0]):
+        cs = np.cumsum(weights[r, p])
+        total = int(cs[-1])
+        if total == 0:
+            continue
+        lo = v[np.searchsorted(cs, (total - 1) // 2, side="right")]
+        hi = v[np.searchsorted(cs, total // 2, side="right")]
+        out[r] = 0.5 * (lo + hi)
+    return out
+
+
+def _interval(x: np.ndarray) -> dict[str, Any]:
+    ok = x[np.isfinite(x)]
+    return {"interval": [float(np.percentile(ok, q)) for q in wa.BOOT_PERCENTILES] if ok.size else None,
+            "n_undefined": int(x.size - ok.size)}
+
+
+def _paired_stats(d_abs: np.ndarray, d_sgn: np.ndarray, show: bool) -> dict[str, Any]:
+    return {"median_abs_difference": float(np.median(d_abs)) if show else None,
+            "median_signed_difference": float(np.median(d_sgn)) if show else None,
+            "n_candidate_closer": int(np.sum(d_abs < 0)), "n_same": int(np.sum(d_abs == 0)),
+            "n_candidate_further": int(np.sum(d_abs > 0))}
+
+
+def paired_timing_comparison(ref_hits, cand_hits, *, cycles: Sequence[int], mask, weights: np.ndarray) -> dict:
+    """Timing of a candidate model against a reference model on their common hits (Omri, 2026-12-06, timing
+    addendum item 4). Generic: any two models scored against the same frozen manifest. ``ref_hits`` /
+    ``cand_hits``: rows (cycle index, basin pos, frozen observed event number, peak lag, crossing lag); a
+    common hit is an observed event both hit. Per common hit, the difference in absolute lag
+    |candidate| - |reference| (negative = the candidate is closer to the observed timing) and the signed
+    difference candidate - reference. Per cycle and pooled: the medians and the closer / same / further
+    counts; counts only under :data:`MIN_HITS_TIMING` common hits (pooled: also when any cycle is under it).
+    Pooled: the basin bootstrap (same weights as the CSI interval) of both peak medians, and k-of-5 of the
+    absolute peak difference (sign agreement with the pooled value, and cycles with the candidate closer)."""
+    m = np.asarray(mask, dtype=bool)
+    ref = {(int(r[0]), int(r[1]), int(r[2])): (float(r[3]), float(r[4])) for r in ref_hits if m[int(r[1])]}
+    cand = {(int(r[0]), int(r[1]), int(r[2])): (float(r[3]), float(r[4])) for r in cand_hits if m[int(r[1])]}
+    keys = sorted(set(ref) & set(cand))
+    a = np.array([(k[0], k[1], cand[k][0], ref[k][0], cand[k][1], ref[k][1]) for k in keys],
+                 dtype=np.float64).reshape(-1, 6)
+    ci, pos = a[:, 0].astype(np.int64), a[:, 1].astype(np.int64)
+    pk_abs, pk_sgn = np.abs(a[:, 2]) - np.abs(a[:, 3]), a[:, 2] - a[:, 3]
+    cr_abs, cr_sgn = np.abs(a[:, 4]) - np.abs(a[:, 5]), a[:, 4] - a[:, 5]
+
+    def n_in(d, i):
+        return sum(1 for k in d if k[0] == i)
+
+    def cell(sel, reason, n_ref, n_cand):
+        show = reason is None
+        return {"n_common_hits": int(sel.sum()), "n_ref_hits": int(n_ref), "n_cand_hits": int(n_cand),
+                "counts_only": not show, "counts_only_reason": reason,
+                "peak_lag_h": _paired_stats(pk_abs[sel], pk_sgn[sel], show),
+                "crossing_lag_h": _paired_stats(cr_abs[sel], cr_sgn[sel], show)}
+
+    per_cycle = {}
+    n_cyc = []
+    for i, c in enumerate(cycles):
+        sel = ci == i
+        n_cyc.append(int(sel.sum()))
+        per_cycle[str(c)] = {"water_year": int(wa.assessment_wy(c)),
+                             **cell(sel, timing_counts_only_reason(int(sel.sum()), what="common hits"),
+                                    n_in(ref, i), n_in(cand, i))}
+    reason = timing_counts_only_reason(len(keys), n_cyc, cycles, what="common hits")
+    pooled = cell(np.ones(len(keys), dtype=bool), reason, len(ref), len(cand))
+    pd_ = pooled["peak_lag_h"]["median_abs_difference"]
+    ds = [v["peak_lag_h"]["median_abs_difference"] for v in per_cycle.values()
+          if v["peak_lag_h"]["median_abs_difference"] is not None]
+    k5 = {"k_sign_agrees_with_pooled": None if pd_ is None else int(sum(np.sign(d) == np.sign(pd_) for d in ds)),
+          "k_candidate_closer": None if pd_ is None else int(sum(d < 0 for d in ds)),
+          "n_cycles_with_value": len(ds)}
+    boot = None
+    if reason is None:
+        boot = {"median_abs_difference": _interval(weighted_median_bootstrap(pk_abs, pos, weights)),
+                "median_signed_difference": _interval(weighted_median_bootstrap(pk_sgn, pos, weights))}
+    return {"pooled": pooled, "per_cycle": per_cycle, "k5_peak_abs": k5, "bootstrap_peak": boot}
+
+
+def basin_median_lags(rows: np.ndarray, n_basins: int, min_hits: int) -> tuple[np.ndarray, np.ndarray]:
+    """Per population basin: the number of hits and the median of their peak lags (NaN under ``min_hits``).
+    ``rows``: (basin pos, peak lag)."""
+    n = np.zeros(n_basins, dtype=np.int64)
+    med = np.full(n_basins, np.nan)
+    if rows.size == 0:
+        return n, med
+    p = rows[:, 0].astype(np.int64)
+    order = np.argsort(p, kind="stable")
+    p, v = p[order], rows[order, 1]
+    starts = np.flatnonzero(np.r_[True, np.diff(p) > 0])
+    ends = np.r_[starts[1:], p.size]
+    for a, b in zip(starts, ends):
+        n[p[a]] = b - a
+        if b - a >= min_hits:
+            med[p[a]] = float(np.median(v[a:b]))
+    return n, med
+
+
+def _weighted_spearman_inv(ix: np.ndarray, iy: np.ndarray, w: np.ndarray) -> float:
+    w = np.asarray(w, dtype=np.float64)
+    total = w.sum()
+    if total < 2:
+        return math.nan
+
+    def ranks(inv):
+        wu = np.bincount(inv, weights=w)
+        r = np.cumsum(wu) - wu + (wu + 1.0) / 2.0   # average rank of each distinct value in the expanded sample
+        return r[inv]
+    rx, ry = ranks(ix), ranks(iy)
+    mx, my = (w * rx).sum() / total, (w * ry).sum() / total
+    vx, vy = (w * (rx - mx) ** 2).sum(), (w * (ry - my) ** 2).sum()
+    if vx <= 0 or vy <= 0:
+        return math.nan
+    return float((w * (rx - mx) * (ry - my)).sum() / math.sqrt(vx * vy))
+
+
+def weighted_spearman(x, y, w=None) -> float:
+    """Spearman correlation of the sample in which item i appears ``w[i]`` times (average ranks for ties;
+    equal to ``scipy.stats.spearmanr`` on the repeated sample). NaN when undefined."""
+    x, y = np.asarray(x, dtype=np.float64), np.asarray(y, dtype=np.float64)
+    w = np.ones(x.size) if w is None else np.asarray(w)
+    _, ix = np.unique(x, return_inverse=True)
+    _, iy = np.unique(y, return_inverse=True)
+    return _weighted_spearman_inv(ix.ravel(), iy.ravel(), w)
+
+
+def attribute_lag_summary(rows: np.ndarray, attr: np.ndarray, bins: np.ndarray, edges: Optional[Sequence[float]], *,
+                          cycles: Sequence[int], weights: np.ndarray) -> tuple[dict[str, Any], np.ndarray]:
+    """Basin attribute against the per-basin median signed peak lag (national; descriptive). ``rows``:
+    (cycle index, basin pos, peak lag) of one model and line; ``attr``: per population basin, NaN without a
+    value; ``bins``: per basin 0-4, -1 without a value. Pooled: basins with >= MIN_HITS_BASIN_ATTRIBUTE hits
+    over the cycles; Spearman with the basin bootstrap; per cycle, basins with >=
+    MIN_HITS_BASIN_ATTRIBUTE_CYCLE hits in that cycle; k-of-5 over the cycles with >= MIN_BASINS_ATTRIBUTE
+    basins; per bin, median and IQR of the basin medians. Cells under MIN_BASINS_ATTRIBUTE basins report
+    counts only. Also returns the pooled per-basin medians (for the figure)."""
+    nb = attr.size
+    has = np.isfinite(attr)
+    _, med = basin_median_lags(rows[:, 1:3] if rows.size else rows.reshape(0, 2), nb, MIN_HITS_BASIN_ATTRIBUTE)
+    use = np.isfinite(med) & has
+
+    def reason_for(n):
+        return None if n >= MIN_BASINS_ATTRIBUTE else f"fewer than {MIN_BASINS_ATTRIBUTE} basins"
+    n_use = int(use.sum())
+    reason = reason_for(n_use)
+    rho = boot = None
+    if reason is None:
+        _, ix = np.unique(attr[use], return_inverse=True)
+        _, iy = np.unique(med[use], return_inverse=True)
+        ix, iy = ix.ravel(), iy.ravel()
+        rho = _weighted_spearman_inv(ix, iy, np.ones(n_use))
+        sub = weights[:, use]
+        boot = _interval(np.array([_weighted_spearman_inv(ix, iy, sub[r]) for r in range(sub.shape[0])]))
+        rho = None if math.isnan(rho) else rho
+    per_cycle = {}
+    for i, c in enumerate(cycles):
+        r_c = rows[rows[:, 0] == i] if rows.size else rows
+        _, mc = basin_median_lags(r_c[:, 1:3] if r_c.size else r_c.reshape(0, 2), nb, MIN_HITS_BASIN_ATTRIBUTE_CYCLE)
+        u = np.isfinite(mc) & has
+        why = reason_for(int(u.sum()))
+        val = None
+        if why is None:
+            val = weighted_spearman(attr[u], mc[u])
+            val = None if math.isnan(val) else val
+        per_cycle[str(c)] = {"water_year": int(wa.assessment_wy(c)), "n_basins": int(u.sum()),
+                             "counts_only_reason": why, "spearman": val}
+    ds = [v["spearman"] for v in per_cycle.values() if v["spearman"] is not None]
+    k5 = {"k_sign_agrees_with_pooled": None if rho is None else int(sum(np.sign(d) == np.sign(rho) for d in ds)),
+          "n_cycles_with_value": len(ds)}
+    bin_rows = []
+    n_bins = 0 if edges is None else len(edges) + 1
+    for j in range(n_bins):
+        sel = use & (bins == j)
+        n = int(sel.sum())
+        why = reason_for(n)
+        q = None if why is not None else {f"q{x}": float(np.percentile(med[sel], x)) for x in (25, 50, 75)}
+        bin_rows.append({"bin": j, "lower": None if j == 0 else float(edges[j - 1]),
+                         "upper": None if j == n_bins - 1 else float(edges[j]), "n_basins": n,
+                         "counts_only_reason": why, "median_lag_quantiles": q})
+    summary = {"n_basins": n_use, "n_basins_without_value": int((np.isfinite(med) & ~has).sum()),
+               "counts_only_reason": reason, "spearman": rho, "bootstrap": boot, "per_cycle": per_cycle,
+               "k5": k5, "bins": bin_rows}
+    return summary, med
+
+
+def _attribute_figure(panels: Sequence[tuple], *, x_label: str, log_x: bool, edges: Optional[Sequence[float]]) -> bytes:
+    """Two panels (reference, candidate): each basin's median peak lag against the attribute, with the bin
+    medians and IQRs where a bin holds enough basins. PNG bytes without a timestamp (deterministic)."""
+    import io
+
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+    from matplotlib.ticker import NullFormatter
+
+    fig = Figure(figsize=(10, 4.2), dpi=120)
+    FigureCanvasAgg(fig)
+    axes = fig.subplots(1, len(panels), sharey=True, squeeze=False)[0]
+    for ax, (title, x, y, bins_sum) in zip(axes, panels):
+        ok = np.isfinite(x) & np.isfinite(y)
+        if log_x:
+            ok &= x > 0
+        for e in (edges or []):
+            ax.axvline(e, color="#d9d9d9", lw=0.8, zorder=0)
+        ax.axhline(0.0, color="#555555", lw=0.9, zorder=1)
+        ax.axhline(6.0, color="#555555", lw=0.8, ls=":", zorder=1)
+        ax.scatter(x[ok], y[ok], s=7, color="#9aa0a6", alpha=0.55, linewidths=0, zorder=2, label="basin median")
+        for b in bins_sum:
+            q = b["median_lag_quantiles"]
+            if q is None:
+                continue
+            lo = -math.inf if b["lower"] is None else b["lower"]
+            hi = math.inf if b["upper"] is None else b["upper"]
+            inb = ok & (x >= lo) & (x < hi)
+            if not inb.any():
+                continue
+            xm = float(np.median(x[inb]))
+            ax.errorbar([xm], [q["q50"]], yerr=[[q["q50"] - q["q25"]], [q["q75"] - q["q50"]]], fmt="o",
+                        color="#1f5fa8", ms=6, lw=1.6, capsize=3, zorder=3)
+        if log_x:
+            ax.set_xscale("log")
+            ax.xaxis.set_minor_formatter(NullFormatter())   # minor labels collide on a wide range
+        ax.set_title(title, fontsize=10)
+        ax.set_xlabel(x_label)
+        ax.grid(True, axis="y", color="#eeeeee", lw=0.6)
+        ax.set_axisbelow(True)
+        for side in ("top", "right"):
+            ax.spines[side].set_visible(False)
+    axes[0].set_ylabel("basin median peak lag (h, + = late)")
+    fig.text(0.5, 0.01, "grey: one basin (median over >= 3 hits); blue: bin median and IQR of the basin "
+             "medians (bins with >= 30 basins); vertical lines: bin edges; dotted: +6 h (persistence timing)",
+             ha="center", va="bottom", fontsize=7.5, color="#333333")
+    fig.tight_layout(rect=(0, 0.05, 1, 1))
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", metadata={"Software": None})
+    return buf.getvalue()
+
+
+def _read_frozen_attributes(frozen: Mapping[str, Any], population: Sequence[str]):
+    import pandas as pd
+
+    path = Path(frozen["dir"]) / FROZEN_ATTRIBUTES_CSV
+    if FROZEN_ATTRIBUTES_CSV not in frozen["manifest"]["outputs"]:
+        raise WyRotationEventScoreError("the frozen manifest has no basin attribute file")
+    df = pd.read_csv(path, dtype={"STAID": str}).set_index("STAID")
+    if sorted(df.index) != list(population):
+        raise WyRotationEventScoreError("the frozen basin attributes are not the frozen population")
+    df = df.loc[list(population)]
+    vals = {a: pd.to_numeric(df[a], errors="coerce").to_numpy(dtype=np.float64) for a in ATTRIBUTES}
+    bins = {a: pd.to_numeric(df[f"{a}_bin"], errors="coerce").fillna(-1).to_numpy(dtype=np.int64) for a in ATTRIBUTES}
+    return vals, bins
 
 
 def compare(*, frozen_dir, frozen_manifest_sha256: str, score_paths: Sequence, out_dir,
@@ -1127,7 +1552,7 @@ def compare(*, frozen_dir, frozen_manifest_sha256: str, score_paths: Sequence, o
             ex = extras.setdefault(role, {line: {"rel_peak_error": [], "peak_time_error_h": [], "miss_ratio": [],
                                                  "fa_ratio": []} for line in LINES})
             gc = gap_counts.setdefault(role, {line: {} for line in LINES})
-            tm = timing.setdefault(role, {line: {"hits": [], "misses": []} for line in LINES})
+            tm = timing.setdefault(role, {line: {"hits": [], "misses": [], "lags": []} for line in LINES})
             for b, lines in ev["per_basin"].items():
                 for line in LINES:
                     v = lines.get(line)
@@ -1146,6 +1571,7 @@ def compare(*, frozen_dir, frozen_manifest_sha256: str, score_paths: Sequence, o
                         raise WyRotationEventScoreError(f"cycle {c} {role} basin {b} {line}: one record per hit "
                                                         "and one near-miss offset per miss are required")
                     tm[line]["hits"] += [(ci, pos[b], h[3], h[4], h[5], bool(h[6]), bool(h[7])) for h in v["hits"]]
+                    tm[line]["lags"] += [(ci, pos[b], int(h[0]), h[3], h[4]) for h in v["hits"]]
                     tm[line]["misses"] += [(ci, pos[b], np.nan if x is None else x) for x in v["miss_near_offset_h"]]
                     g = gc[line].setdefault(str(c), {k: 0 for k in GAP_COUNT_KEYS})
                     for k in GAP_COUNT_KEYS:
@@ -1244,20 +1670,67 @@ def compare(*, frozen_dir, frozen_manifest_sha256: str, score_paths: Sequence, o
             for g, gm in in_group.items():
                 hg = H[gm[H[:, 1].astype(np.int64)]] if H.size else H
                 mg = M[gm[M[:, 1].astype(np.int64)]] if M.size else M
-                per = {str(c): timing_summary(hg[hg[:, 0] == ci], mg[mg[:, 0] == ci]) for ci, c in enumerate(cycles)}
-                timing_out[role][line][g] = {"pooled": timing_summary(hg, mg), "per_cycle": per}
+                n_cyc_h = [int(np.sum(hg[:, 0] == ci)) for ci in range(len(cycles))]
+                per = {str(c): timing_summary(hg[hg[:, 0] == ci], mg[mg[:, 0] == ci],
+                                              timing_counts_only_reason(n_cyc_h[ci]))
+                       for ci, c in enumerate(cycles)}
+                timing_out[role][line][g] = {"pooled": timing_summary(
+                    hg, mg, timing_counts_only_reason(int(hg.shape[0]), n_cyc_h, cycles)), "per_cycle": per}
+    timing_cmp = {}
+    for cname, cdef in wa.COMPARISONS.items():
+        ref_role, cand_role = cdef["base"], cdef["arm"]
+        entry = {"reference": ref_role, "candidate": cand_role, "kind": cdef["kind"], "lines": {}}
+        for line in LINES:
+            entry["lines"][line] = {g: paired_timing_comparison(timing[ref_role][line]["lags"],
+                                                                timing[cand_role][line]["lags"], cycles=cycles,
+                                                                mask=gm, weights=weights)
+                                    for g, gm in in_group.items()}
+        timing_cmp[cname] = entry
+    attr_vals, attr_bins = _read_frozen_attributes(frozen, population)
+    edges_all = frozen["manifest"]["constants"]["attribute_bin_edges"]
+    attributes_out = {}
+    basin_meds: dict[tuple, np.ndarray] = {}
+    for role in sorted(timing):
+        attributes_out[role] = {}
+        for line in LINES:
+            H = np.array(timing[role][line]["hits"], dtype=np.float64).reshape(-1, 7)
+            rows3 = H[:, :3]
+            attributes_out[role][line] = {}
+            for a in ATTRIBUTES:
+                if edges_all.get(a) is None:
+                    attributes_out[role][line][a] = None
+                    continue
+                summ, med = attribute_lag_summary(rows3, attr_vals[a], attr_bins[a], edges_all[a], cycles=cycles,
+                                                  weights=weights)
+                attributes_out[role][line][a] = {"official": a in OFFICIAL_ATTRIBUTES, **summ}
+                basin_meds[(role, line, a)] = med
+    figures = {}
+    fdef = wa.COMPARISONS[FIGURE_COMPARISON]
+    labels = {"area": "drainage area (km2, log scale)", "slope": "mean basin slope (input column, see manifest)",
+              "flashiness": "Richards-Baker flashiness index"}
+    for a in ATTRIBUTES:
+        if edges_all.get(a) is None:
+            continue
+        panels = [(f"{tag}: {role} ({FIGURE_LINE})", attr_vals[a], basin_meds[(role, FIGURE_LINE, a)],
+                   attributes_out[role][FIGURE_LINE][a]["bins"])
+                  for tag, role in (("reference", fdef["base"]), ("candidate", fdef["arm"]))]
+        name = FIGURE_TEMPLATE.format(attribute=a, comparison=FIGURE_COMPARISON, line=FIGURE_LINE)
+        figures[name] = sc._write_bytes_once(Path(out_dir) / name, _attribute_figure(
+            panels, x_label=labels[a], log_x=(a == "area"), edges=edges_all[a]))
     obs_counts = {}
     for c in cycles:
         fb = frozen_cycles[c]["basins"]
         for line in LINES:
             for g, mem in groups.items():
-                n_k = n_d = 0
+                n_k = n_d = n_y = 0
                 for b in mem:
                     e = fb.get(b)
                     if e and e["status"] == STATUS_SCORED and e["lines"].get(line):
                         n_k += int(e["lines"][line]["n_kept"])
                         n_d += int(e["lines"][line]["n_dropped"])
-                obs_counts.setdefault(line, {}).setdefault(g, {})[str(c)] = {"kept": n_k, "dropped_gap": n_d}
+                        n_y += int(e["lines"][line]["n_dropped_year_start"])
+                obs_counts.setdefault(line, {}).setdefault(g, {})[str(c)] = {"kept": n_k, "dropped_gap": n_d,
+                                                                            "dropped_year_start": n_y}
     record = {
         "schema": "flashnh_wy_rotation_event_comparison", "schema_version": 1,
         "event_scores_version": EVENT_SCORES_VERSION, "module_sha256": sc.sha256_file(__file__),
@@ -1297,14 +1770,37 @@ def compare(*, frozen_dir, frozen_manifest_sha256: str, score_paths: Sequence, o
                       "miss, the nearest unmatched predicted event not touching a gap, counted when its peak "
                       f"is within {NEAR_MISS_WINDOW_H} h, late or early (descriptive; it may be a genuine false "
                       "alarm). Checks: shares of hits whose observed peak is a flat top (more than one hour at "
-                      "the maximum) and whose observed event merged several pulses. Per model, no comparison "
-                      "and no suppression: the timing comparison basis and a small-cell rule for lags are open "
-                      f"(cells under {MIN_HITS_TIMING} hits are flagged only)"},
+                      "the maximum) and whose observed event merged several pulses. A cell with fewer than "
+                      f"{MIN_HITS_TIMING} hits reports counts only; a pooled cell also when any cycle is under "
+                      f"{MIN_HITS_TIMING}",
+            "timing_comparison": "reference against candidate on their common hits (observed events both models hit, "
+                                 "keyed by the frozen observed event number); per common hit |candidate lag| - "
+                                 "|reference lag| (negative = the candidate is closer to the observed timing; the "
+                                 "main number is its median for the peak lag) and candidate - reference (signed). "
+                                 f"Counts only under {MIN_HITS_TIMING} common hits (pooled: also when any cycle is "
+                                 "under it). Pooled: the CSI basin bootstrap of both peak medians (median of the "
+                                 "expanded resample); k-of-5 of the absolute peak difference: cycles agreeing in sign "
+                                 "with the pooled value, and cycles with the candidate closer (negative median). "
+                                 "Generic over any two models scored against the same frozen manifest. Common hits "
+                                 "leave out the floods only one model caught: read beside recall and CSI",
+            "attributes": f"national, per model and line: each basin's median signed peak lag over its hits pooled "
+                          f"over the cycles (basins with >= {MIN_HITS_BASIN_ATTRIBUTE} hits; per cycle, >= "
+                          f"{MIN_HITS_BASIN_ATTRIBUTE_CYCLE}); Spearman (average ranks) with the basin bootstrap; "
+                          f"k-of-5 over the cycles with >= {MIN_BASINS_ATTRIBUTE} basins; bins fixed at the freeze "
+                          "(development-basin quintiles); cells under "
+                          f"{MIN_BASINS_ATTRIBUTE} basins report counts only. Area is official and descriptive; "
+                          "slope and flashiness are interpretation; basins without a value are counted and left out",
+            "year_start": "the first lead hours of each water year and WY2021's Oct 1-13 are gap hours (Omri, "
+                          "2026-12-06); dropped_year_start counts the observed events the year-start gaps alone "
+                          "removed (a subset of dropped_gap)"},
         "comparisons": comparisons, "absolute_rates": absolute, "observed_event_counts": obs_counts,
         "gap_counts": {r: {l: dict(sorted(v.items())) for l, v in d.items()} for r, d in sorted(gap_counts.items())},
         "hit_errors": hit_errors, "near_threshold": near, "timing": timing_out,
-        "timing_comparison": {"status": "not implemented: the comparison basis is open (timing addendum item "
-                                        "4); hits carry the frozen observed event number for common hits"},
+        "timing_comparison": timing_cmp, "attributes": attributes_out,
+        "attribute_inputs": {"slope": frozen["manifest"]["inputs"].get("slope"),
+                             "flashiness": frozen["manifest"]["inputs"].get("flashiness"),
+                             "bin_edges": edges_all},
+        "figures": figures,
     }
     out = Path(out_dir)
     sha = sc._write_new(out / COMPARISON_JSON, record)
@@ -1335,6 +1831,87 @@ def _shares_text(lag: Mapping[str, Any]) -> str:
     if lag["quantiles"] is None:
         return "-"
     return f"{lag['share_late']:.2f} / {lag['share_on_time']:.2f} / {lag['share_early']:.2f}"
+
+
+def _ci_text(b: Optional[Mapping[str, Any]], nd: int = 1) -> str:
+    if b is None or b["interval"] is None:
+        return "-"
+    lo, hi = b["interval"]
+    return f"[{lo:+.{nd}f}, {hi:+.{nd}f}]"
+
+
+def _timing_comparison_md(record: Mapping[str, Any], line: str) -> list[str]:
+    out = ["", "### Timing on common hits, national, pooled over five cycles (candidate minus reference, hours)", "",
+           "Common hits: observed events both models hit. Main number: median of |candidate peak lag| - "
+           "|reference peak lag| (negative = the candidate's peak is closer to the observed peak); signed "
+           f"difference beside it. Counts only below {MIN_HITS_TIMING} common hits (pooled: also when any cycle is "
+           "below it). Common hits leave out the floods only one model caught.", "",
+           "| comparison | candidate vs reference | common hits | median diff abs peak lag | 95% | k closer | "
+           "k sign | median diff signed peak lag | 95% | closer / same / further | median diff abs crossing lag |",
+           "|---|---|---|---|---|---|---|---|---|---|---|"]
+    for cname, e in record["timing_comparison"].items():
+        g = e["lines"][line]["national"]
+        p, k, b = g["pooled"], g["k5_peak_abs"], g["bootstrap_peak"]
+        pk, cr = p["peak_lag_h"], p["crossing_lag_h"]
+        cnt = f"{pk['n_candidate_closer']} / {pk['n_same']} / {pk['n_candidate_further']}"
+        if p["counts_only"]:
+            out.append(f"| {cname} | {e['candidate']} vs {e['reference']} | {p['n_common_hits']} | counts only | - | - "
+                       f"| - | - | - | {cnt} | - |")
+            continue
+        kk = "-" if k["k_candidate_closer"] is None else f"{k['k_candidate_closer']}/{k['n_cycles_with_value']}"
+        ks = "-" if k["k_sign_agrees_with_pooled"] is None else f"{k['k_sign_agrees_with_pooled']}/{k['n_cycles_with_value']}"
+        out.append(f"| {cname} | {e['candidate']} vs {e['reference']} | {p['n_common_hits']} | "
+                   f"{_f(pk['median_abs_difference'], 1)} | {_ci_text(b['median_abs_difference'])} | {kk} | {ks} | "
+                   f"{_f(pk['median_signed_difference'], 1)} | {_ci_text(b['median_signed_difference'])} | {cnt} | "
+                   f"{_f(cr['median_abs_difference'], 1)} |")
+    return out
+
+
+def _attribute_rows(record: Mapping[str, Any], line: str, attr: str, roles: Sequence[str]) -> list[str]:
+    out = ["| role | basins | Spearman | 95% | k |", "|---|---|---|---|---|"]
+    for role in roles:
+        s = record["attributes"][role][line][attr]
+        if s["counts_only_reason"] is not None:
+            out.append(f"| {role} | {s['n_basins']} | counts only | - | - |")
+            continue
+        k = s["k5"]
+        kt = "-" if k["k_sign_agrees_with_pooled"] is None else f"{k['k_sign_agrees_with_pooled']}/{k['n_cycles_with_value']}"
+        out.append(f"| {role} | {s['n_basins']} | {_f(s['spearman'], 2)} | {_ci_text(s['bootstrap'], 2)} | {kt} |")
+    return out
+
+
+def _attribute_md(record: Mapping[str, Any], line: str) -> list[str]:
+    cdef = record["timing_comparison"][FIGURE_COMPARISON]
+    roles = [cdef["reference"], cdef["candidate"]]
+    out = ["", f"### Peak lag and basin area (official, descriptive): {FIGURE_COMPARISON} reference and candidate", "",
+           f"Per basin: median signed peak lag over its hits pooled over the five cycles (basins with >= "
+           f"{MIN_HITS_BASIN_ATTRIBUTE} hits). Spearman with a basin-bootstrap 95% interval; k = cycles (of those "
+           f"with >= {MIN_BASINS_ATTRIBUTE} basins) agreeing in sign. Bins: development-basin area quintiles fixed "
+           f"at the freeze; counts only below {MIN_BASINS_ATTRIBUTE} basins.", ""]
+    out += _attribute_rows(record, line, "area", roles)
+    out += ["", "| area bin (km2) | ref basins | ref median [IQR] | cand basins | cand median [IQR] |",
+            "|---|---|---|---|---|"]
+    bins_r = record["attributes"][roles[0]][line]["area"]["bins"]
+    bins_c = record["attributes"][roles[1]][line]["area"]["bins"]
+
+    def q_text(b):
+        q = b["median_lag_quantiles"]
+        return "counts only" if q is None else f"{q['q50']:+.1f} [{q['q25']:+.1f}, {q['q75']:+.1f}]"
+    for br, bc in zip(bins_r, bins_c):
+        lo = "min" if br["lower"] is None else f"{br['lower']:.4g}"
+        hi = "max" if br["upper"] is None else f"{br['upper']:.4g}"
+        out.append(f"| {lo} - {hi} | {br['n_basins']} | {q_text(br)} | {bc['n_basins']} | {q_text(bc)} |")
+    if line == FIGURE_LINE:
+        name = FIGURE_TEMPLATE.format(attribute="area", comparison=FIGURE_COMPARISON, line=FIGURE_LINE)
+        out += ["", f"Figure: `{name}`."]
+    out += ["", f"### Peak lag, slope and flashiness (interpretation only): {FIGURE_COMPARISON} reference and candidate",
+            ""]
+    for attr in ("slope", "flashiness"):
+        if record["attributes"][roles[0]][line][attr] is None:
+            out += [f"{attr}: no pinned input file at the freeze.", ""]
+            continue
+        out += [f"{attr}:", ""] + _attribute_rows(record, line, attr, roles) + [""]
+    return out
 
 
 def render_markdown(record: Mapping[str, Any]) -> str:
@@ -1381,23 +1958,29 @@ def render_markdown(record: Mapping[str, Any]) -> str:
                 vals = [_cell_text(gr["per_cycle"][k]) for k in cyc] + [_cell_text(gr["pooled"])]
                 out.append(f"| {g} | " + " | ".join(vals) + " |")
         out += ["", "### Timing per model, national, pooled over five cycles (hours, positive = late)", "",
-                "Lags beyond about +-12 h cannot appear as hits; +6 h equals persistence timing. Per model "
-                "only: the model-vs-model timing comparison is not implemented (its basis is open).", "",
+                "Lags beyond about +-12 h cannot appear as hits; +6 h equals persistence timing. Counts only "
+                f"below {MIN_HITS_TIMING} hits (pooled: also when any cycle is below it).", "",
                 "| role | hits | peak lag median [IQR] | late / on time / early | crossing lag median [IQR] | "
                 f"near bound (<= {NEAR_BOUND_SLACK_H} h) | flat top | multi pulse | near misses late / early |",
                 "|---|---|---|---|---|---|---|---|---|"]
         for role, tl in record["timing"].items():
             t = tl[line]["national"]["pooled"]
             pk, cr = t["peak_lag_h"], t["crossing_lag_h"]
+            if t["counts_only"]:
+                out.append(f"| {role} | {t['n_hits']} | counts only | - | - | - | - | - | "
+                           f"{t['n_near_miss_late']} / {t['n_near_miss_early']} |")
+                continue
             out.append(f"| {role} | {t['n_hits']} | {_iqr_text(pk)} | {_shares_text(pk)} | {_iqr_text(cr)} | "
                        f"{_share(t['share_near_bound'])} | {_share(t['share_obs_flat_top'])} | "
                        f"{_share(t['share_obs_multi_pulse'])} | {t['n_near_miss_late']} / {t['n_near_miss_early']} |")
+        out += _timing_comparison_md(record, line)
+        out += _attribute_md(record, line)
         out += ["", "### Observed events per cycle (kept / dropped by the gap rule), national", ""]
         oc = record["observed_event_counts"][line]["national"]
-        out.append("| cycle | kept | dropped |")
-        out.append("|---|---|---|")
+        out.append("| cycle | kept | dropped by gaps | of which by year-start gaps |")
+        out.append("|---|---|---|---|")
         for c, v in oc.items():
-            out.append(f"| {c} | {v['kept']} | {v['dropped_gap']} |")
+            out.append(f"| {c} | {v['kept']} | {v['dropped_gap']} | {v['dropped_year_start']} |")
         out.append("")
     return "\n".join(out) + "\n"
 
@@ -1416,6 +1999,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     f.add_argument("--floor-mm-h", required=True, type=float)
     f.add_argument("--basin-meta", required=True)
     f.add_argument("--basin-meta-sha256", required=True)
+    f.add_argument("--slope", required=True, help="basin slope file (id column STAID or gauge_id), pinned")
+    f.add_argument("--slope-sha256", required=True)
+    f.add_argument("--slope-column", default=DEFAULT_SLOPE_COLUMN)
+    f.add_argument("--flashiness", default=None, help="optional; observation-only flashiness file, pinned")
+    f.add_argument("--flashiness-sha256", default=None)
+    f.add_argument("--flashiness-column", default=DEFAULT_FLASHINESS_COLUMN)
     f.add_argument("--selection-policy", default=None)
     f.add_argument("--out-dir", required=True)
     f.add_argument("--workers", type=int, default=1)
@@ -1440,7 +2029,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         r = freeze(project_root=a.project_root, contract_path=a.split_contract, data_dir=a.data_dir,
                    thresholds_path=a.thresholds, thresholds_sha256=a.thresholds_sha256, floor_mm_h=a.floor_mm_h,
                    basin_meta=a.basin_meta, basin_meta_sha256=a.basin_meta_sha256, out_dir=a.out_dir,
-                   selection_policy=a.selection_policy, workers=a.workers)
+                   slope_path=a.slope, slope_sha256=a.slope_sha256, slope_column=a.slope_column,
+                   flashiness_path=a.flashiness, flashiness_sha256=a.flashiness_sha256,
+                   flashiness_column=a.flashiness_column, selection_policy=a.selection_policy, workers=a.workers)
         print(json.dumps({"manifest_sha256": r["manifest_sha256"], "small_cells": r["manifest"]["n_small_cells"],
                           "status_counts": r["manifest"]["status_counts_per_cycle"]}, indent=1))
     elif a.cmd == "score":

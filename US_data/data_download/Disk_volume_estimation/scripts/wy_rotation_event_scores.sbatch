@@ -77,13 +77,25 @@ freeze)
     : "${THRESHOLDS_SHA:?set THRESHOLDS_SHA}"
     : "${BASIN_META:?set BASIN_META (basin_meta CSV: STAID, HUC02, DRAIN_SQKM, frac_snow)}"
     : "${BASIN_META_SHA:?set BASIN_META_SHA}"
+    : "${SLOPE:?set SLOPE (basin slope file, STAID or gauge_id)}"
+    : "${SLOPE_SHA:?set SLOPE_SHA}"
+    FLASH_ARGS=()
+    if [ -n "${FLASHINESS:-}" ] || [ -n "${FLASHINESS_SHA:-}" ]; then
+        { [ -n "${FLASHINESS:-}" ] && [ -n "${FLASHINESS_SHA:-}" ]; } \
+            || { echo "FLASHINESS and FLASHINESS_SHA go together" >&2; exit 1; }
+        echo "${FLASHINESS_SHA}  ${FLASHINESS}" | sha256sum -c - || { echo "flashiness file is not the pinned one" >&2; exit 1; }
+        FLASH_ARGS=(--flashiness "${FLASHINESS}" --flashiness-sha256 "${FLASHINESS_SHA}"
+                    --flashiness-column "${FLASHINESS_COLUMN:-rbi}")
+    fi
     [ ! -e "${FROZEN_DIR}/freeze_manifest.json" ] || { echo "${FROZEN_DIR} already frozen; written once" >&2; exit 1; }
     echo "${THRESHOLDS_SHA}  ${THRESHOLDS}" | sha256sum -c - || { echo "threshold file is not the pinned one" >&2; exit 1; }
     echo "${BASIN_META_SHA}  ${BASIN_META}" | sha256sum -c - || { echo "basin_meta is not the pinned one" >&2; exit 1; }
+    echo "${SLOPE_SHA}  ${SLOPE}" | sha256sum -c - || { echo "slope file is not the pinned one" >&2; exit 1; }
     "${PY[@]}" freeze --project-root "${REPO_WORKDIR}" --split-contract "${SPLIT_CONTRACT}" \
         --data-dir "${DATA_DIR}" --thresholds "${THRESHOLDS}" --thresholds-sha256 "${THRESHOLDS_SHA}" \
         --floor-mm-h "${FLOOR_MM_H}" --basin-meta "${BASIN_META}" --basin-meta-sha256 "${BASIN_META_SHA}" \
-        --out-dir "${FROZEN_DIR}" --workers "${SLURM_CPUS_PER_TASK:-8}"
+        --slope "${SLOPE}" --slope-sha256 "${SLOPE_SHA}" --slope-column "${SLOPE_COLUMN:-SLOPE_PCT}" \
+        ${FLASH_ARGS[@]+"${FLASH_ARGS[@]}"} --out-dir "${FROZEN_DIR}" --workers "${SLURM_CPUS_PER_TASK:-8}"
     sha256sum "${FROZEN_DIR}"/*
     ;;
 score)
