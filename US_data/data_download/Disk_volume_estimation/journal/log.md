@@ -2,6 +2,13 @@
 
 Format: date, 3-5 lines (did / output links / tomorrow). Written by `/eod`.
 
+## 2026-12-06 (Sun)
+- Sealed sets decided: WY2026 (2,307 development basins) and the 250 held-out basins are each opened once per stage with one frozen procedure, never pooled; California stays sealed. Two-tier freeze: tier 1 locked before opening (scoring commit + five-file list, threshold, metrics, event rule with lags, C1-C4, headline tables); tier 2 extras allowed later, labelled. Openings recorded in a receipt and `docs/sealed_openings_ledger.tsv`. Code: 865124b, 98db944, 11d4caa, b4f0a37, 90329f7, c3788eb, 053f3f5 (reader fix).
+- Event scores: peak lag (headline) and crossing lag added, censoring shown; common-hit comparison for both lags (bootstrap, k-of-5, 30-hit minimum); area official, slope/flashiness for interpretation; six open choices accepted; review fixes F1-F5. Code: 606b45f, d168ea5, 454489c, 6e440a1, cb6d84c, ae9aefb, 1ed1607, f73cfac.
+- Threshold: development-site fetch running on h2o since 08:21 UTC (bf777be, free API key, ~900 requests/h, done ~11-12 Dec); held-out fetch ready (b4913fd), not launched; RBI definition approved. Flood-scoring page updated. Decision-log entries 2026-12-06 (three). All commits local, not pushed.
+- Waiting on Omri: the two reviews (sealed opening mode; event-score F1/F3), the design of the sealed event-score entry, the go for the held-out fetch.
+- Tomorrow (Mon 12-07): the two reviews, then the sealed event-score entry design; check the h2o fetch. Scheduled: errand 17:00-17:30, busy from 18:30.
+
 ## 2026-12-03 (Thu)
 - Flood threshold for event scores decided: each basin's own 2-year flood (main) and 5-year flood (secondary) from its hourly USGS record, at least 15 usable years, one observed threshold for observed and predicted flow, dry-basin floor set after the fetch. Addendum: the old USGS service is slowed (≈60 s per station-year), so a new reader for the new API is used, on condition the outcome is identical (checks 2a/2b running on h2o, nothing fetched yet). Work: `.scratch_local/threshold_calibration_20261203/`.
 - Event-score design decided, question by question (Q1-Q10; Q11, sending the note to Efrat, open until 12-16): `.scratch_local/event_score_design_20261203/DESIGN_NOTE_event_scores.md`. Read-only Moriah listing: all 39 kept stage-C result files present (18.6 GB), so scoring is ~2 h CPU with no GPU rerun. Decision-log entries 2026-12-03 (threshold + addendum, event scores).

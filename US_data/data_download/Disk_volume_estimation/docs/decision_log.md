@@ -2,6 +2,125 @@
 
 # Decision Log
 
+## 2026-12-06 — Sealed sets: WY2026 and the 250 held-out basins are scored by one frozen procedure, opened once per stage, reported separately; opening design (Q1-Q12, B-Q1-B-Q7) — record only
+
+**Decision (Omri, 2026-12-06, control session chat, one question at a time on `.scratch_local/wy2026_setup_20261206/DESIGN_WY2026.md`).** This adds a step to the order of 2026-12-02: after the WY2021-25 event scores, the spatial holdout is scored with the same frozen procedure as WY2026. Nothing has been opened, no sealed value has been read and no score exists. The code is in local commits 865124b, 11d4caa, b4f0a37, 90329f7 and c3788eb, plus the reader fix below. It is not pushed and awaits one fresh-context review.
+
+**Two sealed sets, one scoring procedure.** Omri's words: the examination of the held-out basins "is identical to that of WY2026", and "the report of the two is separate (but under the same criteria)". Then: "I don't think the timing of the opening is what matters, but rather the fact that scoring is identical for both skill measurements".
+- The sets are WY2026 on the 2,307 development basins, and the 250 random held-out basins outside California (`spatial_holdout_nonca`).
+- They are scored by the same frozen code, for the same models and picks.
+- Each set opens once per model stage, when it is ready. Neither waits for the other.
+- Two reports on the same criteria, never pooled and never used to pick a model. The same two reports follow for stage 2 (long- plus short-context LSTM) and stage 3 (NWP).
+- California stays sealed for stage 4.
+- Getting both sets ready comes before work that can wait.
+
+**Framing for every guard.** In Omri's words: "this is my own PhD project - it's not a commercial product or so. The guards and caution measures are for us, not for anyone else." Guards catch our own honest slips, such as a relaunch in another folder, a scoring edit after seeing sealed numbers, a dirty checkout, the wrong basin list or a forgotten output. They do not guard against tampering, so review fixes against deliberate bypass (F6, F13, approval authorship) were dropped. The scientific seal itself stays strict.
+
+**WY2026 opening (Q1-Q12).**
+- Q1. Package v003 = v002 rebuilt with WY2026 added. It includes the held-out basins' files, kept sealed (Omri's H4: "as long as you are positive they would stay sealed"). An automatic check compares every year up to 2025-12-31 with v002, basin by basin; held-out basins get pass/fail and a hash only.
+- Q2. All 39 evaluations behind the 50 stage-C picks are scored. Per-λ rows are labelled secondary.
+- Q3. One additive opening mode in the existing shared loader and scorer, built now for both sets (WY2026 dates and the held-out basin list), with regression tests showing the normal path is unchanged (c3788eb).
+- Q4. "Already opened" is recorded in two places: a receipt in the stage's fixed folder on Moriah, and a tracked, append-only ledger `docs/sealed_openings_ledger.tsv`. A new opening is refused if either one shows an opening.
+- Q5. A crashed attempt may be retried only after a new approval names the old receipt, and the code confirms that no prediction or score file exists. The attempt is then moved to `opening.failed_attemptNN`. Otherwise a retry is a second opening and needs its own logged decision.
+- Q6. The 34 development basins without WY2026 data stay in the population as explained-missing; the scored count is reported, e.g. 2,273 of 2,307.
+- Q7. The WY2026 report gets a prior-exposure paragraph:
+  - the configuration was chosen on calendar-2024 data;
+  - WY2025's roles differed across the cycles;
+  - Oct-Dec 2025 sits in v002 and in old audits, never opened.
+- Q8. Hour-based flood scores use WY2026's own per-basin Q98. Event scores keep their fixed thresholds.
+- Q9. The low-variance-decile sensitivity is kept, with its rule fixed before the opening. The S-years sensitivity is dropped.
+- Q10. Prediction files are kept on Moriah, each with a sha256, sealed like the year. They are the basis of any sanctioned re-score.
+- Q11. WY2026 is reported on its own, with the same 2,000-resample basin bootstrap, and never pooled with WY2021-25.
+- Q12. Negative flows are set to missing in the package build, as in v002, with counts reported per basin.
+
+**Held-out opening (B-Q1-B-Q7).**
+- B-Q1. Held-out basins are scored on two kinds of year, which gives three labels:
+  - on each cycle's own assessment year (WY2021-25), by that cycle's models: "unseen basins, unseen year (rotation)";
+  - on WY2026, by every cycle's models: "unseen basins, WY2026";
+  - the development basins keep "seen basins, unseen year".
+- B-Q2. Held-out flood thresholds are computed inside the opening, by the frozen method, from each basin's record before WY2026. They reuse the development floor and are frozen by sha256 before any prediction is read. The code is tested on development basins first.
+- B-Q3. Same opening mode as Q3, built together.
+- B-Q4. A listing-only readiness script reports names, sizes, sha256s, row counts and catalog metadata, never a value. Its output is kept before each approval.
+- B-Q5, a two-tier freeze. It replaces the first recommendation to freeze everything, including presentation; Omri found that "locking this before seeing feels odd".
+  - **Tier 1** is locked when the WY2026 opening is approved and reused for the held-out opening. It covers:
+    - the scoring commit;
+    - the sha256 of every scoring file, with a fixed five-file minimum in code: `wy_rotation_event_scores.py`, `wy_rotation_scoring.py`, `nh_raw_space_evaluation.py`, `stage1_v2_12plus12_hydrological_consumer.py`, `units.py`;
+    - the threshold method and the metric spec;
+    - the event rule with its timing lags;
+    - comparisons C1-C4, with C1 primary;
+    - the headline tables, as in stage C.
+  - **Tier 2** is free: any extra figure or analysis, on four conditions. It uses only the locked code and the saved predictions, it is labelled "added after seeing the results", it is produced for both sets, and it never replaces a Tier-1 headline.
+- B-Q6. A Tier-1 change after an opening needs a logged decision that lists the exact differences and applies to both reports. Any set already scored is re-scored from its saved predictions, and the report is refused until that re-score exists.
+- B-Q7. Each later stage freezes its own procedure and opens each set once under fixed stage ids. Stage 2 keeps stage 1's procedure where possible. The thesis states that later stages' sealed scores are less blind.
+
+**Event scores on a sealed set ((f) = (b)).** They run after the opening is finalised, as a separate CPU job on the checksummed predictions. The job checks the scoring files and threshold table first and writes its outputs once, beside the opening folder. A failed job may rerun only if it wrote nothing. The entry point itself waits for Omri's approval of its design.
+
+**Builder fixes and existing copies.**
+- The package builder writes no QC copy for held-out ids, and the identity check and audit report pass/fail and a hash only for them (98db944). An owner-only locked folder was not adopted: the seal stays a policy.
+- On h2o, the 250 held-out QC copies of the v002 build were moved with a plain `mv` into `SEALED_spatial_holdout_nonca_do_not_read/`. 250 of 250 moved; sizes match the pre-move listing; nothing was deleted or read. Old QC paths no longer resolve for held-out ids.
+- The held-out report gets **no** pre-split exposure paragraph (Omri: "No, leave it out"). The ~31 older local exploratory folders that predate the split stay as they are.
+- The eligibility reader in `wy_rotation_runs.py` follows the opening's bound in opening mode (Omri: "Yes, fix it"). Without this, an opened year would be read silently as missing. Other modules that pass the frozen bound need their own approval if an opening uses them.
+
+**Best dates (estimates).** The WY2026 launch about 17-19 Dec, gated by the v003 package and the WY2021-25 event scores. The held-out launch about 22-31 Dec, gated by the sealed held-out download, which is not launched.
+
+**Strongest argument against (recorded).** WY2026 will probably be opened first, so its results will be known while the held-out set is still sealed, and the temptation to "fix" something before the held-out run is real. The guard is the Tier-1 freeze: any change is a logged decision that re-scores WY2026 too. The opening mode also changes shared sealing code under time pressure. The mitigations are an additive change, regression tests on the frozen path and a fresh-context review before the push.
+
+Evidence: `.scratch_local/wy2026_setup_20261206/` (design note, `DECISION_LOG_DRAFT_wy2026_setup.md`, h2o move record), `.scratch_local/control_20261206/DECISION_LOG_DRAFT_sealed_scopes_opening.md`, review `.scratch_local/review_packets/20261206_sealed_scope_opening/REVIEW_fresh_claude.md`.
+
+## 2026-12-06 — Event scores: peak timing joins the frozen report; choices the 2026-12-03 design left open — record only
+
+**Decision (Omri, 2026-12-06, control session chat; drafts `.scratch_local/event_score_code_20261206/DECISION_LOG_DRAFT_event_score_code.md` and `DECISION_LOG_DRAFT_timing_lags.md`).** Efrat suggested peak timing at the 2026-12-02 meeting. That meeting planned it for after WY2026; it now becomes part of the frozen event-score report, before any sealed opening. Omri: "Peak lag is an important information when discussing flash-flood prediction model". No event score has been computed yet. The code is in local commits 606b45f, d168ea5, 454489c, 6e440a1, cb6d84c, ae9aefb, 1ed1607 and f73cfac. It is not pushed and awaits a re-review.
+
+**Timing lags.**
+1. Peak lag per hit: predicted minus observed peak hour, signed (positive = late). It is the headline timing number. The shares of flat-topped and multi-pulse observed peaks are reported beside it.
+2. Threshold-crossing lag per hit (predicted minus observed event start), on both the 2-year and 5-year lines.
+3. Censoring is shown: the share of hits within 2 h of the matching bound, the misses that have a predicted event within 24 h, and the statement that lags beyond about ±12 h cannot appear as hits.
+4. Model comparison on common hits, meaning the floods both models caught. The main number is the median paired difference in absolute peak lag, with the signed difference and the closer/same/further counts. It uses the same bootstrap (2,000 resamples, seed 20261115), k-of-5 and 30-hit minimum as the skill scores. It is generic over any reference and candidate; Omri: "it would be more useful in the future to compare stage 1 with stage 2 etc.". The crossing lag gets the same treatment (F3).
+5. Basin attributes:
+   - Area is the official attribute, and descriptive only. It uses the per-basin median peak lag over at least 3 hits, Spearman with a bootstrap interval, k-of-5, five area bins fixed from the development-basin quintiles, and one figure.
+   - Slope and flashiness are interpretation only.
+6. Small cells: under 30 hits, or 30 common hits, a cell reports counts only.
+
+**Open choices, accepted as written (Omri: "Accept all six").**
+- Slope is `SLOPE_PCT` from the package attributes. Five non-development ids in that file are ignored.
+- A per-cycle basin median needs at least 1 hit; the pooled median needs 3.
+- The pooled Spearman needs at least 30 basins, and a bin under 30 shows counts only.
+- A basin without an attribute value is counted and left out.
+- Bin edges are the 20/40/60/80th percentiles; a value on an edge goes to the upper bin.
+- The figure is drawn for C1 on the 2-year line only; the numbers cover every model and line.
+
+**Other choices in the event-score code.**
+- Snow basins are kept and shown apart. Omri expects stage 2 may help them most.
+- An unknown basin in the threshold file is refused.
+- Each floor value gets its own output folder.
+- The year-start hours count as gap hours. The count of events they remove is reported per cycle. For WY2021 that count is one number, covering everything up to the first hour the 120 h history allows: index 437, 2020-10-19 05:00 (F1).
+- Gap rule for pairs: matching runs first, then a pair is dropped if either event touches a gap. An unmatched predicted event that touches a gap is dropped, not counted as a false alarm.
+- No pooled rate is reported for a group when any of its cycles is under 30 events.
+- A comparison is refused if any score file's module differs from the freeze.
+
+**Strongest argument against (recorded).** Lags describe only the floods a model caught, and matching caps them at about ±12 h, so a lag summary alone can flatter a model. Comparing on common hits removes the floods where models differ most. The censoring display is the safeguard. Recall and CSI stay the primary skill numbers.
+
+## 2026-12-06 — Flood-threshold download: free USGS API key; skip years before each site's record in the held-out fetch; per-basin flashiness (RBI) — record only
+
+**Decision (Omri, 2026-12-06, relayed by the control session; draft `.scratch_local/threshold_calibration_20261203/DECISION_LOG_DRAFT_threshold_calibration.md`).** This continues the 2026-12-03 threshold entry and its addendum. No threshold exists yet.
+
+- **Rate limit: a free api.data.gov key.** Omri set it himself on h2o as `API_USGS_PAT`, in a file only he can read. The key is never asked for, printed or written to Git, logs or chat.
+  - The reader now stops loudly on a 429 or a long server-requested wait, instead of waiting silently.
+  - Content checks are identical to before (v5).
+  - The development fetch launched 2026-12-06 08:21 UTC from bf777be, at 900 requests/h, with an expected finish around 11-12 Dec.
+- **Years before a site's record.** About 25% of requests fall before the site's catalog start. Omri: "Keep the download running as is. I also approve reading the held-out sites' metadata."
+  - The development fetch is not restarted.
+  - The held-out fetch skips years before each site's record, with a 1-year margin, and skips nothing where the two catalogs disagree (b4913fd). A check found the output identical to a full run.
+  - Held-out catalog metadata was read; no flow values were read.
+  - The held-out fetch still needs a separate go-ahead, and its outputs stay sealed (checksums and row counts only).
+- **Per-basin flashiness (RBI).** Omri: "Flashiness - Approving the paired definition."
+  - Hourly RBI per usable water year: the sum of |ΔQ| over the sum of Q, on valid hour pairs. The basin value is the median over years, with a daily-RBI cross-check column.
+  - It is computed in the observation-only threshold build and written as a pinned file beside the thresholds.
+  - For held-out basins, the same code runs in the sealed build.
+  - It is used for interpretation only, beside basin area.
+
+**Strongest argument against (recorded).** Hourly RBI picks up low-flow gauge flicker and is not comparable with the daily RBI in the literature. The daily cross-check and reporting it against area limit this. Keeping the fetch unchanged spends about a quarter of its requests on empty years.
+
 ## 2026-12-03 — Event scores (recall, precision, CSI) on WY2021-25: per-basin 2-year and 5-year thresholds, rule for hours with no prediction, comparison statistic, regions, roles, compute — record only
 
 **Decision (Omri, 2026-12-03, on the design note `.scratch_local/event_score_design_20261203/DESIGN_NOTE_event_scores.md`; this text approved the same day).** This sets how the model-side event scores of the 2026-12-02 meeting (full scope) are computed and reported. It carries over the event rule of 2026-11-19 and the threshold of 2026-12-03 (with its addendum). No metric, pick or rule already frozen is changed, and no event score exists yet.
