@@ -29,7 +29,10 @@ echo "${PRESENTATION_SHA}  docs/wy_rotation_presentation_list_v001.md" | sha256s
 for k in 1 2 3 4 5; do
     [ ! -e "${J}/out/cycle${k}/scores" ] || { echo "REFUSE: ${J}/out/cycle${k}/scores exists"; exit 2; }
 done
-if squeue -u "${USER}" -h -o '%j' | grep -q '^flashnh-wyrot-stagec'; then
+if ! queued=$(squeue -u "${USER}" -h -o '%j'); then
+    echo "REFUSE: squeue failed; cannot tell whether a stage-C job is queued" >&2; exit 2
+fi
+if grep -q '^flashnh-wyrot-stagec' <<<"${queued}"; then
     echo "REFUSE: a stage-C job is already queued"; exit 2
 fi
 mkdir -p "${J}/logs"
