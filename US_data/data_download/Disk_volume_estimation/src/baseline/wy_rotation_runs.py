@@ -785,7 +785,9 @@ def read_admissible_period_targets(path, *, sealing, target: str, period: str = 
     of NH period ``period`` with ``t`` and ``t + lead`` inside the period's
     slice, read from one package NetCDF through the sealed reader (that
     period's readable windows, the contract upper bound, no forcing). Only
-    the target variable is opened, and only inside those windows.
+    the target variable is opened, and only inside those windows. In the
+    one-time opening mode the test period's windows, dates and bound are the
+    opening's (``RotationSealing.upper_bound_for``).
 
     This is the one reader behind the explained-missing count
     (:func:`count_admissible_checkpoint_targets`) and the score-blind
@@ -797,6 +799,10 @@ def read_admissible_period_targets(path, *, sealing, target: str, period: str = 
     from .nh_raw_space_evaluation import select_readable_observations
 
     windows = sealing.readable_windows(period)
+    # One-time opening mode (c3788eb; Omri 2026-12-06): windows and NH dates
+    # above already follow the opening; the bound must too, or an opened test
+    # year would be silently read as missing. Without an opening: the frozen bound.
+    bound = sealing.upper_bound if getattr(sealing, "opening", None) is None else sealing.upper_bound_for(period)
     lead = pd.Timedelta(hours=int(sealing.lead_hours))
     first = pd.to_datetime(sealing.nh_dates[f"{period}_start_date"], format="%d/%m/%Y")
     last = pd.to_datetime(sealing.nh_dates[f"{period}_end_date"], format="%d/%m/%Y") + pd.Timedelta(hours=23)
@@ -806,7 +812,7 @@ def read_admissible_period_targets(path, *, sealing, target: str, period: str = 
         if target not in ds.data_vars:
             raise WyRotationRunsError(f"{path.name}: target {target!r} not in the file")
         sealed = select_readable_observations(ds[[target]], windows=windows, coordinate=coordinate,
-                                              forcing_variables=(), upper_bound=sealing.upper_bound)
+                                              forcing_variables=(), upper_bound=bound)
         issue = sealed[target].sel({coordinate: slice(first, last - lead)})
         dates = np.asarray(issue[coordinate].values).astype("datetime64[ns]")
         values = np.asarray(issue.values, dtype=float).reshape(-1)

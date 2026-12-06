@@ -525,3 +525,31 @@ def test_scorer_in_the_opening_mode(package, contract_path, tmp_path, slot, basi
         raw_space_metrics_for_run_period(period="test", **common)
     with pytest.raises(NHSeedEvaluationError, match="test period only"):
         raw_space_metrics_for_run_period(period="validation", **common)
+
+
+# ------------------------------------------- explained-missing / eligibility reader
+
+def test_the_eligibility_reader_does_not_mask_the_opened_test_year(package, contract_path):
+    """wy_rotation_runs.read_admissible_period_targets must follow the opening's
+    bound: with the frozen bound it would read the whole opened year as missing."""
+    from src.baseline import wy_rotation_runs as rot
+
+    path = package["root"] / "time_series" / f"{DEV[0]}.nc"
+    s = _sealing(contract_path, "dev_wy2026")
+    dates, values = rot.read_admissible_period_targets(path, sealing=s, target=TARGET, period="test")
+    issue = pd.date_range("2025-10-01 00:00", OPENING_BOUND - pd.Timedelta(hours=LEAD), freq="h")
+    assert pd.DatetimeIndex(dates).equals(issue)
+    assert np.isfinite(values).all(), "opened test year read as missing"
+    assert not (values >= SENTINEL).any(), "an hour past the opening bound was read"
+    assert _decode(values).equals(issue + pd.Timedelta(hours=LEAD))
+
+    # The held-out rotation-year slot opens the frozen assessment year: same output as the
+    # frozen sealing's test read. Without an opening the validation read is unchanged.
+    frozen = _sealing(contract_path)
+    for period, opened in (("test", _sealing(contract_path, "holdout_rotation_year")), ("validation", frozen)):
+        got = rot.read_admissible_period_targets(path, sealing=opened, target=TARGET, period=period)
+        want = rot.read_admissible_period_targets(path, sealing=frozen, target=TARGET, period=period)
+        np.testing.assert_array_equal(got[0], want[0])
+        np.testing.assert_array_equal(got[1], want[1])
+        assert np.isfinite(want[1]).any() and not (want[1] >= SENTINEL).any()
+        assert _decode(want[1][np.isfinite(want[1])]).max() <= FROZEN_BOUND
