@@ -52,8 +52,10 @@ Usage
 from __future__ import annotations
 
 import argparse
+import email.utils
 import json
 import logging
+import os
 import pathlib
 import subprocess
 import sys
@@ -77,6 +79,43 @@ PARAM_CODE     = "00060"
 FT3S_TO_M3S    = 0.028316846592
 USGS_IV_URL    = "https://waterservices.usgs.gov/nwis/iv/"
 REQUEST_TIMEOUT = 120
+
+# New USGS Water Data API (OGC), instantaneous values ("continuous" collection).
+# Opt-in via --source waterdata; the legacy NWIS IV service stays the default.
+WATERDATA_URL = "https://api.waterdata.usgs.gov/ogcapi/v1/collections/continuous/items"
+WATERDATA_PAGE_LIMIT = 50000          # server maximum per page
+WATERDATA_MAX_PAGES = 200             # hard stop against a runaway cursor loop
+# Wall-clock limit for one page body. REQUEST_TIMEOUT only bounds the idle gap
+# between bytes. (The ~40-min stalls seen on 2026-12-03 turned out to be
+# server-requested waits, handled below, not slow bodies; this limit is kept
+# as a guard.) A page over the limit is requested again; after the last
+# attempt the window fails and the existing monthly fallback takes over. Only
+# timing changes: the bytes that are kept are always one complete response.
+WATERDATA_PAGE_DEADLINE = 300
+WATERDATA_PAGE_ATTEMPTS = 3
+# Optional api.data.gov key. Read from this environment variable only and sent
+# as a request header, never in the URL, so it cannot reach logs, "next" links,
+# error messages, manifests or provenance (only whether a key was used is
+# recorded). Keyless use was limited to roughly 100-150 requests per hour.
+WATERDATA_API_KEY_ENV = "API_USGS_PAT"
+WATERDATA_API_KEY_HEADER = "X-Api-Key"
+# A server-requested wait -- HTTP 429, or a Retry-After longer than this many
+# seconds -- stops the run loudly (ServerWaitStop, exit code 3) instead of
+# being waited out silently by the HTTP library.
+WATERDATA_MAX_SERVER_WAIT = 180
+SERVER_WAIT_EXIT_CODE = 3
+# Minimum seconds between page requests in one process (0 = no pacing). Set
+# with --min-request-interval to keep all shards together under the hourly
+# limit. Only timing changes.
+WATERDATA_MIN_INTERVAL = 0.0
+WATERDATA_STATISTIC_ID = "00011"      # instantaneous value
+WATERDATA_UNIT = "ft^3/s"
+WATERDATA_PROPERTIES = (
+    "time,value,unit_of_measure,approval_status,qualifier,statistic_id,time_series_id"
+)
+# approval_status -> the one-letter code the legacy service put in "qualifiers"
+WATERDATA_APPROVAL_CODES = {"Approved": "A", "Provisional": "P"}
+SOURCES = ("legacy", "waterdata")
 
 DEFAULT_START = "2020-10-14T00:00:00Z"
 DEFAULT_END   = "2025-12-31T23:00:00Z"
@@ -163,8 +202,9 @@ def enforce_derived_window_lock(
     out_dir: pathlib.Path,
     active_chunks: list[tuple[str, str, str]],
     dry_run: bool,
+    source: str = "legacy",
 ) -> None:
-    """Bind a derived-mode out-dir to one set of request windows.
+    """Bind a derived-mode out-dir to one set of request windows (and one source).
 
     The raw cache is keyed by STAID + chunk label (e.g. ``WY2026``), not by the
     request window, so two derived runs with different windows in the same
@@ -178,11 +218,18 @@ def enforce_derived_window_lock(
     lock = out_dir / WINDOW_LOCK_NAME
     windows = [list(c) for c in active_chunks]
     if lock.exists():
-        recorded = json.loads(lock.read_text(encoding="utf-8")).get("active_chunks")
+        lock_data = json.loads(lock.read_text(encoding="utf-8"))
+        recorded = lock_data.get("active_chunks")
         if recorded != windows:
             raise SystemExit(
                 f"ERROR: {lock} records request windows {recorded}, but this run "
                 f"requests {windows}. Use a fresh --out-dir for a different window."
+            )
+        recorded_source = lock_data.get("source", "legacy")
+        if recorded_source != source:
+            raise SystemExit(
+                f"ERROR: {lock} records source {recorded_source!r}, but this run "
+                f"uses {source!r}. Use a fresh --out-dir for a different source."
             )
         return
     has_nc = any((out_dir / "canonical").glob("*.nc"))
@@ -194,7 +241,11 @@ def enforce_derived_window_lock(
         )
     if not dry_run:
         lock.write_text(
-            json.dumps({"wy_chunks": "derived", "active_chunks": windows}, indent=2),
+            json.dumps(
+                {"wy_chunks": "derived", "active_chunks": windows,
+                 **({"source": source} if source != "legacy" else {})},
+                indent=2,
+            ),
             encoding="utf-8",
         )
 
@@ -249,9 +300,28 @@ def git_commit_hash() -> str:
         return "UNKNOWN"
 
 
-def make_session() -> requests.Session:
+def make_session(source: str = "legacy") -> requests.Session:
     sess = requests.Session()
     sess.headers.update({"User-Agent": f"flash-nh-2ib/{SCRIPT_NAME}"})
+    if source == "waterdata":
+        key = os.environ.get(WATERDATA_API_KEY_ENV, "").strip()
+        if key:
+            sess.headers[WATERDATA_API_KEY_HEADER] = key
+        # 429 is never retried, and Retry-After is never obeyed silently: by
+        # default urllib3 sleeps for whatever Retry-After asks (429/503), which
+        # hid ~40-min rate-limit waits on 2026-12-03. Transient 5xx answers are
+        # still retried with short backoff; the final answer is handed back
+        # (raise_on_status=False) so _waterdata_get_page can read Retry-After.
+        retry = Retry(
+            total=4, backoff_factor=1.0,
+            status_forcelist=(500, 502, 503, 504),
+            allowed_methods=frozenset(["GET"]),
+            respect_retry_after_header=False,
+            raise_on_status=False,
+        )
+        sess.mount("https://", HTTPAdapter(max_retries=retry))
+        sess.mount("http://",  HTTPAdapter(max_retries=retry))
+        return sess
     try:
         retry = Retry(
             total=4, backoff_factor=1.0,
@@ -353,6 +423,265 @@ def fetch_iv_json(
     return df, units_str, ""
 
 
+def _waterdata_qualifier_str(approval: object, qualifier: object) -> str:
+    """Legacy-style qualifier string: approval code first, then the raw qualifiers.
+
+    The legacy service reported e.g. "A" or "P,e"; the new API reports
+    approval_status ("Approved"/"Provisional") and a qualifier list (e.g.
+    ["ICE"]). Only metadata counts in the NetCDF attributes use this string;
+    values never depend on it.
+    """
+    parts: list[str] = []
+    if approval is not None and str(approval) != "":
+        parts.append(WATERDATA_APPROVAL_CODES.get(str(approval), str(approval)))
+    if isinstance(qualifier, (list, tuple)):
+        parts.extend(str(q) for q in qualifier if q is not None and str(q) != "")
+    elif qualifier is not None and str(qualifier) != "":
+        parts.append(str(qualifier))
+    return ",".join(parts)
+
+
+def parse_waterdata_features(
+    features: list[dict],
+) -> tuple[pd.DataFrame, list[str], list[str]]:
+    """Parse "continuous" GeoJSON features into the legacy raw-frame contract.
+
+    Returns (df, problems, series_ids). df has the same columns, dtypes and
+    cleaning as fetch_iv_json: datetime_utc (UTC-aware), value_raw (float,
+    ft3/s, USGS sentinels <= -999990 set to NaN), qualifiers (str); duplicate
+    timestamps keep the last row; sorted by time. A unit other than ft^3/s or a
+    statistic other than the instantaneous value is reported as a problem, never
+    converted or dropped silently.
+    """
+    rows = []
+    problems: list[str] = []
+    series_ids: list[str] = []
+    bad_units: set[str] = set()
+    bad_stats: set[str] = set()
+    for feat in features:
+        p = feat.get("properties") or {}
+        unit = p.get("unit_of_measure")
+        if unit is not None and unit != WATERDATA_UNIT:
+            bad_units.add(str(unit))
+        stat = p.get("statistic_id")
+        if stat is not None and stat != WATERDATA_STATISTIC_ID:
+            bad_stats.add(str(stat))
+        tsid = p.get("time_series_id")
+        if tsid is not None and tsid not in series_ids:
+            series_ids.append(tsid)
+        v = p.get("value")
+        rows.append((
+            p.get("time"),
+            float("nan") if v is None else v,
+            _waterdata_qualifier_str(p.get("approval_status"), p.get("qualifier")),
+        ))
+    if bad_units:
+        problems.append(f"unexpected unit_of_measure {sorted(bad_units)}")
+    if bad_stats:
+        problems.append(f"unexpected statistic_id {sorted(bad_stats)}")
+
+    df = pd.DataFrame(rows, columns=["datetime_utc", "value_raw", "qualifiers"])
+    if df.empty:
+        return df, problems, series_ids
+    df["value_raw"] = pd.to_numeric(df["value_raw"], errors="coerce").astype(float)
+    # The service mixes timestamp precisions within one response (whole minutes,
+    # whole seconds, microseconds). Without format="ISO8601" pandas infers the
+    # format from the first element and coerces the others to NaT, which silently
+    # dropped readings. Any timestamp that still fails to parse is reported.
+    t = pd.to_datetime(df["datetime_utc"], utc=True, errors="coerce", format="ISO8601")
+    n_bad = int(t.isna().sum())
+    if n_bad:
+        problems.append(f"{n_bad} unparseable timestamps dropped")
+    # The legacy service reports times truncated to the minute (18:15:04 ->
+    # 18:15:00, 23:19:59 -> 23:19:00; verified 2026-12-03). Truncate the same
+    # way so both readers hand the identical raw input to snap_to_hourly_grid.
+    df["datetime_utc"] = t.dt.floor("min")
+    df = df.dropna(subset=["datetime_utc"]).copy()
+    df.loc[df["value_raw"] <= -999990, "value_raw"] = float("nan")
+    df = df.drop_duplicates(subset=["datetime_utc"], keep="last")
+    df = df.sort_values("datetime_utc").reset_index(drop=True)
+    return df, problems, series_ids
+
+
+_monotonic = time.monotonic  # indirection so tests can drive the page clock
+_sleep = time.sleep          # indirection so tests can observe pacing
+_last_request_t: float | None = None
+# Latest rate-limit headers seen (limit / remaining); logged for monitoring.
+LAST_RATE_HEADERS: dict[str, str] = {}
+
+
+class PageDeadlineExceeded(Exception):
+    """One page body took longer than WATERDATA_PAGE_DEADLINE in total."""
+
+
+class ServerWaitStop(RuntimeError):
+    """The server refused (HTTP 429) or asked for a long wait (Retry-After).
+
+    Never caught inside the fetch path: it ends the whole run with a logged
+    reason and exit code SERVER_WAIT_EXIT_CODE. Completed water-year chunks stay
+    in the raw cache, so a re-run resumes from them.
+    """
+
+
+def _retry_after_seconds(value: str | None) -> float | None:
+    """Seconds asked for by a Retry-After header (delta-seconds or HTTP date)."""
+    if value is None or str(value).strip() == "":
+        return None
+    value = str(value).strip()
+    try:
+        return max(0.0, float(value))
+    except ValueError:
+        pass
+    try:
+        when = email.utils.parsedate_to_datetime(value)
+    except (TypeError, ValueError):
+        return None
+    if when is None:
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return max(0.0, (when - datetime.now(timezone.utc)).total_seconds())
+
+
+def _pace() -> None:
+    """Keep at least WATERDATA_MIN_INTERVAL seconds between page requests."""
+    global _last_request_t
+    now = _monotonic()
+    if WATERDATA_MIN_INTERVAL > 0 and _last_request_t is not None:
+        wait = WATERDATA_MIN_INTERVAL - (now - _last_request_t)
+        if wait > 0:
+            _sleep(wait)
+            now = _monotonic()
+    _last_request_t = now
+
+
+def _waterdata_get_page(
+    sess: requests.Session, url: str, params: dict | None,
+    deadline_s: float | None = None,
+) -> tuple[int, object]:
+    """GET one page, reading the body in pieces under a wall-clock limit.
+
+    Returns (status_code, parsed JSON). Raises ServerWaitStop for HTTP 429 or a
+    Retry-After above WATERDATA_MAX_SERVER_WAIT, PageDeadlineExceeded when the
+    whole body has not arrived in deadline_s, and the usual requests/JSON
+    errors otherwise.
+    """
+    if deadline_s is None:
+        deadline_s = WATERDATA_PAGE_DEADLINE
+    _pace()
+    t0 = _monotonic()
+    with sess.get(url, params=params, timeout=REQUEST_TIMEOUT, stream=True) as resp:
+        headers = getattr(resp, "headers", None) or {}
+        for h in ("X-RateLimit-Limit", "X-RateLimit-Remaining"):
+            if headers.get(h) is not None:
+                LAST_RATE_HEADERS[h] = str(headers.get(h))
+        wait_s = _retry_after_seconds(headers.get("Retry-After"))
+        wait_txt = "none" if wait_s is None else f"{wait_s:.0f}s"
+        if resp.status_code == 429:
+            raise ServerWaitStop(
+                f"HTTP 429 (too many requests), Retry-After={wait_txt}, "
+                f"rate headers={LAST_RATE_HEADERS or 'none'}"
+            )
+        if wait_s is not None and wait_s > WATERDATA_MAX_SERVER_WAIT:
+            raise ServerWaitStop(
+                f"HTTP {resp.status_code} asks to wait {wait_txt} "
+                f"(> {WATERDATA_MAX_SERVER_WAIT}s)"
+            )
+        resp.raise_for_status()
+        buf = bytearray()
+        for piece in resp.iter_content(chunk_size=1 << 16):
+            buf.extend(piece)
+            if _monotonic() - t0 > deadline_s:
+                raise PageDeadlineExceeded(
+                    f"page body not complete after {deadline_s:.0f}s"
+                )
+    return resp.status_code, json.loads(bytes(buf))
+
+
+def fetch_waterdata_json(
+    sess: requests.Session,
+    staid: str,
+    start: str,
+    end: str,
+    logger: logging.Logger,
+    chunk_label: str = "",
+) -> tuple[pd.DataFrame, str, str]:
+    """
+    Fetch instantaneous discharge from the USGS Water Data API for one
+    station/window. Drop-in replacement for fetch_iv_json: same return contract
+    (df, units_str, error_msg) and same raw-frame columns, so the cache, the
+    monthly fallback and snap_to_hourly_grid run unchanged.
+
+    The time interval is inclusive at both ends, like the legacy startDT/endDT.
+    All pages are followed (server maximum 50,000 rows per page); a failure on
+    any page fails the whole window (no partial chunk is returned). A window
+    with no data is not an error (the legacy service had no way to say so).
+    """
+    empty = pd.DataFrame(columns=["datetime_utc", "value_raw", "qualifiers"])
+    params = {
+        "monitoring_location_id": f"USGS-{staid}",
+        "parameter_code": PARAM_CODE,
+        "time": f"{start}/{end}",
+        "f": "json",
+        "limit": str(WATERDATA_PAGE_LIMIT),
+        "properties": WATERDATA_PROPERTIES,
+    }
+    url: str | None = WATERDATA_URL
+    page_params: dict | None = params
+    features: list[dict] = []
+    n_pages = 0
+    while url:
+        n_pages += 1
+        if n_pages > WATERDATA_MAX_PAGES:
+            return empty, "", f"too many pages (> {WATERDATA_MAX_PAGES}) for {chunk_label}"
+        for attempt in range(1, WATERDATA_PAGE_ATTEMPTS + 1):
+            try:
+                status, data = _waterdata_get_page(sess, url, page_params)
+                break
+            except ServerWaitStop as exc:
+                msg = f"[{staid}] {chunk_label} page {n_pages}: {exc}"
+                logger.error(f"  SERVER-REQUESTED WAIT -> STOP: {msg}")
+                raise ServerWaitStop(msg) from exc
+            except PageDeadlineExceeded as exc:
+                logger.warning(
+                    f"  [{staid}] {chunk_label} page {n_pages}: {exc} "
+                    f"(attempt {attempt}/{WATERDATA_PAGE_ATTEMPTS})"
+                )
+                if attempt == WATERDATA_PAGE_ATTEMPTS:
+                    return empty, "", (
+                        f"slow page (> {WATERDATA_PAGE_DEADLINE}s, "
+                        f"{WATERDATA_PAGE_ATTEMPTS} attempts) for {chunk_label} page {n_pages}"
+                    )
+            except Exception as exc:
+                return empty, "", f"HTTP/JSON error for {chunk_label} page {n_pages}: {exc}"
+        if not isinstance(data, dict) or data.get("type") != "FeatureCollection":
+            return empty, "", f"unexpected response for {chunk_label} page {n_pages}"
+        features.extend(data.get("features") or [])
+        url = next(
+            (lk.get("href") for lk in (data.get("links") or []) if lk.get("rel") == "next"),
+            None,
+        )
+        page_params = None  # the "next" href already carries every parameter
+
+    df, problems, series_ids = parse_waterdata_features(features)
+    if problems:
+        return empty, "", f"{'; '.join(problems)} in {chunk_label}"
+    if len(series_ids) > 1:
+        logger.warning(
+            f"  [{staid}] {chunk_label}: {len(series_ids)} time series returned "
+            f"({series_ids}); duplicate timestamps keep the last row"
+        )
+    logger.debug(
+        f"  [{staid}] {chunk_label}: {len(df)} obs in {n_pages} page(s), "
+        f"series={series_ids}, rate={LAST_RATE_HEADERS or 'n/a'}"
+    )
+    return df, "ft3/s", ""
+
+
+FETCHERS = {"legacy": fetch_iv_json, "waterdata": fetch_waterdata_json}
+SOURCE_URLS = {"legacy": USGS_IV_URL, "waterdata": WATERDATA_URL}
+
+
 # ---------------------------------------------------------------------------
 # Monthly sub-chunks (fallback)
 # ---------------------------------------------------------------------------
@@ -419,9 +748,11 @@ def load_or_fetch_all_chunks(
     logger: logging.Logger,
     failed_log: list,
     active_chunks: list[tuple[str, str, str]],
+    fetch_fn=fetch_iv_json,
 ) -> pd.DataFrame:
     """
     Return combined raw IV DataFrame for the supplied active_chunks.
+    fetch_fn is fetch_iv_json (legacy, default) or fetch_waterdata_json.
     Uses Parquet cache when available (skips re-download unless --force).
     Falls back to monthly sub-chunks if a WY request fails.
     active_chunks is the period-filtered/clipped list from compute_active_chunks().
@@ -447,14 +778,15 @@ def load_or_fetch_all_chunks(
 
         # -- fetch WY chunk --
         t0 = time.time()
-        df_wy, _units, err = fetch_iv_json(sess, staid, wy_start, wy_end, logger, wy_label)
+        df_wy, _units, err = fetch_fn(sess, staid, wy_start, wy_end, logger, wy_label)
         elapsed = time.time() - t0
 
         if err and df_wy.empty:
             logger.warning(f"  [{staid}] {wy_label}: WY fetch failed ({err}), trying monthly fallback")
             df_wy = _fetch_monthly_fallback(
                 staid, wy_label, wy_start, wy_end,
-                raw_cache_dir, sess, force, logger, failed_log, request_log
+                raw_cache_dir, sess, force, logger, failed_log, request_log,
+                fetch_fn=fetch_fn,
             )
         else:
             request_log.append({
@@ -494,7 +826,8 @@ def load_or_fetch_all_chunks(
 
 def _fetch_monthly_fallback(
     staid, wy_label, wy_start, wy_end,
-    raw_cache_dir, sess, force, logger, failed_log, request_log
+    raw_cache_dir, sess, force, logger, failed_log, request_log,
+    fetch_fn=fetch_iv_json,
 ) -> pd.DataFrame:
     monthly = generate_monthly_subchunks(wy_label, wy_start, wy_end)
     frames = []
@@ -507,7 +840,7 @@ def _fetch_monthly_fallback(
                 continue
 
         t0 = time.time()
-        df_m, _u, err_m = fetch_iv_json(sess, staid, m_start, m_end, logger, m_label)
+        df_m, _u, err_m = fetch_fn(sess, staid, m_start, m_end, logger, m_label)
         elapsed = time.time() - t0
         request_log.append({
             "staid": staid, "chunk": m_label,
@@ -737,6 +1070,13 @@ def write_canonical_nc(
     # NetCDF attributes stay byte-identical to the v001 products.
     if args_dict.get("wy_chunks", "legacy") != "legacy":
         ds["streamflow"].attrs["wy_chunk_mode"] = args_dict["wy_chunks"]
+    # Likewise the source is recorded only when it is not the legacy service.
+    if args_dict.get("source", "legacy") != "legacy":
+        ds["streamflow"].attrs["source_product"] = (
+            "USGS Water Data API, continuous (instantaneous) values"
+        )
+        ds["streamflow"].attrs["source_url"] = SOURCE_URLS[args_dict["source"]]
+        ds["streamflow"].attrs["fetch_source"] = args_dict["source"]
     ds["time"].attrs = {
         "timezone":    "UTC (naive datetime64; no tz offset stored)",
         "description": "UTC hourly, proleptic_gregorian calendar",
@@ -828,6 +1168,7 @@ def process_staid(
     acquisition_log: list,
     failed_log: list,
     active_chunks: list[tuple[str, str, str]],
+    fetch_fn=fetch_iv_json,
 ) -> dict:
     t_basin_start = time.time()
     staid = staid.strip().zfill(8)
@@ -862,7 +1203,8 @@ def process_staid(
     try:
         # Load or fetch active WY chunks (period-filtered)
         raw_df = load_or_fetch_all_chunks(
-            staid, raw_cache_dir, sess, force, dry_run, logger, failed_log, active_chunks
+            staid, raw_cache_dir, sess, force, dry_run, logger, failed_log, active_chunks,
+            fetch_fn=fetch_fn,
         )
         result["n_raw_obs"] = len(raw_df)
 
@@ -920,6 +1262,9 @@ def process_staid(
 
         result["status"] = "PASS" if vr["valid"] else "FAIL"
 
+    except ServerWaitStop as exc:
+        logger.error(f"[{staid}] STOPPED by a server-requested wait: {exc}")
+        raise
     except Exception as exc:
         logger.exception(f"[{staid}] unhandled error: {exc}")
         result["status"] = "ERROR"
@@ -976,6 +1321,24 @@ def parse_args() -> argparse.Namespace:
             "2020-10-14..2025-12-31 WY_CHUNKS table; 'derived' = one chunk per "
             "water year overlapping --start/--end (needed for periods after "
             "2025-12-31, e.g. WY2026)."
+        ),
+    )
+    p.add_argument(
+        "--source", choices=SOURCES, default="legacy",
+        help=(
+            "Where the 15-minute values come from. 'legacy' (default) = NWIS IV "
+            "service (waterservices.usgs.gov, retired 2027); 'waterdata' = USGS "
+            "Water Data API 'continuous' collection. Only the reader changes; "
+            "cache, chunks and the on-the-hour snap are identical. Needs "
+            "--wy-chunks derived (fresh out-dir, source recorded in the lock)."
+        ),
+    )
+    p.add_argument(
+        "--min-request-interval", type=float, default=0.0,
+        help=(
+            "waterdata only: minimum seconds between page requests in this "
+            "process (0 = no pacing). Use to keep all shards under the hourly "
+            "limit. Timing only."
         ),
     )
     return p.parse_args()
@@ -1056,30 +1419,71 @@ def main() -> None:
     print(f"Active WY chunks ({len(active_chunks)}/{len(chunk_table)} total):")
     for label, cs, ce in active_chunks:
         print(f"  {label}: {cs} to {ce}")
+    if args.source != "legacy" and args.wy_chunks != "derived":
+        raise SystemExit(
+            "ERROR: --source waterdata needs --wy-chunks derived, so the out-dir is "
+            "fresh and bound to one source by the window lock."
+        )
+    print(f"Fetch source: {args.source}")
     if args.wy_chunks == "derived":
-        enforce_derived_window_lock(out_dir, active_chunks, args.dry_run)
+        enforce_derived_window_lock(out_dir, active_chunks, args.dry_run, args.source)
 
     generated_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     git_hash      = git_commit_hash()
-    args_dict     = {"start": args.start, "end": args.end, "wy_chunks": args.wy_chunks}
+    args_dict     = {
+        "start": args.start, "end": args.end, "wy_chunks": args.wy_chunks,
+        "source": args.source,
+    }
+    fetch_fn      = FETCHERS[args.source]
 
-    sess          = make_session()
+    global WATERDATA_MIN_INTERVAL
+    WATERDATA_MIN_INTERVAL = max(0.0, float(args.min_request_interval))
+    sess          = make_session(args.source)
+    # Only whether a key is used is ever recorded -- never its value.
+    api_key_used  = WATERDATA_API_KEY_HEADER in sess.headers
+    if args.source == "waterdata":
+        print(
+            f"API key ({WATERDATA_API_KEY_ENV}): {'set' if api_key_used else 'not set'}; "
+            f"min request interval: {WATERDATA_MIN_INTERVAL:g}s"
+        )
     acquisition_log: list[dict] = []
     failed_log:     list[dict] = []
+    stop_reason:    str | None = None
 
     total_start = time.time()
 
-    for staid in staids:
-        print(f"\n{'='*60}\nProcessing {staid}\n{'='*60}")
-        process_staid(
-            staid, out_dir, target_index, sess,
-            args.force, args.dry_run,
-            git_hash, generated_utc, args_dict,
-            acquisition_log, failed_log, active_chunks,
+    try:
+        for staid in staids:
+            print(f"\n{'='*60}\nProcessing {staid}\n{'='*60}")
+            process_staid(
+                staid, out_dir, target_index, sess,
+                args.force, args.dry_run,
+                git_hash, generated_utc, args_dict,
+                acquisition_log, failed_log, active_chunks,
+                fetch_fn=fetch_fn,
+            )
+            # Polite delay between stations
+            if not args.dry_run:
+                time.sleep(0.5)
+    except ServerWaitStop as exc:
+        stop_reason = str(exc)
+        print(
+            f"\n{'!'*60}\nSTOPPED: the server refused or asked for a long wait.\n"
+            f"  {stop_reason}\n  Completed water-year chunks are in the raw cache; "
+            f"sites without a canonical file need a re-run.\n{'!'*60}",
+            flush=True,
         )
-        # Polite delay between stations
         if not args.dry_run:
-            time.sleep(0.5)
+            (out_dir / "manifests").mkdir(parents=True, exist_ok=True)
+            (out_dir / "manifests" / "STOPPED_SERVER_WAIT.json").write_text(
+                json.dumps({
+                    "stopped_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "reason": stop_reason,
+                    "n_sites_finished": len(acquisition_log),
+                    "n_sites_total": len(staids),
+                }, indent=2),
+                encoding="utf-8",
+            )
 
     total_elapsed = time.time() - total_start
 
@@ -1100,9 +1504,12 @@ def main() -> None:
                 "end":          args.end,
                 "force":        args.force,
                 **({"wy_chunks": args.wy_chunks} if args.wy_chunks != "legacy" else {}),
+                **({"source": args.source} if args.source != "legacy" else {}),
             },
             "n_hours_target":   n_hours,
             "n_stations":       len(staids),
+            **({"api_key_used": api_key_used,
+                "stopped_by_server": stop_reason} if args.source != "legacy" else {}),
             "total_wall_clock_s": round(total_elapsed, 2),
             "per_station":      acquisition_log,
         }
@@ -1127,6 +1534,8 @@ def main() -> None:
             "xarray_version":  xr.__version__,
             "args":            vars(args),
             "target_n_hours":  n_hours,
+            **({"api_key_used": api_key_used,
+                "stopped_by_server": stop_reason} if args.source != "legacy" else {}),
         }
         (prov_dir / "run_provenance.json").write_text(
             json.dumps(prov, indent=2, default=str), encoding="utf-8"
@@ -1159,6 +1568,9 @@ def main() -> None:
         for f in failed_log:
             print(f"    {f['staid']} {f['chunk']}: {f['error']}")
     print()
+    if stop_reason:
+        print(f"STOPPED by a server-requested wait (exit {SERVER_WAIT_EXIT_CODE}): {stop_reason}")
+        sys.exit(SERVER_WAIT_EXIT_CODE)
 
 
 if __name__ == "__main__":

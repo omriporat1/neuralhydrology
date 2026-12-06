@@ -201,6 +201,21 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     p.add_argument(
+        "--source", choices=("legacy", "waterdata"), default="legacy",
+        help=(
+            "Passed to each shard as --source. 'legacy' (default) = NWIS IV "
+            "service; 'waterdata' = USGS Water Data API (needs --wy-chunks derived)."
+        ),
+    )
+    p.add_argument(
+        "--min-request-interval", type=float, default=0.0,
+        help=(
+            "Passed to each shard (waterdata only): minimum seconds between page "
+            "requests per shard. With N shards and an hourly limit L, about "
+            "3600*N/L keeps the shards together under the limit. 0 = no pacing."
+        ),
+    )
+    p.add_argument(
         "--python", type=str, default=sys.executable,
         metavar="PATH",
         help="Python interpreter for shard subprocesses. Default: current interpreter.",
@@ -245,6 +260,8 @@ def main() -> None:
     print(f"  Dry-run:      {args.dry_run}")
     print(f"  Force:        {args.force}")
     print(f"  WY chunks:    {args.wy_chunks}")
+    print(f"  Source:       {args.source}")
+    print(f"  Min interval: {args.min_request_interval:g}s per shard")
     print(f"  Git:          {git_hash[:12]}")
     print("=" * 60)
 
@@ -274,6 +291,10 @@ def main() -> None:
             cmd.append("--force")
         if args.wy_chunks != "legacy":
             cmd.extend(["--wy-chunks", args.wy_chunks])
+        if args.source != "legacy":
+            cmd.extend(["--source", args.source])
+        if args.min_request_interval > 0:
+            cmd.extend(["--min-request-interval", f"{args.min_request_interval:g}"])
 
         shard_records.append({
             "shard_id":     shard_id,
@@ -336,7 +357,11 @@ def main() -> None:
         elapsed = round(time.time() - rec["_t_start"], 2)
         rec["return_code"] = rc
         rec["wall_clock_s"] = elapsed
-        status = "PASS" if rc == 0 else f"FAIL (rc={rc})"
+        status = (
+            "PASS" if rc == 0
+            else f"STOPPED by a server-requested wait (rc={rc})" if rc == 3
+            else f"FAIL (rc={rc})"
+        )
         print(
             f"  [shard_{rec['shard_id']}] {status} — {elapsed:.1f}s — "
             f"log: {rec['shard_log']}"
@@ -374,7 +399,9 @@ def main() -> None:
         "start":              args.start,
         "end":                args.end,
         "wy_chunks":          args.wy_chunks,
-        "dry_run":            args.dry_run,
+        "source":             args.source,
+        "min_request_interval": args.min_request_interval,
+        "dry_run":           args.dry_run,
         "force":              args.force,
         "n_pass":             n_pass,
         "n_fail":             n_fail,
