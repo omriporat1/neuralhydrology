@@ -1,0 +1,525 @@
+{
+ "budget_epochs": 12,
+ "checksum_sha256": "7e048fd1558bef9ccddc111dbae1494e4bb27824058203cc6381c5b8d39129a1",
+ "evaluations": [
+  {
+   "cycle": 1,
+   "epoch": 4,
+   "evaluation_id": "c1__flashnh_wy_rotation_arm2_v001__cycle1__lam0p5__L120__seedA967139__mf12x50000__attempt001__ep004",
+   "family": "magw",
+   "lambda": 0.5,
+   "nh_run_dir": "/sci/labs/efratmorin/omripo/Flash-NH/repos/flash-nh/US_data/data_download/Disk_volume_estimation/.scratch_local/wy_rotation_arm2_v001/campaign/flashnh_wy_rotation_arm2_v001__cycle1__lam0p5__L120__seedA967139__mf12x50000__attempt001/runs/flashnh_wy_rotation_arm2_v001__cycle1__lam0p5__L120__seedA967139__mf12x50000__attempt001_2211_161805",
+   "roles": [
+    "magw_l0.5_flood"
+   ],
+   "run_id": "flashnh_wy_rotation_arm2_v001__cycle1__lam0p5__L120__seedA967139__mf12x50000__attempt001"
+  },
+  {
+   "cycle": 1,
+   "epoch": 12,
+   "evaluation_id": "c1__flashnh_wy_rotation_arm2_v001__cycle1__lam0p5__L120__seedA967139__mf12x50000__attempt001__ep012",
+   "family": "magw",
+   "lambda": 0.5,
+   "nh_run_dir": "/sci/labs/efratmorin/omripo/Flash-NH/repos/flash-nh/US_data/data_download/Disk_volume_estimation/.scratch_local/wy_rotation_arm2_v001/campaign/flashnh_wy_rotation_arm2_v001__cycle1__lam0p5__L120__seedA967139__mf12x50000__attempt001/runs/flashnh_wy_rotation_arm2_v001__cycle1__lam0p5__L120__seedA967139__mf12x50000__attempt001_2211_161805",
+   "roles": [
+    "magw_l0.5_nse",
+    "magw_nse"
+   ],
+   "run_id": "flashnh_wy_rotation_arm2_v001__cycle1__lam0p5__L120__seedA967139__mf12x50000__attempt001"
+  },
+  {
+   "cycle": 1,
+   "epoch": 7,
+   "evaluation_id": "c1__flashnh_wy_rotation_arm2_v001__cycle1__lam2__L120__seedA967139__mf12x50000__attempt001__ep007",
+   "family": "magw",
+   "lambda": 2.0,
+   "nh_run_dir": "/sci/labs/efratmorin/omripo/Flash-NH/repos/flash-nh/US_data/data_download/Disk_volume_estimation/.scratch_local/wy_rotation_arm2_v001/campaign/flashnh_wy_rotation_arm2_v001__cycle1__lam2__L120__seedA967139__mf12x50000__attempt001/runs/flashnh_wy_rotation_arm2_v001__cycle1__lam2__L120__seedA967139__mf12x50000__attempt001_2211_161805",
+   "roles": [
+    "magw_l2_flood"
+   ],
+   "run_id": "flashnh_wy_rotation_arm2_v001__cycle1__lam2__L120__seedA967139__mf12x50000__attempt001"
+  },
+  {
+   "cycle": 1,
+   "epoch": 12,
+   "evaluation_id": "c1__flashnh_wy_rotation_arm2_v001__cycle1__lam2__L120__seedA967139__mf12x50000__attempt001__ep012",
+   "family": "magw",
+   "lambda": 2.0,
+   "nh_run_dir": "/sci/labs/efratmorin/omripo/Flash-NH/repos/flash-nh/US_data/data_download/Disk_volume_estimation/.scratch_local/wy_rotation_arm2_v001/campaign/flashnh_wy_rotation_arm2_v001__cycle1__lam2__L120__seedA967139__mf12x50000__attempt001/runs/flashnh_wy_rotation_arm2_v001__cycle1__lam2__L120__seedA967139__mf12x50000__attempt001_2211_161805",
+   "roles": [
+    "magw_l2_nse"
+   ],
+   "run_id": "flashnh_wy_rotation_arm2_v001__cycle1__lam2__L120__seedA967139__mf12x50000__attempt001"
+  },
+  {
+   "cycle": 1,
+   "epoch": 4,
+   "evaluation_id": "c1__flashnh_wy_rotation_arm2_v001__cycle1__lam8__L120__seedA967139__mf12x50000__attempt001__ep004",
+   "family": "magw",
+   "lambda": 8.0,
+   "nh_run_dir": "/sci/labs/efratmorin/omripo/Flash-NH/repos/flash-nh/US_data/data_download/Disk_volume_estimation/.scratch_local/wy_rotation_arm2_v001/campaign/flashnh_wy_rotation_arm2_v001__cycle1__lam8__L120__seedA967139__mf12x50000__attempt001/runs/flashnh_wy_rotation_arm2_v001__cycle1__lam8__L120__seedA967139__mf12x50000__attempt001_2211_161805",
+   "roles": [
+    "magw_flood",
+    "magw_l8_flood"
+   ],
+   "run_id": "flashnh_wy_rotation_arm2_v001__cycle1__lam8__L120__seedA967139__mf12x50000__attempt001"
+  },
+  {
+   "cycle": 1,
+   "epoch": 11,
+   "evaluation_id": "c1__flashnh_wy_rotation_arm2_v001__cycle1__lam8__L120__seedA967139__mf12x50000__attempt001__ep011",
+   "family": "magw",
+   "lambda": 8.0,
+   "nh_run_dir": "/sci/labs/efratmorin/omripo/Flash-NH/repos/flash-nh/US_data/data_download/Disk_volume_estimation/.scratch_local/wy_rotation_arm2_v001/campaign/flashnh_wy_rotation_arm2_v001__cycle1__lam8__L120__seedA967139__mf12x50000__attempt001/runs/flashnh_wy_rotation_arm2_v001__cycle1__lam8__L120__seedA967139__mf12x50000__attempt001_2211_161805",
+   "roles": [
+    "magw_l8_nse"
+   ],
+   "run_id": "flashnh_wy_rotation_arm2_v001__cycle1__lam8__L120__seedA967139__mf12x50000__attempt001"
+  },
+  {
+   "cycle": 1,
+   "epoch": 4,
+   "evaluation_id": "c1__flashnh_wy_rotation_baseline_v001__cycle1__L120__seedA967139__mf12x50000__attempt001__ep004",
+   "family": "base",
+   "lambda": 0.0,
+   "nh_run_dir": "/sci/labs/efratmorin/omripo/Flash-NH/repos/flash-nh/US_data/data_download/Disk_volume_estimation/.scratch_local/wy_rotation_runs_v001/campaign/flashnh_wy_rotation_baseline_v001__cycle1__L120__seedA967139__mf12x50000__attempt001/runs/flashnh_wy_rotation_baseline_v001__cycle1__L120__seedA967139__mf12x50000__attempt001_1711_120330",
+   "roles": [
+    "base_flood"
+   ],
+   "run_id": "flashnh_wy_rotation_baseline_v001__cycle1__L120__seedA967139__mf12x50000__attempt001"
+  },
+  {
+   "cycle": 1,
+   "epoch": 10,
+   "evaluation_id": "c1__flashnh_wy_rotation_baseline_v001__cycle1__L120__seedA967139__mf12x50000__attempt001__ep010",
+   "family": "base",
+   "lambda": 0.0,
+   "nh_run_dir": "/sci/labs/efratmorin/omripo/Flash-NH/repos/flash-nh/US_data/data_download/Disk_volume_estimation/.scratch_local/wy_rotation_runs_v001/campaign/flashnh_wy_rotation_baseline_v001__cycle1__L120__seedA967139__mf12x50000__attempt001/runs/flashnh_wy_rotation_baseline_v001__cycle1__L120__seedA967139__mf12x50000__attempt001_1711_120330",
+   "roles": [
+    "base_nse"
+   ],
+   "run_id": "flashnh_wy_rotation_baseline_v001__cycle1__L120__seedA967139__mf12x50000__attempt001"
+  },
+  {
+   "cycle": 2,
+   "epoch": 6,
+   "evaluation_id": "c2__flashnh_wy_rotation_arm2_v001__cycle2__lam0p5__L120__seedA967139__mf12x50000__attempt001__ep006",
+   "family": "magw",
+   "lambda": 0.5,
+   "nh_run_dir": "/sci/labs/efratmorin/omripo/Flash-NH/repos/flash-nh/US_data/data_download/Disk_volume_estimation/.scratch_local/wy_rotation_arm2_v001/campaign/flashnh_wy_rotation_arm2_v001__cycle2__lam0p5__L120__seedA967139__mf12x50000__attempt001/runs/flashnh_wy_rotation_arm2_v001__cycle2__lam0p5__L120__seedA967139__mf12x50000__attempt001_2211_161805",
+   "roles": [
+    "magw_l0.5_flood"
+   ],
+   "run_id": "flashnh_wy_rotation_arm2_v001__cycle2__lam0p5__L120__seedA967139__mf12x50000__attempt001"
+  },
+  {
+   "cycle": 2,
+   "epoch": 8,
+   "evaluation_id": "c2__flashnh_wy_rotation_arm2_v001__cycle2__lam0p5__L120__seedA967139__mf12x50000__attempt001__ep008",
+   "family": "magw",
+   "lambda": 0.5,
+   "nh_run_dir": "/sci/labs/efratmorin/omripo/Flash-NH/repos/flash-nh/US_data/data_download/Disk_volume_estimation/.scratch_local/wy_rotation_arm2_v001/campaign/flashnh_wy_rotation_arm2_v001__cycle2__lam0p5__L120__seedA967139__mf12x50000__attempt001/runs/flashnh_wy_rotation_arm2_v001__cycle2__lam0p5__L120__seedA967139__mf12x50000__attempt001_2211_161805",
+   "roles": [
+    "magw_l0.5_nse",
+    "magw_nse"
+   ],
+   "run_id": "flashnh_wy_rotation_arm2_v001__cycle2__lam0p5__L120__seedA967139__mf12x50000__attempt001"
+  },
+  {
+   "cycle": 2,
+   "epoch": 10,
+   "evaluation_id": "c2__flashnh_wy_rotation_arm2_v001__cycle2__lam2__L120__seedA967139__mf12x50000__attempt001__ep010",
+   "family": "magw",
+   "lambda": 2.0,
+   "nh_run_dir": "/sci/labs/efratmorin/omripo/Flash-NH/repos/flash-nh/US_data/data_download/Disk_volume_estimation/.scratch_local/wy_rotation_arm2_v001/campaign/flashnh_wy_rotation_arm2_v001__cycle2__lam2__L120__seedA967139__mf12x50000__attempt001/runs/flashnh_wy_rotation_arm2_v001__cycle2__lam2__L120__seedA967139__mf12x50000__attempt001_2211_161805",
+   "roles": [
+    "magw_l2_nse"
+   ],
+   "run_id": "flashnh_wy_rotation_arm2_v001__cycle2__lam2__L120__seedA967139__mf12x50000__attempt001"
+  },
+  {
+   "cycle": 2,
+   "epoch": 11,
+   "evaluation_id": "c2__flashnh_wy_rotation_arm2_v001__cycle2__lam2__L120__seedA967139__mf12x50000__attempt001__ep011",
+   "family": "magw",
+   "lambda": 2.0,
+   "nh_run_dir": "/sci/labs/efratmorin/omripo/Flash-NH/repos/flash-nh/US_data/data_download/Disk_volume_estimation/.scratch_local/wy_rotation_arm2_v001/campaign/flashnh_wy_rotation_arm2_v001__cycle2__lam2__L120__seedA967139__mf12x50000__attempt001/runs/flashnh_wy_rotation_arm2_v001__cycle2__lam2__L120__seedA967139__mf12x50000__attempt001_2211_161805",
+   "roles": [
+    "magw_l2_flood"
+   ],
+   "run_id": "flashnh_wy_rotation_arm2_v001__cycle2__lam2__L120__seedA967139__mf12x50000__attempt001"
+  },
+  {
+   "cycle": 2,
+   "epoch": 10,
+   "evaluation_id": "c2__flashnh_wy_rotation_arm2_v001__cycle2__lam8__L120__seedA967139__mf12x50000__attempt001__ep010",
+   "family": "magw",
+   "lambda": 8.0,
+   "nh_run_dir": "/sci/labs/efratmorin/omripo/Flash-NH/repos/flash-nh/US_data/data_download/Disk_volume_estimation/.scratch_local/wy_rotation_arm2_v001/campaign/flashnh_wy_rotation_arm2_v001__cycle2__lam8__L120__seedA967139__mf12x50000__attempt001/runs/flashnh_wy_rotation_arm2_v001__cycle2__lam8__L120__seedA967139__mf12x50000__attempt001_2211_210637",
+   "roles": [
+    "magw_l8_nse"
+   ],
+   "run_id": "flashnh_wy_rotation_arm2_v001__cycle2__lam8__L120__seedA967139__mf12x50000__attempt001"
+  },
+  {
+   "cycle": 2,
+   "epoch": 11,
+   "evaluation_id": "c2__flashnh_wy_rotation_arm2_v001__cycle2__lam8__L120__seedA967139__mf12x50000__attempt001__ep011",
+   "family": "magw",
+   "lambda": 8.0,
+   "nh_run_dir": "/sci/labs/efratmorin/omripo/Flash-NH/repos/flash-nh/US_data/data_download/Disk_volume_estimation/.scratch_local/wy_rotation_arm2_v001/campaign/flashnh_wy_rotation_arm2_v001__cycle2__lam8__L120__seedA967139__mf12x50000__attempt001/runs/flashnh_wy_rotation_arm2_v001__cycle2__lam8__L120__seedA967139__mf12x50000__attempt001_2211_210637",
+   "roles": [
+    "magw_flood",
+    "magw_l8_flood"
+   ],
+   "run_id": "flashnh_wy_rotation_arm2_v001__cycle2__lam8__L120__seedA967139__mf12x50000__attempt001"
+  },
+  {
+   "cycle": 2,
+   "epoch": 2,
+   "evaluation_id": "c2__flashnh_wy_rotation_baseline_v001__cycle2__L120__seedA967139__mf12x50000__attempt001__ep002",
+   "family": "base",
+   "lambda": 0.0,
+   "nh_run_dir": "/sci/labs/efratmorin/omripo/Flash-NH/repos/flash-nh/US_data/data_download/Disk_volume_estimation/.scratch_local/wy_rotation_runs_v001/campaign/flashnh_wy_rotation_baseline_v001__cycle2__L120__seedA967139__mf12x50000__attempt001/runs/flashnh_wy_rotation_baseline_v001__cycle2__L120__seedA967139__mf12x50000__attempt001_1811_134856",
+   "roles": [
+    "base_nse"
+   ],
+   "run_id": "flashnh_wy_rotation_baseline_v001__cycle2__L120__seedA967139__mf12x50000__attempt001"
+  },
+  {
+   "cycle": 2,
+   "epoch": 7,
+   "evaluation_id": "c2__flashnh_wy_rotation_baseline_v001__cycle2__L120__seedA967139__mf12x50000__attempt001__ep007",
+   "family": "base",
+   "lambda": 0.0,
+   "nh_run_dir": "/sci/labs/efratmorin/omripo/Flash-NH/repos/flash-nh/US_data/data_download/Disk_volume_estimation/.scratch_local/wy_rotation_runs_v001/campaign/flashnh_wy_rotation_baseline_v001__cycle2__L120__seedA967139__mf12x50000__attempt001/runs/flashnh_wy_rotation_baseline_v001__cycle2__L120__seedA967139__mf12x50000__attempt001_1811_134856",
+   "roles": [
+    "base_flood"
+   ],
+   "run_id": "flashnh_wy_rotation_baseline_v001__cycle2__L120__seedA967139__mf12x50000__attempt001"
+  },
+  {
+   "cycle": 3,
+   "epoch": 7,
+   "evaluation_id": "c3__flashnh_wy_rotation_arm2_v001__cycle3__lam0p5__L120__seedA967139__mf12x50000__attempt001__ep007",
+   "family": "magw",
+   "lambda": 0.5,
+   "nh_run_dir": "/sci/labs/efratmorin/omripo/Flash-NH/repos/flash-nh/US_data/data_download/Disk_volume_estimation/.scratch_local/wy_rotation_arm2_v001/campaign/flashnh_wy_rotation_arm2_v001__cycle3__lam0p5__L120__seedA967139__mf12x50000__attempt001/runs/flashnh_wy_rotation_arm2_v001__cycle3__lam0p5__L120__seedA967139__mf12x50000__attempt001_2211_210901",
+   "roles": [
+    "magw_l0.5_nse",
+    "magw_nse"
+   ],
+   "run_id": "flashnh_wy_rotation_arm2_v001__cycle3__lam0p5__L120__seedA967139__mf12x50000__attempt001"
+  },
+  {
+   "cycle": 3,
+   "epoch": 11,
+   "evaluation_id": "c3__flashnh_wy_rotation_arm2_v001__cycle3__lam0p5__L120__seedA967139__mf12x50000__attempt001__ep011",
+   "family": "magw",
+   "lambda": 0.5,
+   "nh_run_dir": "/sci/labs/efratmorin/omripo/Flash-NH/repos/flash-nh/US_data/data_download/Disk_volume_estimation/.scratch_local/wy_rotation_arm2_v001/campaign/flashnh_wy_rotation_arm2_v001__cycle3__lam0p5__L120__seedA967139__mf12x50000__attempt001/runs/flashnh_wy_rotation_arm2_v001__cycle3__lam0p5__L120__seedA967139__mf12x50000__attempt001_2211_210901",
+   "roles": [
+    "magw_l0.5_flood"
+   ],
+   "run_id": "flashnh_wy_rotation_arm2_v001__cycle3__lam0p5__L120__seedA967139__mf12x50000__attempt001"
+  },
+  {
+   "cycle": 3,
+   "epoch": 7,
+   "evaluation_id": "c3__flashnh_wy_rotation_arm2_v001__cycle3__lam2__L120__seedA967139__mf12x50000__attempt001__ep007",
+   "family": "magw",
+   "lambda": 2.0,
+   "nh_run_dir": "/sci/labs/efratmorin/omripo/Flash-NH/repos/flash-nh/US_data/data_download/Disk_volume_estimation/.scratch_local/wy_rotation_arm2_v001/campaign/flashnh_wy_rotation_arm2_v001__cycle3__lam2__L120__seedA967139__mf12x50000__attempt001/runs/flashnh_wy_rotation_arm2_v001__cycle3__lam2__L120__seedA967139__mf12x50000__attempt001_2211_210637",
+   "roles": [
+    "magw_l2_nse"
+   ],
+   "run_id": "flashnh_wy_rotation_arm2_v001__cycle3__lam2__L120__seedA967139__mf12x50000__attempt001"
+  },
+  {
+   "cycle": 3,
+   "epoch": 11,
+   "evaluation_id": "c3__flashnh_wy_rotation_arm2_v001__cycle3__lam2__L120__seedA967139__mf12x50000__attempt001__ep011",
+   "family": "magw",
+   "lambda": 2.0,
+   "nh_run_dir": "/sci/labs/efratmorin/omripo/Flash-NH/repos/flash-nh/US_data/data_download/Disk_volume_estimation/.scratch_local/wy_rotation_arm2_v001/campaign/flashnh_wy_rotation_arm2_v001__cycle3__lam2__L120__seedA967139__mf12x50000__attempt001/runs/flashnh_wy_rotation_arm2_v001__cycle3__lam2__L120__seedA967139__mf12x50000__attempt001_2211_210637",
+   "roles": [
+    "magw_l2_flood"
+   ],
+   "run_id": "flashnh_wy_rotation_arm2_v001__cycle3__lam2__L120__seedA967139__mf12x50000__attempt001"
+  },
+  {
+   "cycle": 3,
+   "epoch": 7,
+   "evaluation_id": "c3__flashnh_wy_rotation_arm2_v001__cycle3__lam8__L120__seedA967139__mf12x50000__attempt001__ep007",
+   "family": "magw",
+   "lambda": 8.0,
+   "nh_run_dir": "/sci/labs/efratmorin/omripo/Flash-NH/repos/flash-nh/US_data/data_download/Disk_volume_estimation/.scratch_local/wy_rotation_arm2_v001/campaign/flashnh_wy_rotation_arm2_v001__cycle3__lam8__L120__seedA967139__mf12x50000__attempt001/runs/flashnh_wy_rotation_arm2_v001__cycle3__lam8__L120__seedA967139__mf12x50000__attempt001_2211_211025",
+   "roles": [
+    "magw_l8_nse"
+   ],
+   "run_id": "flashnh_wy_rotation_arm2_v001__cycle3__lam8__L120__seedA967139__mf12x50000__attempt001"
+  },
+  {
+   "cycle": 3,
+   "epoch": 11,
+   "evaluation_id": "c3__flashnh_wy_rotation_arm2_v001__cycle3__lam8__L120__seedA967139__mf12x50000__attempt001__ep011",
+   "family": "magw",
+   "lambda": 8.0,
+   "nh_run_dir": "/sci/labs/efratmorin/omripo/Flash-NH/repos/flash-nh/US_data/data_download/Disk_volume_estimation/.scratch_local/wy_rotation_arm2_v001/campaign/flashnh_wy_rotation_arm2_v001__cycle3__lam8__L120__seedA967139__mf12x50000__attempt001/runs/flashnh_wy_rotation_arm2_v001__cycle3__lam8__L120__seedA967139__mf12x50000__attempt001_2211_211025",
+   "roles": [
+    "magw_flood",
+    "magw_l8_flood"
+   ],
+   "run_id": "flashnh_wy_rotation_arm2_v001__cycle3__lam8__L120__seedA967139__mf12x50000__attempt001"
+  },
+  {
+   "cycle": 3,
+   "epoch": 1,
+   "evaluation_id": "c3__flashnh_wy_rotation_baseline_v001__cycle3__L120__seedA967139__mf12x50000__attempt001__ep001",
+   "family": "base",
+   "lambda": 0.0,
+   "nh_run_dir": "/sci/labs/efratmorin/omripo/Flash-NH/repos/flash-nh/US_data/data_download/Disk_volume_estimation/.scratch_local/wy_rotation_runs_v001/campaign/flashnh_wy_rotation_baseline_v001__cycle3__L120__seedA967139__mf12x50000__attempt001/runs/flashnh_wy_rotation_baseline_v001__cycle3__L120__seedA967139__mf12x50000__attempt001_1811_134856",
+   "roles": [
+    "base_nse"
+   ],
+   "run_id": "flashnh_wy_rotation_baseline_v001__cycle3__L120__seedA967139__mf12x50000__attempt001"
+  },
+  {
+   "cycle": 3,
+   "epoch": 8,
+   "evaluation_id": "c3__flashnh_wy_rotation_baseline_v001__cycle3__L120__seedA967139__mf12x50000__attempt001__ep008",
+   "family": "base",
+   "lambda": 0.0,
+   "nh_run_dir": "/sci/labs/efratmorin/omripo/Flash-NH/repos/flash-nh/US_data/data_download/Disk_volume_estimation/.scratch_local/wy_rotation_runs_v001/campaign/flashnh_wy_rotation_baseline_v001__cycle3__L120__seedA967139__mf12x50000__attempt001/runs/flashnh_wy_rotation_baseline_v001__cycle3__L120__seedA967139__mf12x50000__attempt001_1811_134856",
+   "roles": [
+    "base_flood"
+   ],
+   "run_id": "flashnh_wy_rotation_baseline_v001__cycle3__L120__seedA967139__mf12x50000__attempt001"
+  },
+  {
+   "cycle": 4,
+   "epoch": 6,
+   "evaluation_id": "c4__flashnh_wy_rotation_arm2_v001__cycle4__lam0p5__L120__seedA967139__mf12x50000__attempt001__ep006",
+   "family": "magw",
+   "lambda": 0.5,
+   "nh_run_dir": "/sci/labs/efratmorin/omripo/Flash-NH/repos/flash-nh/US_data/data_download/Disk_volume_estimation/.scratch_local/wy_rotation_arm2_v001/campaign/flashnh_wy_rotation_arm2_v001__cycle4__lam0p5__L120__seedA967139__mf12x50000__attempt001/runs/flashnh_wy_rotation_arm2_v001__cycle4__lam0p5__L120__seedA967139__mf12x50000__attempt001_2211_211159",
+   "roles": [
+    "magw_l0.5_flood"
+   ],
+   "run_id": "flashnh_wy_rotation_arm2_v001__cycle4__lam0p5__L120__seedA967139__mf12x50000__attempt001"
+  },
+  {
+   "cycle": 4,
+   "epoch": 8,
+   "evaluation_id": "c4__flashnh_wy_rotation_arm2_v001__cycle4__lam0p5__L120__seedA967139__mf12x50000__attempt001__ep008",
+   "family": "magw",
+   "lambda": 0.5,
+   "nh_run_dir": "/sci/labs/efratmorin/omripo/Flash-NH/repos/flash-nh/US_data/data_download/Disk_volume_estimation/.scratch_local/wy_rotation_arm2_v001/campaign/flashnh_wy_rotation_arm2_v001__cycle4__lam0p5__L120__seedA967139__mf12x50000__attempt001/runs/flashnh_wy_rotation_arm2_v001__cycle4__lam0p5__L120__seedA967139__mf12x50000__attempt001_2211_211159",
+   "roles": [
+    "magw_l0.5_nse",
+    "magw_nse"
+   ],
+   "run_id": "flashnh_wy_rotation_arm2_v001__cycle4__lam0p5__L120__seedA967139__mf12x50000__attempt001"
+  },
+  {
+   "cycle": 4,
+   "epoch": 8,
+   "evaluation_id": "c4__flashnh_wy_rotation_arm2_v001__cycle4__lam2__L120__seedA967139__mf12x50000__attempt001__ep008",
+   "family": "magw",
+   "lambda": 2.0,
+   "nh_run_dir": "/sci/labs/efratmorin/omripo/Flash-NH/repos/flash-nh/US_data/data_download/Disk_volume_estimation/.scratch_local/wy_rotation_arm2_v001/campaign/flashnh_wy_rotation_arm2_v001__cycle4__lam2__L120__seedA967139__mf12x50000__attempt001/runs/flashnh_wy_rotation_arm2_v001__cycle4__lam2__L120__seedA967139__mf12x50000__attempt001_2311_015815",
+   "roles": [
+    "magw_flood",
+    "magw_l2_flood",
+    "magw_l2_nse"
+   ],
+   "run_id": "flashnh_wy_rotation_arm2_v001__cycle4__lam2__L120__seedA967139__mf12x50000__attempt001"
+  },
+  {
+   "cycle": 4,
+   "epoch": 6,
+   "evaluation_id": "c4__flashnh_wy_rotation_arm2_v001__cycle4__lam8__L120__seedA967139__mf12x50000__attempt001__ep006",
+   "family": "magw",
+   "lambda": 8.0,
+   "nh_run_dir": "/sci/labs/efratmorin/omripo/Flash-NH/repos/flash-nh/US_data/data_download/Disk_volume_estimation/.scratch_local/wy_rotation_arm2_v001/campaign/flashnh_wy_rotation_arm2_v001__cycle4__lam8__L120__seedA967139__mf12x50000__attempt001/runs/flashnh_wy_rotation_arm2_v001__cycle4__lam8__L120__seedA967139__mf12x50000__attempt001_2311_015659",
+   "roles": [
+    "magw_l8_flood"
+   ],
+   "run_id": "flashnh_wy_rotation_arm2_v001__cycle4__lam8__L120__seedA967139__mf12x50000__attempt001"
+  },
+  {
+   "cycle": 4,
+   "epoch": 11,
+   "evaluation_id": "c4__flashnh_wy_rotation_arm2_v001__cycle4__lam8__L120__seedA967139__mf12x50000__attempt001__ep011",
+   "family": "magw",
+   "lambda": 8.0,
+   "nh_run_dir": "/sci/labs/efratmorin/omripo/Flash-NH/repos/flash-nh/US_data/data_download/Disk_volume_estimation/.scratch_local/wy_rotation_arm2_v001/campaign/flashnh_wy_rotation_arm2_v001__cycle4__lam8__L120__seedA967139__mf12x50000__attempt001/runs/flashnh_wy_rotation_arm2_v001__cycle4__lam8__L120__seedA967139__mf12x50000__attempt001_2311_015659",
+   "roles": [
+    "magw_l8_nse"
+   ],
+   "run_id": "flashnh_wy_rotation_arm2_v001__cycle4__lam8__L120__seedA967139__mf12x50000__attempt001"
+  },
+  {
+   "cycle": 4,
+   "epoch": 6,
+   "evaluation_id": "c4__flashnh_wy_rotation_baseline_v001__cycle4__L120__seedA967139__mf12x50000__attempt001__ep006",
+   "family": "base",
+   "lambda": 0.0,
+   "nh_run_dir": "/sci/labs/efratmorin/omripo/Flash-NH/repos/flash-nh/US_data/data_download/Disk_volume_estimation/.scratch_local/wy_rotation_runs_v001/campaign/flashnh_wy_rotation_baseline_v001__cycle4__L120__seedA967139__mf12x50000__attempt001/runs/flashnh_wy_rotation_baseline_v001__cycle4__L120__seedA967139__mf12x50000__attempt001_1811_134906",
+   "roles": [
+    "base_flood"
+   ],
+   "run_id": "flashnh_wy_rotation_baseline_v001__cycle4__L120__seedA967139__mf12x50000__attempt001"
+  },
+  {
+   "cycle": 4,
+   "epoch": 11,
+   "evaluation_id": "c4__flashnh_wy_rotation_baseline_v001__cycle4__L120__seedA967139__mf12x50000__attempt001__ep011",
+   "family": "base",
+   "lambda": 0.0,
+   "nh_run_dir": "/sci/labs/efratmorin/omripo/Flash-NH/repos/flash-nh/US_data/data_download/Disk_volume_estimation/.scratch_local/wy_rotation_runs_v001/campaign/flashnh_wy_rotation_baseline_v001__cycle4__L120__seedA967139__mf12x50000__attempt001/runs/flashnh_wy_rotation_baseline_v001__cycle4__L120__seedA967139__mf12x50000__attempt001_1811_134906",
+   "roles": [
+    "base_nse"
+   ],
+   "run_id": "flashnh_wy_rotation_baseline_v001__cycle4__L120__seedA967139__mf12x50000__attempt001"
+  },
+  {
+   "cycle": 5,
+   "epoch": 5,
+   "evaluation_id": "c5__flashnh_wy_rotation_arm2_v001__cycle5__lam0p5__L120__seedA967139__mf12x50000__attempt001__ep005",
+   "family": "magw",
+   "lambda": 0.5,
+   "nh_run_dir": "/sci/labs/efratmorin/omripo/Flash-NH/repos/flash-nh/US_data/data_download/Disk_volume_estimation/.scratch_local/wy_rotation_arm2_v001/campaign/flashnh_wy_rotation_arm2_v001__cycle5__lam0p5__L120__seedA967139__mf12x50000__attempt001/runs/flashnh_wy_rotation_arm2_v001__cycle5__lam0p5__L120__seedA967139__mf12x50000__attempt001_2311_015716",
+   "roles": [
+    "magw_l0.5_flood"
+   ],
+   "run_id": "flashnh_wy_rotation_arm2_v001__cycle5__lam0p5__L120__seedA967139__mf12x50000__attempt001"
+  },
+  {
+   "cycle": 5,
+   "epoch": 11,
+   "evaluation_id": "c5__flashnh_wy_rotation_arm2_v001__cycle5__lam0p5__L120__seedA967139__mf12x50000__attempt001__ep011",
+   "family": "magw",
+   "lambda": 0.5,
+   "nh_run_dir": "/sci/labs/efratmorin/omripo/Flash-NH/repos/flash-nh/US_data/data_download/Disk_volume_estimation/.scratch_local/wy_rotation_arm2_v001/campaign/flashnh_wy_rotation_arm2_v001__cycle5__lam0p5__L120__seedA967139__mf12x50000__attempt001/runs/flashnh_wy_rotation_arm2_v001__cycle5__lam0p5__L120__seedA967139__mf12x50000__attempt001_2311_015716",
+   "roles": [
+    "magw_l0.5_nse",
+    "magw_nse"
+   ],
+   "run_id": "flashnh_wy_rotation_arm2_v001__cycle5__lam0p5__L120__seedA967139__mf12x50000__attempt001"
+  },
+  {
+   "cycle": 5,
+   "epoch": 3,
+   "evaluation_id": "c5__flashnh_wy_rotation_arm2_v001__cycle5__lam2__L120__seedA967139__mf12x50000__attempt001__ep003",
+   "family": "magw",
+   "lambda": 2.0,
+   "nh_run_dir": "/sci/labs/efratmorin/omripo/Flash-NH/repos/flash-nh/US_data/data_download/Disk_volume_estimation/.scratch_local/wy_rotation_arm2_v001/campaign/flashnh_wy_rotation_arm2_v001__cycle5__lam2__L120__seedA967139__mf12x50000__attempt001/runs/flashnh_wy_rotation_arm2_v001__cycle5__lam2__L120__seedA967139__mf12x50000__attempt001_2311_015830",
+   "roles": [
+    "magw_l2_nse"
+   ],
+   "run_id": "flashnh_wy_rotation_arm2_v001__cycle5__lam2__L120__seedA967139__mf12x50000__attempt001"
+  },
+  {
+   "cycle": 5,
+   "epoch": 9,
+   "evaluation_id": "c5__flashnh_wy_rotation_arm2_v001__cycle5__lam2__L120__seedA967139__mf12x50000__attempt001__ep009",
+   "family": "magw",
+   "lambda": 2.0,
+   "nh_run_dir": "/sci/labs/efratmorin/omripo/Flash-NH/repos/flash-nh/US_data/data_download/Disk_volume_estimation/.scratch_local/wy_rotation_arm2_v001/campaign/flashnh_wy_rotation_arm2_v001__cycle5__lam2__L120__seedA967139__mf12x50000__attempt001/runs/flashnh_wy_rotation_arm2_v001__cycle5__lam2__L120__seedA967139__mf12x50000__attempt001_2311_015830",
+   "roles": [
+    "magw_l2_flood"
+   ],
+   "run_id": "flashnh_wy_rotation_arm2_v001__cycle5__lam2__L120__seedA967139__mf12x50000__attempt001"
+  },
+  {
+   "cycle": 5,
+   "epoch": 5,
+   "evaluation_id": "c5__flashnh_wy_rotation_arm2_v001__cycle5__lam8__L120__seedA967139__mf12x50000__attempt001__ep005",
+   "family": "magw",
+   "lambda": 8.0,
+   "nh_run_dir": "/sci/labs/efratmorin/omripo/Flash-NH/repos/flash-nh/US_data/data_download/Disk_volume_estimation/.scratch_local/wy_rotation_arm2_v001/campaign/flashnh_wy_rotation_arm2_v001__cycle5__lam8__L120__seedA967139__mf12x50000__attempt001/runs/flashnh_wy_rotation_arm2_v001__cycle5__lam8__L120__seedA967139__mf12x50000__attempt001_2311_015908",
+   "roles": [
+    "magw_flood",
+    "magw_l8_flood"
+   ],
+   "run_id": "flashnh_wy_rotation_arm2_v001__cycle5__lam8__L120__seedA967139__mf12x50000__attempt001"
+  },
+  {
+   "cycle": 5,
+   "epoch": 6,
+   "evaluation_id": "c5__flashnh_wy_rotation_arm2_v001__cycle5__lam8__L120__seedA967139__mf12x50000__attempt001__ep006",
+   "family": "magw",
+   "lambda": 8.0,
+   "nh_run_dir": "/sci/labs/efratmorin/omripo/Flash-NH/repos/flash-nh/US_data/data_download/Disk_volume_estimation/.scratch_local/wy_rotation_arm2_v001/campaign/flashnh_wy_rotation_arm2_v001__cycle5__lam8__L120__seedA967139__mf12x50000__attempt001/runs/flashnh_wy_rotation_arm2_v001__cycle5__lam8__L120__seedA967139__mf12x50000__attempt001_2311_015908",
+   "roles": [
+    "magw_l8_nse"
+   ],
+   "run_id": "flashnh_wy_rotation_arm2_v001__cycle5__lam8__L120__seedA967139__mf12x50000__attempt001"
+  },
+  {
+   "cycle": 5,
+   "epoch": 5,
+   "evaluation_id": "c5__flashnh_wy_rotation_baseline_v001__cycle5__L120__seedA967139__mf12x50000__attempt001__ep005",
+   "family": "base",
+   "lambda": 0.0,
+   "nh_run_dir": "/sci/labs/efratmorin/omripo/Flash-NH/repos/flash-nh/US_data/data_download/Disk_volume_estimation/.scratch_local/wy_rotation_runs_v001/campaign/flashnh_wy_rotation_baseline_v001__cycle5__L120__seedA967139__mf12x50000__attempt001/runs/flashnh_wy_rotation_baseline_v001__cycle5__L120__seedA967139__mf12x50000__attempt001_1811_134906",
+   "roles": [
+    "base_flood"
+   ],
+   "run_id": "flashnh_wy_rotation_baseline_v001__cycle5__L120__seedA967139__mf12x50000__attempt001"
+  },
+  {
+   "cycle": 5,
+   "epoch": 11,
+   "evaluation_id": "c5__flashnh_wy_rotation_baseline_v001__cycle5__L120__seedA967139__mf12x50000__attempt001__ep011",
+   "family": "base",
+   "lambda": 0.0,
+   "nh_run_dir": "/sci/labs/efratmorin/omripo/Flash-NH/repos/flash-nh/US_data/data_download/Disk_volume_estimation/.scratch_local/wy_rotation_runs_v001/campaign/flashnh_wy_rotation_baseline_v001__cycle5__L120__seedA967139__mf12x50000__attempt001/runs/flashnh_wy_rotation_baseline_v001__cycle5__L120__seedA967139__mf12x50000__attempt001_1811_134906",
+   "roles": [
+    "base_nse"
+   ],
+   "run_id": "flashnh_wy_rotation_baseline_v001__cycle5__L120__seedA967139__mf12x50000__attempt001"
+  }
+ ],
+ "manifest_id": "flashnh_wy2026_checkpoint_manifest_v001",
+ "n_evaluations": 39,
+ "n_picks": 50,
+ "n_runs": 20,
+ "opening_contract_id": "flashnh_wy2026_opening_v001",
+ "rule": "every stage-C pick (base and magw; nse and flood; overall and per lambda) of every cycle; a (run, epoch) named by several roles is evaluated once and shared",
+ "schema_version": 1,
+ "sources_sha256": {
+  "cycle1": {
+   "checkpoint_picks_base.json": "8bdfa5bf8b1742bc35ae06e5bd3de9441e937d90c10d60cec13f08cd3aea2113",
+   "checkpoint_picks_magw.json": "a5014d96fe5815da8137d18ef1d3041e241dbec8129e55374ca8c13bbe86ad7e",
+   "recheck/cycle1.json": "4457d3c0370e4e3a54995abba5df4dc2aae7e258b32ed49c4516e2d88841ee8a",
+   "stage_c_inputs_manifest.json": "df870abe6a29e97eb54d9b061b595e5142ff58afe02f6f7a2fbd071ed79d2574"
+  },
+  "cycle2": {
+   "checkpoint_picks_base.json": "960f89cd41140e5d90ab306dc1244a76a7fb7c0b07601a3f0910a26a91ea5fd6",
+   "checkpoint_picks_magw.json": "53e73e9143a67b5934f11438cf271257e059e11708a11df0b4c7f7582f72f4fe",
+   "recheck/cycle2.json": "6a7ab9f52a50e90a53be988f648a7c3480c7ed40dc6ae2d7547ee069776d713e",
+   "stage_c_inputs_manifest.json": "85066a50ad2ae0fed00433250d538bee0453c85921b9265eb33cdf831cc7bcea"
+  },
+  "cycle3": {
+   "checkpoint_picks_base.json": "78f4010d5f0961e3a065d853d7a27c4cdaf1e76dd8c4e2d57d908696bfd407e4",
+   "checkpoint_picks_magw.json": "03c1229aafa12280e487a2250ea8d901052cc2ffc19aee0bd91a1533788ef08d",
+   "recheck/cycle3.json": "bd5b84e3161406355065a516975ea0ecb5772f41b390c79ca64fd4ae250c9e97",
+   "stage_c_inputs_manifest.json": "09347a1c0b0080e5994891be82ffbda1d5a35d3d6ac02953ad6c44db64c9befb"
+  },
+  "cycle4": {
+   "checkpoint_picks_base.json": "20490d7c68f51a61822cdf0aad5b5bfb5ce8c4dc3f7145323f5bffcad1c6ecc5",
+   "checkpoint_picks_magw.json": "2c404be7b899d2387c5233183431b8ba6b2da685a06bcd27268febe5f148a05d",
+   "recheck/cycle4.json": "6a1f34c912d8f5969828aad894a73bbf146d8225a380351fff1468c251d11950",
+   "stage_c_inputs_manifest.json": "b6eb3cfed8c9410a4ec564f07f250d7b6576d4fdbfbd83204cda0f87a8652dda"
+  },
+  "cycle5": {
+   "checkpoint_picks_base.json": "2c5c85caea2b5decf58ccbc1c032615e37f4b3863dba580f8dbcd57e7b09d172",
+   "checkpoint_picks_magw.json": "0e407ad56b67dc7c979d3341eca08012b8bcc7e1b76e9287dbe7f2fa0d9f479e",
+   "recheck/cycle5.json": "f9c34854e6e5fd8bfb4cba04ebd13e4032b7402c8cc24f82342ddfd551176139",
+   "stage_c_inputs_manifest.json": "08abdb0e8650e79db948f9dd306e3b32c1b7dad1034d0a49a7b06435743e61ba"
+  }
+ },
+ "status": "PREPARED_FOR_REVIEW"
+}
