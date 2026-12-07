@@ -663,7 +663,7 @@ def test_a_real_claim_opens_the_loader_until_the_opening_is_finalised(package, c
     (synthetic launch, as in test_sealed_scope_opening) with the loader."""
     from src.baseline.atomic_shard_store import sha256_path
     from src.baseline.nh_dataset import FlashNHDatasetError
-    from test_sealed_scope_opening import Launch
+    from test_sealed_scope_opening import POP, Launch
 
     L = Launch(tmp_path, tmp_path_factory, monkeypatch)
     scope = wo.EVALUATION_SLOTS["dev_wy2026"]["scope_id"]
@@ -673,7 +673,7 @@ def test_a_real_claim_opens_the_loader_until_the_opening_is_finalised(package, c
     staging = sealed.scope_staging_dir(STAGE, scope)
     ds, frames, _ = _opening_dataset(package, contract_path, trained, "claimed", slot="dev_wy2026")
     assert sorted(frames) == sorted(DEV) and len(ds) > 0
-    sealed.freeze_scope_thresholds(STAGE, scope, table_path=L.table(scope))
+    sealed.freeze_scope_thresholds(STAGE, scope, table_path=L.table(scope), basin_ids=POP)
     (staging / "report.json").write_text("{}", encoding="utf-8")
     outputs = {p.relative_to(staging).as_posix(): sha256_path(p) for p in staging.rglob("*") if p.is_file()}
     sealed.finalise_scope_opening(STAGE, scope, outputs=outputs)

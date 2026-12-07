@@ -66,8 +66,9 @@ own logged decision.
   RESCORE_REQUIRED). Then an exclusive-create receipt and the staging folder.
 * :func:`read_ledger` / :func:`ledger_line` / :func:`append_ledger_entry` --
   the tracked opening ledger.
-* :func:`freeze_scope_thresholds` -- records the scope's flood-threshold table
-  (sha256) once, before any prediction file exists in the scope folder.
+* :func:`freeze_scope_thresholds` -- copies the scope's flood-threshold table
+  into the scope folder and records it (sha256) once, before any prediction
+  file exists there; its basin ids must lie in the scope's population.
 * :func:`verify_scope_for_scoring` -- the first call of every scoring entry
   point: re-checks the scoring files, the procedure and the threshold table,
   and writes a scoring record.
@@ -104,6 +105,8 @@ STAGE_ROOT_DIR = "sealed_openings"
 RECEIPT_NAME = "SEALED_SCOPE_OPENED.json"
 RECEIPT_FORMAT = 2
 THRESHOLDS_NAME = "SCOPE_THRESHOLDS_FROZEN.json"
+# The frozen threshold table, copied into the scope folder (review 2026-12-07, item 5).
+THRESHOLDS_TABLE_NAME = "SCOPE_THRESHOLDS_TABLE.csv"
 RESCORE_NAME = "RESCORE_REQUIRED.json"
 SCORING_RECORDS_DIR = "scoring_records"
 STAGING_NAME = "opening.staging"
@@ -192,12 +195,16 @@ def _check_scope(scope_id) -> None:
 
 
 def _exclusive_write(path: Path, obj, what: str) -> None:
+    _exclusive_write_bytes(path, _dump(obj), what)
+
+
+def _exclusive_write_bytes(path: Path, data: bytes, what: str) -> None:
     try:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o444)
     except FileExistsError as exc:
         raise SealedScopeOpeningError(f"{path} appeared during the {what}; another process won") from exc
     with os.fdopen(fd, "wb") as fh:
-        fh.write(_dump(obj))
+        fh.write(data)
         fh.flush()
         os.fsync(fh.fileno())
 
@@ -604,7 +611,7 @@ def _allowed_before_predictions(parts: Sequence[str]) -> bool:
     if parts[0].startswith(FAILED_PREFIX):
         return list(parts[1:]) == [FAILED_RECORD_NAME] or _allowed_before_predictions(parts[1:])
     if len(parts) == 1:
-        return parts[0] in (RECEIPT_NAME, THRESHOLDS_NAME)
+        return parts[0] in (RECEIPT_NAME, THRESHOLDS_NAME, THRESHOLDS_TABLE_NAME)
     if parts[0] != STAGING_NAME or len(parts) < 5 or parts[2] != "runs":
         return False
     inner = parts[4:]
@@ -659,13 +666,13 @@ def _check_technical_retry(root: Path, *, stage_id: str, scope_id: str, supersed
 
 def _move_failed_attempt(root: Path, retry: Mapping, *, stage_id: str, scope_id: str, supersedes: str,
                          approval_path, stamp: str) -> list[str]:
-    """Move the crashed attempt's receipt, threshold record and staging folder
-    into ``opening.failed_attemptNN`` and write the record that names the
-    receipt (only this code moves an attempt; never by hand)."""
+    """Move the crashed attempt's receipt, threshold record and table and
+    staging folder into ``opening.failed_attemptNN`` and write the record that
+    names the receipt (only this code moves an attempt; never by hand)."""
     folder = retry["folder"]
     folder.mkdir()
     moved = []
-    for name in (STAGING_NAME, THRESHOLDS_NAME, RECEIPT_NAME):
+    for name in (STAGING_NAME, THRESHOLDS_TABLE_NAME, THRESHOLDS_NAME, RECEIPT_NAME):
         if (root / name).exists():
             _rename_folder(root / name, folder / name)
             moved.append(name)
@@ -728,6 +735,14 @@ def claim_scope_opening(*, stage_id: str, scope_id: str, approval_path, scope_co
     if scope_contract.get("scope_id") != scope_id:
         raise SealedScopeOpeningError(f"scope {scope_id}: contract is for {scope_contract.get('scope_id')!r}")
     contract_sha = _checksum_ok(scope_contract, f"scope contract {scope_id}")
+    # The scope's basin population, which the threshold freeze checks its
+    # table against (review 2026-12-07, item 5).
+    pop = scope_contract.get("basin_population") or {}
+    if (type(pop.get("count")) is not int or pop["count"] <= 0
+            or not re.fullmatch(r"[0-9a-f]{64}", str(pop.get("membership_sha256", "")))):
+        raise SealedScopeOpeningError(f"scope contract {scope_id} names no basin population (count and "
+                                      f"membership sha256)")
+    population = {"count": pop["count"], "membership_sha256": pop["membership_sha256"]}
     manifest_sha = _checksum_ok(manifest, "checkpoint manifest")
     proc = verify_scoring_procedure(scoring_procedure, check_files=True)
     if proc["stage_id"] != stage_id:
@@ -805,6 +820,7 @@ def claim_scope_opening(*, stage_id: str, scope_id: str, approval_path, scope_co
         # The test-period contract the run folders must use (the held-out
         # contract names the WY2026 opening contract it was derived with).
         "dates_contract_sha256": scope_contract.get("wy2026_opening_contract_sha256", contract_sha),
+        "basin_population": population,
         "package_dirs": dirs,
         "scoring_files": dict(sorted(proc["scoring_files"].items())),
         "unreadable_files_skipped": unreadable,
@@ -890,15 +906,65 @@ def check_open_run_folder(stage_id, scope_id, run_dir) -> Path:
     return staging
 
 
-def freeze_scope_thresholds(stage_id: str, scope_id: str, *, table_path, now: Optional[datetime] = None) -> dict:
-    """Record the scope's per-basin flood-threshold table once, by sha256,
-    before any prediction is read: refuses if a prediction file already exists
-    anywhere in the scope's folder. The table is computed by the frozen
-    threshold method (development scope: the frozen through-WY2025 table;
-    held-out scope: from each basin's own record before WY2026)."""
+def _membership_sha256(basin_ids: Sequence[str]) -> str:
+    """The membership hash the scope contracts carry: sorted unique ids, one
+    per line, newline-terminated -- the same as
+    ``devpop_common120_audit_contract.canonical_membership_sha256`` (a test
+    checks they agree), kept here so this module imports nothing heavy."""
+    return hashlib.sha256("".join(f"{b}\n" for b in sorted({str(b) for b in basin_ids})).encode("utf-8")).hexdigest()
+
+
+def _table_ids(data: bytes, id_column: str, what: str) -> list[str]:
+    """The ``id_column`` value of each non-empty row of a CSV table; refuses
+    a missing column, an empty id or a repeated id."""
+    import csv
+    import io
+
+    try:
+        rows = list(csv.reader(io.StringIO(data.decode("utf-8-sig"))))
+    except (UnicodeDecodeError, csv.Error) as exc:
+        raise SealedScopeOpeningError(f"{what} is not a readable CSV table: {exc}") from exc
+    if not rows or id_column not in [c.strip() for c in rows[0]]:
+        raise SealedScopeOpeningError(f"{what} has no {id_column!r} column")
+    i = [c.strip() for c in rows[0]].index(id_column)
+    ids = [(r[i].strip() if i < len(r) else "") for r in rows[1:] if any(c.strip() for c in r)]
+    if "" in ids:
+        raise SealedScopeOpeningError(f"{what} has a row with no {id_column}")
+    seen, repeated = set(), set()
+    for b in ids:
+        (repeated if b in seen else seen).add(b)
+    if repeated:
+        raise SealedScopeOpeningError(f"{what} repeats {id_column} {sorted(repeated)[:5]}")
+    return ids
+
+
+def _check_frozen_table(root: Path, trec: Mapping) -> None:
+    table = root / THRESHOLDS_TABLE_NAME
+    if (trec.get("table_file") != THRESHOLDS_TABLE_NAME or not table.is_file()
+            or sha256_path(table) != trec.get("table_sha256")):
+        raise SealedScopeOpeningError(f"threshold table {table} changed or vanished after it was frozen")
+
+
+def freeze_scope_thresholds(stage_id: str, scope_id: str, *, table_path, basin_ids: Sequence[str],
+                            id_column: str = "STAID", now: Optional[datetime] = None) -> dict:
+    """Freeze the scope's per-basin flood-threshold table once, before any
+    prediction is read: refuses if a prediction file already exists anywhere
+    in the scope's folder. The table is computed by the frozen threshold
+    method (development scope: the frozen through-WY2025 table; held-out
+    scope: from each basin's own record before WY2026).
+
+    The table is copied into the scope's folder (``THRESHOLDS_TABLE_NAME``)
+    and recorded by sha256, so scoring and finalising check the copy, not a
+    file elsewhere that may move or be rewritten (review 2026-12-07, item 5).
+    ``basin_ids``: the scope's basin population, which must be the one the
+    receipt names (count and membership sha256). The table's ``id_column``
+    ids must be unique and all in the population; a population basin with no
+    row is allowed (the event scores exclude it as "no threshold row") and
+    counted in the record. On a technical retry the table must be the same
+    bytes as the one the moved attempt froze, if it froze one."""
     receipt_path, _staging = _claimed(stage_id, scope_id)
     root = receipt_path.parent
-    if (root / THRESHOLDS_NAME).exists():
+    if (root / THRESHOLDS_NAME).exists() or (root / THRESHOLDS_TABLE_NAME).exists():
         raise SealedScopeOpeningError(f"thresholds of {scope_id} are already frozen; they are frozen once")
     early = sorted(p.as_posix() for p in root.rglob(PREDICTION_FILE_NAME))
     if early:
@@ -907,8 +973,37 @@ def freeze_scope_thresholds(stage_id: str, scope_id: str, *, table_path, now: Op
     if not table.is_file():
         raise SealedScopeOpeningError(f"threshold table {table} not found")
     receipt = _read_json(receipt_path, "opening receipt")
-    record = {"scope_id": scope_id, "stage_id": receipt["stage_id"], "table_path": table.as_posix(),
-              "table_sha256": sha256_path(table), "receipt_sha256": sha256_path(receipt_path),
+    pop = receipt.get("basin_population") or {}
+    population = [str(b) for b in basin_ids]
+    if (len(set(population)) != len(population) or len(population) != pop.get("count")
+            or _membership_sha256(population) != pop.get("membership_sha256")):
+        raise SealedScopeOpeningError(f"the basin list given for {scope_id} is not the population its receipt "
+                                      f"names ({pop.get('count')} basins, membership {pop.get('membership_sha256')})")
+    data = table.read_bytes()
+    rows = _table_ids(data, id_column, f"threshold table {table}")
+    outside = sorted(set(rows) - set(population))
+    if outside:
+        raise SealedScopeOpeningError(f"threshold table {table} has {len(outside)} row(s) for basins outside the "
+                                      f"{scope_id} population, e.g. {outside[:5]}")
+    sha = hashlib.sha256(data).hexdigest()
+    retry = receipt.get("technical_retry")
+    if retry:
+        moved = root / retry["failed_attempt_folder"] / THRESHOLDS_NAME
+        if moved.is_file():
+            before = _read_json(moved, "moved threshold record").get("table_sha256")
+            if before != sha:
+                raise SealedScopeOpeningError(f"threshold table {table} ({sha}) is not the table the crashed attempt "
+                                              f"froze ({before}); a technical retry freezes the same table")
+    copy = root / THRESHOLDS_TABLE_NAME
+    _exclusive_write_bytes(copy, data, "threshold freeze")
+    if sha256_path(copy) != sha:
+        raise SealedScopeOpeningError(f"the copy {copy} of the threshold table differs from its source")
+    record = {"scope_id": scope_id, "stage_id": receipt["stage_id"], "table_file": THRESHOLDS_TABLE_NAME,
+              "source_table_path": table.as_posix(), "table_sha256": sha, "id_column": id_column,
+              "n_rows": len(rows), "population_count": len(population),
+              "population_membership_sha256": pop["membership_sha256"],
+              "population_basins_without_row": len(population) - len(rows),
+              "receipt_sha256": sha256_path(receipt_path),
               "threshold_method_sha256": receipt["threshold_method_sha256"], "frozen_at_utc": _now(now)}
     _exclusive_write(root / THRESHOLDS_NAME, record, "threshold freeze")
     return record
@@ -946,9 +1041,7 @@ def verify_scope_for_scoring(stage_id: str, scope_id: str, *, scoring_procedure:
     trec = _read_json(tpath, "threshold record")
     if trec.get("receipt_sha256") != sha256_path(receipt_path):
         raise SealedScopeOpeningError(f"threshold record of {scope_id} names another receipt")
-    table = Path(trec["table_path"])
-    if not table.is_file() or sha256_path(table) != trec["table_sha256"]:
-        raise SealedScopeOpeningError(f"threshold table {table} changed or vanished after it was frozen")
+    _check_frozen_table(root, trec)
     checkout = checkout_state()
     stamp = _now(now)
     record = {"stage_id": stage_id, "scope_id": scope_id, "entry_point": entry_point,
@@ -998,10 +1091,7 @@ def finalise_scope_opening(stage_id: str, scope_id: str, *, outputs: Mapping[str
     if not thresholds.is_file():
         raise SealedScopeOpeningError(f"thresholds of {scope_id} were never frozen; nothing is finalised "
                                       f"without them")
-    trec = _read_json(thresholds, "threshold record")
-    table = Path(trec["table_path"])
-    if not table.is_file() or sha256_path(table) != trec["table_sha256"]:
-        raise SealedScopeOpeningError(f"threshold table {table} changed or vanished after it was frozen")
+    _check_frozen_table(root, _read_json(thresholds, "threshold record"))
     if not outputs:
         raise SealedScopeOpeningError(f"scope {scope_id} has no outputs")
     target = staging / OUTPUTS_MANIFEST_NAME

@@ -621,9 +621,11 @@ def test_event_score_inputs_list_every_evaluation_per_slot(tmp_path, slot):
 def _open_one_scope(O, slot):
     sid = w.EVALUATION_SLOTS[slot]["scope_id"]
     receipt = O.claim(sid)
+    population = w._basin_list(O.holdout_list if sid == HO else O.dev_list)  # basin ids only
     table = O.tmp / f"thresholds_{sid}.csv"
-    table.write_text("basin,q2,q5\nsynthetic,1,2\n", encoding="utf-8")
-    sealed.freeze_scope_thresholds("stage1", sid, table_path=table)
+    table.write_text("STAID,n_usable,q2_m3s,q5_m3s\n" + "".join(f"{b},20,1.0,2.0\n" for b in population[:5]),
+                     encoding="utf-8")
+    sealed.freeze_scope_thresholds("stage1", sid, table_path=table, basin_ids=population)
     run = _magw_run(O.tmp)
     if not Path(run["nh_run_dir"]).exists():
         O.source(run)

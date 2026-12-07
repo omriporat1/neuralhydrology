@@ -727,6 +727,7 @@ def event_score_inputs(manifest: Mapping, *, stage_id: str, slot: str) -> dict:
                       "output file; otherwise it refuses",
         "receipt": (root / sealed.RECEIPT_NAME).as_posix(),
         "thresholds_record": (root / sealed.THRESHOLDS_NAME).as_posix(),
+        "thresholds_table": (root / sealed.THRESHOLDS_TABLE_NAME).as_posix(),
         "outputs_manifest": (root / sealed.FINAL_NAME / sealed.OUTPUTS_MANIFEST_NAME).as_posix(),
         "must_verify": ["first call: verify_scope_for_scoring (receipt, scoring files, scoring procedure, "
                         "threshold table; writes a scoring record)",

@@ -23,6 +23,9 @@ from src.baseline.atomic_shard_store import canonical_json_sha256, sha256_path
 FROZEN_COMMIT = "a" * 40
 PKG = {"pkg_v003": "b" * 64, "pkg_v002": "c" * 64}
 WY, HO = sealed.SEALED_SCOPES
+# A synthetic basin population (every synthetic scope contract names it).
+POP = ["01000001", "01000002", "01000003"]
+TABLE = "STAID,n_usable,q2_m3s,q5_m3s\n01000001,20,1.0,2.0\n01000002,20,3.0,4.0\n"
 NOW = datetime(2026, 12, 15, 10, tzinfo=timezone.utc)
 E = sealed.SealedScopeOpeningError
 # stand-ins for the scoring files every procedure must freeze (synthetic text)
@@ -57,7 +60,9 @@ def _checksum(body: dict) -> dict:
 
 
 def _contract(sid: str) -> dict:
-    return _checksum({"scope_id": sid, "what": f"synthetic contract of {sid}"})
+    return _checksum({"scope_id": sid, "what": f"synthetic contract of {sid}",
+                      "basin_population": {"count": len(POP),
+                                           "membership_sha256": sealed._membership_sha256(POP)}})
 
 
 def _manifest(n: int = 3) -> dict:
@@ -131,7 +136,7 @@ class Launch:
 
     def table(self, scope_id):
         t = self.tmp / f"thresholds_{scope_id}.csv"
-        t.write_text("basin,q2,q5\nsynthetic,1,2\n", encoding="utf-8")
+        t.write_text(TABLE, encoding="utf-8")
         return t
 
     def verify(self, scope_id, *, procedure=None, stage_id="stage1"):
@@ -140,7 +145,7 @@ class Launch:
 
     def run_through(self, scope_id, *, stage_id="stage1", **kw):
         self.claim(scope_id, stage_id=stage_id, **kw)
-        sealed.freeze_scope_thresholds(stage_id, scope_id, table_path=self.table(scope_id))
+        sealed.freeze_scope_thresholds(stage_id, scope_id, table_path=self.table(scope_id), basin_ids=POP)
         f = sealed.scope_staging_dir(stage_id, scope_id) / "report.json"
         f.write_text(json.dumps({"scope": scope_id}), encoding="utf-8")
         return sealed.finalise_scope_opening(stage_id, scope_id, outputs={"report.json": sha256_path(f)})
@@ -523,7 +528,7 @@ def test_a_lost_race_refuses(L, monkeypatch):
 
 def test_thresholds_are_frozen_once_before_any_prediction(L):
     with pytest.raises(E, match="no claimed opening"):
-        sealed.freeze_scope_thresholds("stage1", WY, table_path=L.table(WY))
+        sealed.freeze_scope_thresholds("stage1", WY, table_path=L.table(WY), basin_ids=POP)
     L.claim(WY)
     root = sealed.scope_root("stage1", WY)
     staging = sealed.scope_staging_dir("stage1", WY)
@@ -533,13 +538,16 @@ def test_thresholds_are_frozen_once_before_any_prediction(L):
         pred.parent.mkdir(parents=True)
         pred.write_bytes(b"synthetic")
         with pytest.raises(E, match="before the thresholds were frozen"):
-            sealed.freeze_scope_thresholds("stage1", WY, table_path=L.table(WY))
+            sealed.freeze_scope_thresholds("stage1", WY, table_path=L.table(WY), basin_ids=POP)
         pred.unlink()
-    rec = sealed.freeze_scope_thresholds("stage1", WY, table_path=L.table(WY))
-    assert rec["table_sha256"] == sha256_path(L.table(WY))
+    rec = sealed.freeze_scope_thresholds("stage1", WY, table_path=L.table(WY), basin_ids=POP)
+    copy = root / sealed.THRESHOLDS_TABLE_NAME
+    assert rec["table_sha256"] == sha256_path(L.table(WY)) == sha256_path(copy)
+    assert rec["table_file"] == sealed.THRESHOLDS_TABLE_NAME and rec["id_column"] == "STAID"
+    assert (rec["n_rows"], rec["population_count"], rec["population_basins_without_row"]) == (2, 3, 1)
     assert rec["threshold_method_sha256"] == L.procedure["threshold_method_sha256"]
     with pytest.raises(E, match="frozen once"):
-        sealed.freeze_scope_thresholds("stage1", WY, table_path=L.table(WY))
+        sealed.freeze_scope_thresholds("stage1", WY, table_path=L.table(WY), basin_ids=POP)
 
 
 def test_verify_before_scoring_writes_a_record(L):
@@ -549,7 +557,7 @@ def test_verify_before_scoring_writes_a_record(L):
     with pytest.raises(E, match="never frozen"):
         L.verify(WY)
     table = L.table(WY)
-    sealed.freeze_scope_thresholds("stage1", WY, table_path=table)
+    sealed.freeze_scope_thresholds("stage1", WY, table_path=table, basin_ids=POP)
     with pytest.raises(E, match="entry_point"):
         sealed.verify_scope_for_scoring("stage1", WY, scoring_procedure=L.procedure, entry_point="")
     rec = L.verify(WY)
@@ -559,16 +567,20 @@ def test_verify_before_scoring_writes_a_record(L):
     assert sealed.scoring_records("stage1", WY) == [rec]
     with pytest.raises(E, match="is not the one this scope is scored with"):
         L.verify(WY, procedure=_procedure(floor=2.0))
-    table.write_text("basin,q2,q5\nsynthetic,9,9\n", encoding="utf-8")
+    table.unlink()  # review 2026-12-07, item 5: scoring checks the copy in the scope folder
+    assert L.verify(WY)["rescore"] is False
+    copy = sealed.scope_root("stage1", WY) / sealed.THRESHOLDS_TABLE_NAME
+    os.chmod(copy, 0o644)
+    copy.write_text(TABLE.replace("3.0", "9.0"), encoding="utf-8")
     with pytest.raises(E, match="changed or vanished"):
         L.verify(WY)
-    table.write_text("basin,q2,q5\nsynthetic,1,2\n", encoding="utf-8")
-    assert len(sealed.scoring_records("stage1", WY)) == 1
+    copy.write_text(TABLE, encoding="utf-8")
+    assert len(sealed.scoring_records("stage1", WY)) == 2
 
 
 def test_a_scoring_file_edited_after_the_claim_refuses_scoring(L):
     L.claim(WY)
-    sealed.freeze_scope_thresholds("stage1", WY, table_path=L.table(WY))
+    sealed.freeze_scope_thresholds("stage1", WY, table_path=L.table(WY), basin_ids=POP)
     L.verify(WY)
     events = L.repo / "src" / "events.py"
     original = events.read_bytes()
@@ -590,7 +602,7 @@ def test_finalise_needs_thresholds_the_exact_file_list_and_the_recorded_hashes(L
     with pytest.raises(E, match="never frozen"):
         sealed.finalise_scope_opening("stage1", WY, outputs=good)
     table = L.table(WY)
-    sealed.freeze_scope_thresholds("stage1", WY, table_path=table)
+    sealed.freeze_scope_thresholds("stage1", WY, table_path=table, basin_ids=POP)
     with pytest.raises(E, match="no outputs"):
         sealed.finalise_scope_opening("stage1", WY, outputs={})
     with pytest.raises(E, match="recorded"):
@@ -603,10 +615,12 @@ def test_finalise_needs_thresholds_the_exact_file_list_and_the_recorded_hashes(L
     with pytest.raises(E, match=r"unlisted \['sub/unlisted.csv'\]"):
         sealed.finalise_scope_opening("stage1", WY, outputs=good)
     shutil.rmtree(extra.parent)
-    table.write_text("basin,q2,q5\nsynthetic,9,9\n", encoding="utf-8")
+    copy = sealed.scope_root("stage1", WY) / sealed.THRESHOLDS_TABLE_NAME
+    os.chmod(copy, 0o644)
+    copy.unlink()
     with pytest.raises(E, match="changed or vanished"):
         sealed.finalise_scope_opening("stage1", WY, outputs=good)
-    table.write_text("basin,q2,q5\nsynthetic,1,2\n", encoding="utf-8")
+    copy.write_text(TABLE, encoding="utf-8")
     final = sealed.finalise_scope_opening("stage1", WY, outputs=good)
     root = sealed.scope_root("stage1", WY)
     assert final == root / sealed.FINAL_NAME and not (root / sealed.STAGING_NAME).exists()
@@ -702,6 +716,57 @@ def test_append_refuses_a_loose_copy_a_duplicate_or_a_second_opening(L, tmp_path
     assert sealed.ledger_path().read_bytes() == before
 
 
+def test_the_membership_hash_is_the_contracts_hash():
+    from src.baseline.devpop_common120_audit_contract import canonical_membership_sha256
+
+    ids = ["09000002", "01000001", "05000003"]
+    assert sealed._membership_sha256(ids) == canonical_membership_sha256(ids)
+
+
+def test_a_claim_needs_the_scope_population(L):
+    bad = _checksum({"scope_id": WY, "what": "no population"})
+    with pytest.raises(E, match="names no basin population"):
+        L.claim(WY, scope_contract=bad)
+    assert L.claim(WY)["basin_population"] == {"count": 3, "membership_sha256": sealed._membership_sha256(POP)}
+
+
+@pytest.mark.parametrize("case, match", [
+    ("population_short", "not the population its receipt names"),
+    ("population_other", "not the population its receipt names"),
+    ("population_repeated", "not the population its receipt names"),
+    ("row_outside", "outside the .* population"),
+    ("row_repeated", "repeats STAID"),
+    ("row_empty_id", "a row with no STAID"),
+    ("no_id_column", "has no 'STAID' column"),
+])
+def test_the_threshold_table_must_fit_the_scope_population(L, case, match):
+    """Review 2026-12-07, item 5: the table's basins lie in the scope's
+    population (a basin may lack a row), the population is the receipt's."""
+    L.claim(WY)
+    ids, table = list(POP), TABLE
+    if case == "population_short":
+        ids = POP[:2]
+    elif case == "population_other":
+        ids = [*POP[:2], "01000009"]
+    elif case == "population_repeated":
+        ids = [*POP, POP[0]]
+    elif case == "row_outside":
+        table += "01000009,20,5.0,6.0\n"
+    elif case == "row_repeated":
+        table += "01000001,20,5.0,6.0\n"
+    elif case == "row_empty_id":
+        table += ",20,5.0,6.0\n"
+    elif case == "no_id_column":
+        table = table.replace("STAID", "basin")
+    path = L.tmp / "thresholds_case.csv"
+    path.write_text(table, encoding="utf-8")
+    with pytest.raises(E, match=match):
+        sealed.freeze_scope_thresholds("stage1", WY, table_path=path, basin_ids=ids)
+    root = sealed.scope_root("stage1", WY)
+    assert not (root / sealed.THRESHOLDS_NAME).exists() and not (root / sealed.THRESHOLDS_TABLE_NAME).exists()
+    sealed.freeze_scope_thresholds("stage1", WY, table_path=L.table(WY), basin_ids=list(reversed(POP)))
+
+
 # --------------------------------------------------------------------------- checked technical retry (Q5)
 
 def _crash(L):
@@ -709,7 +774,7 @@ def _crash(L):
     folder ``<slot>/runs/<run>/`` with what the opening copies into it (config,
     folder manifest, a checkpoint, train_data). Returns the receipt's sha256."""
     L.claim(WY)
-    sealed.freeze_scope_thresholds("stage1", WY, table_path=L.table(WY))
+    sealed.freeze_scope_thresholds("stage1", WY, table_path=L.table(WY), basin_ids=POP)
     run = sealed.scope_staging_dir("stage1", WY) / "d" / "runs" / "r"
     for rel in ("config.yml", sealed.RUN_FOLDER_MANIFEST_NAME, "model_epoch007.pt",
                 "train_data/train_data_scaler.yml", "train_data/flashnh_split_sealing_test.json"):
@@ -728,7 +793,7 @@ def test_a_checked_retry_moves_the_crashed_attempt_aside_and_is_recorded(L):
     failed = root / (sealed.FAILED_PREFIX + "01")
     assert receipt["technical_retry"] == {
         "supersedes_receipt_sha256": old_sha, "failed_attempt_folder": failed.name, "attempt": 1,
-        "moved": [sealed.STAGING_NAME, sealed.THRESHOLDS_NAME, sealed.RECEIPT_NAME],
+        "moved": [sealed.STAGING_NAME, sealed.THRESHOLDS_TABLE_NAME, sealed.THRESHOLDS_NAME, sealed.RECEIPT_NAME],
         "checked_no_prediction_or_score_files": True}
     assert sha256_path(failed / sealed.RECEIPT_NAME) == old_sha
     assert (failed / sealed.STAGING_NAME / "d" / "runs" / "r" / "config.yml").is_file()
@@ -752,7 +817,22 @@ def test_a_checked_retry_moves_the_crashed_attempt_aside_and_is_recorded(L):
     third = L.claim(WY, approval_override={"supersedes_receipt_sha256": sha2})
     assert third["technical_retry"]["attempt"] == 2 and (root / (sealed.FAILED_PREFIX + "02")).is_dir()
     L.record(WY)
-    sealed.freeze_scope_thresholds("stage1", WY, table_path=L.table(WY))
+    sealed.freeze_scope_thresholds("stage1", WY, table_path=L.table(WY), basin_ids=POP)
+
+
+def test_a_retry_freezes_the_same_threshold_table_as_the_crashed_attempt(L):
+    """Review 2026-12-07, item 5: a retry compares its table with the one
+    the moved attempt froze."""
+    old_sha = _crash(L)
+    L.record(WY)
+    L.claim(WY, approval_override={"supersedes_receipt_sha256": old_sha})
+    other = L.tmp / "thresholds_other.csv"
+    other.write_text(TABLE.replace("3.0", "9.0"), encoding="utf-8")
+    with pytest.raises(E, match="not the table the crashed attempt froze"):
+        sealed.freeze_scope_thresholds("stage1", WY, table_path=other, basin_ids=POP)
+    rec = sealed.freeze_scope_thresholds("stage1", WY, table_path=L.table(WY), basin_ids=POP)
+    moved = sealed.scope_root("stage1", WY) / (sealed.FAILED_PREFIX + "01")
+    assert sha256_path(moved / sealed.THRESHOLDS_TABLE_NAME) == rec["table_sha256"]
 
 
 @pytest.mark.parametrize("case", ["prediction_file", "file_under_test", "score_file", "scoring_record",
