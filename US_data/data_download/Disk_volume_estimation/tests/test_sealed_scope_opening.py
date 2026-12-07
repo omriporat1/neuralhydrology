@@ -77,8 +77,8 @@ def _approval(folder, *, scope_id, contract, manifest, procedure, commit, **over
     body = {"stage_id": "stage1", "scope_id": scope_id, "scope_contract_sha256": contract["checksum_sha256"],
             "manifest_sha256": manifest["checksum_sha256"],
             "scoring_procedure_sha256": procedure["checksum_sha256"], "expected_commit": commit,
-            "packages": dict(sorted(PKG.items())), "approved_by": "Omri Porat",
-            "approved_at_utc": "2026-12-15T09:00:00Z"}
+            "packages": dict(sorted(PKG.items())), "project_root": sealed._project_id(),
+            "approved_by": "Omri Porat", "approved_at_utc": "2026-12-15T09:00:00Z"}
     body.update(override)
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"approval_{scope_id}_{body['stage_id']}.json"
@@ -452,7 +452,7 @@ def test_tampered_contract_or_manifest_refuses(L, what):
 @pytest.mark.parametrize("field,value", [
     ("stage_id", "stage2"), ("scope_id", HO), ("scope_contract_sha256", "d" * 64),
     ("manifest_sha256", "f" * 64), ("scoring_procedure_sha256", "e" * 64), ("expected_commit", "9" * 40),
-    ("packages", {"pkg_v003": "b" * 64}),
+    ("packages", {"pkg_v003": "b" * 64}), ("project_root", "/another/clone/of/the/project"),
 ])
 def test_approval_for_another_launch_refuses(L, field, value):
     with pytest.raises(E, match=f"{field} is"):

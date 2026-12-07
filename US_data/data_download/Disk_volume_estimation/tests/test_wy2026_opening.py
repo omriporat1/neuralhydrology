@@ -341,7 +341,7 @@ class Opening:
                           "manifest_sha256": self.manifest["checksum_sha256"],
                           "scoring_procedure_sha256": self.procedure["checksum_sha256"],
                           "expected_commit": self.head, "packages": self.packages,
-                          "approved_by": "Omri (synthetic test)", "approved_at_utc": "2026-12-14T09:00:00Z"})
+                          "project_root": sealed._project_id(), "approved_by": "Omri (synthetic test)", "approved_at_utc": "2026-12-14T09:00:00Z"})
         return sealed.claim_scope_opening(
             stage_id="stage1", scope_id=sid, approval_path=approval, scope_contract=self.contracts[sid],
             manifest=self.manifest, scoring_procedure=self.procedure, packages=self.packages,

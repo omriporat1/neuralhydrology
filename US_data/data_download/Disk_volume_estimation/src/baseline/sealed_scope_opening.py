@@ -137,8 +137,11 @@ SCORING_PROCEDURE_KEYS = ("procedure_id", "stage_id", "scoring_commit", "scoring
                           "threshold_method_sha256", "metric_spec", "event_rule", "comparisons", "presentation")
 # What every opening of one stage must share; a difference needs a logged decision.
 CONSISTENCY_KEYS = ("scoring_procedure_sha256", "scoring_commit", "threshold_method_sha256", "manifest_sha256")
+# ``project_root``: the approval names the project folder it opens in, so the
+# same file cannot open the scope again in a second clone at the same commit
+# before that clone has the ledger line (review 2026-12-07, item 4).
 APPROVAL_KEYS = ("stage_id", "scope_id", "scope_contract_sha256", "manifest_sha256", "scoring_procedure_sha256",
-                 "expected_commit", "packages", "approved_by", "approved_at_utc")
+                 "expected_commit", "packages", "project_root", "approved_by", "approved_at_utc")
 OVERRIDE_KEYS = ("decision_ref", "stage_id", "scope_id", "allows", "applies_to", "approved_by", "approved_at_utc")
 
 _HEX40 = re.compile(r"^[0-9a-f]{40}$")
@@ -507,7 +510,8 @@ def append_ledger_entry(receipt_path) -> str:
 
 def load_approval(path, *, expected: Mapping) -> dict:
     """Omri's approval file for one scope's opening; refuses unless every
-    field of ``expected`` matches exactly (dict fields compared whole). A
+    field of ``expected`` matches exactly (dict fields compared whole; the
+    claim's ``expected`` includes this project folder, ``project_root``). A
     technical retry's approval also names the crashed attempt's receipt
     sha256 in ``supersedes_receipt_sha256``."""
     approval = _read_json(path, "approval file")
@@ -709,7 +713,8 @@ def claim_scope_opening(*, stage_id: str, scope_id: str, approval_path, scope_co
     proc_sha = proc["checksum_sha256"]
     expected = {"stage_id": stage_id, "scope_id": scope_id, "scope_contract_sha256": contract_sha,
                 "manifest_sha256": manifest_sha, "scoring_procedure_sha256": proc_sha,
-                "expected_commit": checkout["head"], "packages": dict(sorted(packages.items()))}
+                "expected_commit": checkout["head"], "packages": dict(sorted(packages.items())),
+                "project_root": _project_id()}
     approval = load_approval(approval_path, expected=expected)
     supersedes = approval.get("supersedes_receipt_sha256")
     ledger_rows = read_ledger()
