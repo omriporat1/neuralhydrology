@@ -101,8 +101,11 @@ MAGNITUDE_WEIGHTS = "train_data/flashnh_magnitude_weights.json"
 # Config entries the opening rewrites; everything else is kept byte-for-value.
 # ``flashnh_sealed_opening`` names the slot: the loader reads the opened test
 # period only under it (nh_raw_space_evaluation.SEALED_OPENING_CONFIG_KEY).
+# ``flashnh_sealed_opening_stage`` names the stage of the claimed opening: the
+# loader and scorer refuse the run folder unless it lies inside that opening's
+# staging folder and the opening is not finalised (review 2026-12-07).
 REWRITTEN_CONFIG_KEYS = ("test_start_date", "test_end_date", "data_dir", "run_dir", "train_dir", "img_log_dir",
-                         "flashnh_sealed_opening")
+                         "flashnh_sealed_opening", "flashnh_sealed_opening_stage")
 # Config entries no caller-supplied extra may touch (model, data, split and training identity).
 PROTECTED_CONFIG_KEYS = frozenset({
     "train_start_date", "train_end_date", "validation_start_date", "validation_end_date",
@@ -613,7 +616,7 @@ def _plan(run: Mapping, *, slot: str, stage_id: str, staging: Path, package_dir:
         required.append(MAGNITUDE_WEIGHTS)
     overrides = {**dates, **basins, "data_dir": package_dir, "run_dir": dst.as_posix(),
                  "train_dir": (dst / TRAIN_DATA).as_posix(), "img_log_dir": (dst / "img_log").as_posix(),
-                 "flashnh_sealed_opening": slot, **extra}
+                 "flashnh_sealed_opening": slot, "flashnh_sealed_opening_stage": stage_id, **extra}
     return {"slot": slot, "scope_id": spec["scope_id"], "stage_id": stage_id, "run_id": run["run_id"],
             "cycle": run["cycle"], "epochs": list(run["epochs"]), "source_dir": src.as_posix(),
             "opening_dir": dst.as_posix(),

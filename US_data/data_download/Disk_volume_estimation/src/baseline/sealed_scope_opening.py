@@ -827,6 +827,28 @@ def claimed_receipt(stage_id: str, scope_id: str) -> dict:
     return _receipt(stage_id, scope_id)[1]
 
 
+def check_open_run_folder(stage_id, scope_id, run_dir) -> Path:
+    """Refuse an opening-mode load or scoring of ``run_dir`` unless it lies
+    inside the staging folder of a claimed, not yet finalised opening of
+    ``scope_id`` in ``stage_id`` (review 2026-12-07, must-fix 1): a config
+    that merely names an opening slot must not read the sealed values again
+    or write predictions outside the one recorded opening. Returns the
+    staging folder."""
+    _check_stage(stage_id)
+    _check_scope(scope_id)
+    receipt, staging = _claimed(stage_id, scope_id)
+    if (receipt.parent / FINAL_NAME).exists():
+        raise SealedScopeOpeningError(f"the opening of {scope_id} in {stage_id} is finalised; its run folders are "
+                                      f"not loaded or scored again")
+    if run_dir is None:
+        raise SealedScopeOpeningError("an opening-mode run must name its run folder")
+    run, stage = Path(run_dir).resolve(), staging.resolve()
+    if run == stage or not run.is_relative_to(stage):
+        raise SealedScopeOpeningError(f"run folder {run_dir} is not inside the claimed staging folder {staging} of "
+                                      f"{scope_id} in {stage_id}")
+    return staging
+
+
 def freeze_scope_thresholds(stage_id: str, scope_id: str, *, table_path, now: Optional[datetime] = None) -> dict:
     """Record the scope's per-basin flood-threshold table once, by sha256,
     before any prediction is read: refuses if a prediction file already exists

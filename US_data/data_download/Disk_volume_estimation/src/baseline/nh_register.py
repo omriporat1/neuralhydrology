@@ -8,8 +8,8 @@ accidentally mutate NeuralHydrology's global dataset registry.
 Registration also adds the read-only NH ``Config`` properties
 ``flashnh_common_support_file``, ``flashnh_observation_cutoff``,
 ``flashnh_split_contract``, ``flashnh_rotation_cycle`` and
-``flashnh_sealed_opening`` (the one-time opening mode; ``None`` when unset)
-so that NH's unknown-key check accepts those FlashNHDataset keys; configs
+``flashnh_sealed_opening`` / ``flashnh_sealed_opening_stage`` (the one-time
+opening mode and the stage of its claimed opening; ``None`` when unset) so that NH's unknown-key check accepts those FlashNHDataset keys; configs
 without them are unaffected. It also chains a check onto that key check that
 refuses the split-contract keys (and the opening key without them) under any
 ``dataset`` other than ``flashnh``
@@ -38,6 +38,7 @@ OBSERVATION_CUTOFF_CONFIG_KEY = "flashnh_observation_cutoff"
 SPLIT_CONTRACT_CONFIG_KEY = "flashnh_split_contract"
 ROTATION_CYCLE_CONFIG_KEY = "flashnh_rotation_cycle"
 SEALED_OPENING_CONFIG_KEY = "flashnh_sealed_opening"
+SEALED_OPENING_STAGE_CONFIG_KEY = "flashnh_sealed_opening_stage"
 MAGNITUDE_STRENGTH_CONFIG_KEY = mwl.STRENGTH_CONFIG_KEY
 
 _registered = False
@@ -54,7 +55,7 @@ def register_flashnh_dataset() -> None:
 
     register_dataset(FLASHNH_DATASET_KEY, FlashNHDataset)
     for key in (COMMON_SUPPORT_CONFIG_KEY, OBSERVATION_CUTOFF_CONFIG_KEY, SPLIT_CONTRACT_CONFIG_KEY,
-                ROTATION_CYCLE_CONFIG_KEY, SEALED_OPENING_CONFIG_KEY):
+                ROTATION_CYCLE_CONFIG_KEY, SEALED_OPENING_CONFIG_KEY, SEALED_OPENING_STAGE_CONFIG_KEY):
         if not isinstance(getattr(Config, key, None), property):
             setattr(Config, key, property(lambda self, _key=key: self._cfg.get(_key, None)))
     if not isinstance(getattr(Config, MAGNITUDE_STRENGTH_CONFIG_KEY, None), property):
@@ -140,7 +141,8 @@ def check_split_contract_dataset(cfg: dict, *, partial: bool = False) -> None:
     ``dataset`` key; the merged config is checked after the update instead."""
     if partial and "dataset" not in cfg:
         return
-    keys = [k for k in (SPLIT_CONTRACT_CONFIG_KEY, ROTATION_CYCLE_CONFIG_KEY, SEALED_OPENING_CONFIG_KEY)
+    keys = [k for k in (SPLIT_CONTRACT_CONFIG_KEY, ROTATION_CYCLE_CONFIG_KEY, SEALED_OPENING_CONFIG_KEY,
+                        SEALED_OPENING_STAGE_CONFIG_KEY)
             if cfg.get(k) is not None]
     if keys and cfg.get("dataset") != FLASHNH_DATASET_KEY:
         raise ValueError(f"{keys} set under dataset {cfg.get('dataset')!r}: a water-year rotation split contract "
@@ -149,6 +151,9 @@ def check_split_contract_dataset(cfg: dict, *, partial: bool = False) -> None:
             cfg.get(k) is None for k in (SPLIT_CONTRACT_CONFIG_KEY, ROTATION_CYCLE_CONFIG_KEY)):
         raise ValueError(f"{SEALED_OPENING_CONFIG_KEY} is allowed only with a water-year rotation split contract "
                          f"({SPLIT_CONTRACT_CONFIG_KEY} + {ROTATION_CYCLE_CONFIG_KEY})")
+    if (cfg.get(SEALED_OPENING_CONFIG_KEY) is None) != (cfg.get(SEALED_OPENING_STAGE_CONFIG_KEY) is None):
+        raise ValueError(f"{SEALED_OPENING_CONFIG_KEY} and {SEALED_OPENING_STAGE_CONFIG_KEY} are set together "
+                         f"(the opening slot and the stage of its claimed opening)")
 
 
 def _install_split_contract_dataset_check(config_cls) -> None:

@@ -65,6 +65,8 @@ __all__ = [
     "SPLIT_SEALING_RECEIPT_TEMPLATE",
     "FROZEN_SPLIT_CONTRACT_CHECKSUMS",
     "SEALED_OPENING_CONFIG_KEY",
+    "SEALED_OPENING_STAGE_CONFIG_KEY",
+    "check_opening_run_folder",
     "FROZEN_OPENING_CONTRACT_CHECKSUMS",
     "HOLDOUT_TEST_POPULATION",
     "OPENING_SLOTS",
@@ -217,6 +219,9 @@ _RECEIPT_IDENTITY_KEYS = ("contract_id", "contract_checksum_sha256", "rotation_c
 # run folders are made by ``src.baseline.wy2026_opening``, which sets this key.
 #: NH config key naming the opening slot (one of :data:`OPENING_SLOTS`).
 SEALED_OPENING_CONFIG_KEY = "flashnh_sealed_opening"
+#: NH config key naming the stage whose claimed opening the run folder belongs
+#: to (one of ``sealed_scope_opening.STAGE_IDS``; set with the slot).
+SEALED_OPENING_STAGE_CONFIG_KEY = "flashnh_sealed_opening_stage"
 #: Pinned checksums of the opening contracts this code accepts.
 FROZEN_OPENING_CONTRACT_CHECKSUMS = {
     "flashnh_wy2026_opening_v001": "19a8d571ec88380aeef8950e1f22b73d7db923b38efd52b0c6205f6ab14a9863",
@@ -515,6 +520,29 @@ def _opening_sealing(base: RotationSealing, contract: dict, slot) -> RotationSea
               "test_observation_upper_bound_utc": test_bound.isoformat(), "test_basin_population": pop}
     return replace(base, windows_by_period=windows_by_period, nh_dates=nh_dates, opening=record,
                    test_upper_bound=test_bound, frozen=base)
+
+
+def check_opening_run_folder(config: Mapping, run_dir) -> None:
+    """Refuse an opening-mode load or scoring unless ``run_dir`` lies inside
+    the staging folder of a claimed, not yet finalised opening of the slot's
+    scope in the stage that ``config`` names (review 2026-12-07, must-fix 1).
+    Called by the loader and the hour-based scorer, not by
+    :func:`read_run_rotation_sealing`: reading a finalised run's sealing (the
+    event-score job) stays allowed."""
+    from . import sealed_scope_opening as sealed
+    from . import wy2026_opening
+
+    slot = config.get(SEALED_OPENING_CONFIG_KEY)
+    if not isinstance(slot, str) or slot not in wy2026_opening.EVALUATION_SLOTS:
+        raise RawSpaceEvaluationError(f"{SEALED_OPENING_CONFIG_KEY} {slot!r} is not an opening slot")
+    stage = config.get(SEALED_OPENING_STAGE_CONFIG_KEY)
+    if _unset(stage):
+        raise RawSpaceEvaluationError(f"opening slot {slot!r} without {SEALED_OPENING_STAGE_CONFIG_KEY}: the run "
+                                      f"folder must name the stage of its claimed opening")
+    try:
+        sealed.check_open_run_folder(stage, wy2026_opening.EVALUATION_SLOTS[slot]["scope_id"], run_dir)
+    except sealed.SealedScopeOpeningError as exc:
+        raise RawSpaceEvaluationError(f"opening slot {slot!r} refused: {exc}") from exc
 
 
 def _read_run_config(run_dir) -> dict:

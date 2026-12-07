@@ -5,7 +5,12 @@ Code under test: ``nh_raw_space_evaluation.parse_rotation_sealing`` /
 ``RotationSealing`` (opening fields), ``verify_run_sealing_receipts``,
 ``nh_dataset.FlashNHDataset`` (population, test-only, opened bound, receipts,
 neutral magnitude weights), ``nh_seed_evaluation.raw_space_metrics_for_run_period``
-and the ``nh_register`` key check.
+and the ``nh_register`` key check; and (review 2026-12-07, must-fix 1) that the
+loader and scorer refuse the opening mode unless the run folder lies inside the
+staging folder of a claimed, not yet finalised opening of the slot's scope in
+the stage named by ``flashnh_sealed_opening_stage``. A stand-in claim of both
+scopes (receipt + staging folder in a temporary project folder) serves the
+module; one test makes a real claim with the bookkeeping module.
 
 Synthetic package over 2020-10-14 00:00 .. 2026-10-02 23:00 (so WY2026 is
 present), two real development ids and two real held-out ids (ids only; every
@@ -17,6 +22,7 @@ package that does contain WY2026 values.
 """
 from __future__ import annotations
 
+import itertools
 import json
 import pickle
 import re
@@ -30,6 +36,7 @@ import pytest
 import xarray as xr
 
 from src.baseline import nh_raw_space_evaluation as nre
+from src.baseline import sealed_scope_opening as sealed
 from src.baseline import spatial_holdout_opening as sho
 from src.baseline import wy2026_opening as wo
 from src.baseline import wy_rotation_split as wy
@@ -59,6 +66,7 @@ WY2026_DATES = {"test_start_date": "01/10/2025", "test_end_date": "30/09/2026"}
 CYCLES = {c.cycle: c for c in wy.ROTATION_TABLE_V001}
 CYCLE = 2
 HOUR = pd.Timedelta(hours=1)
+STAGE = "stage1"
 
 
 def _code(times) -> np.ndarray:
@@ -142,6 +150,26 @@ def _sealing(contract_path, slot=None, cycle=CYCLE):
 
 # --------------------------------------------------------------------------- fixtures
 
+def _staging(slot, stage=STAGE) -> Path:
+    return sealed.scope_root(stage, wo.EVALUATION_SLOTS[slot]["scope_id"]) / sealed.STAGING_NAME
+
+
+@pytest.fixture(scope="module", autouse=True)
+def claimed(tmp_path_factory):
+    """Stand-in claim of both scopes in ``STAGE``: a receipt of this
+    (temporary) project and an open staging folder per scope."""
+    proj = tmp_path_factory.mktemp("proj")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(sealed, "_PROJECT_ROOT", proj)
+        for scope in sealed.SEALED_SCOPES:
+            root = sealed.scope_root(STAGE, scope)
+            (root / sealed.STAGING_NAME).mkdir(parents=True)
+            (root / sealed.RECEIPT_NAME).write_text(json.dumps(
+                {"receipt_format": sealed.RECEIPT_FORMAT, "stage_id": STAGE, "scope_id": scope,
+                 "project_root": sealed._project_id()}))
+        yield proj
+
+
 @pytest.fixture(scope="module")
 def contract_path(tmp_path_factory) -> Path:
     return wy.write_split_contract(tmp_path_factory.mktemp("contract") / "split_contract_v001.json",
@@ -176,7 +204,9 @@ def _render(text: str, dates: dict) -> str:
 
 
 def _config(package, contract_path, tmp_dir: Path, tag: str, *, slot=None, dates=None, held=False,
-            extra: str = "", loss: str = None):
+            extra: str = "", loss: str = None, stage=STAGE, run_root=None):
+    """``slot``: the run folder is placed in the slot's claimed staging folder
+    (or under ``run_root``); ``stage=None`` leaves the stage key out."""
     from neuralhydrology.utils.config import Config
 
     nh_dates = dict(wy.cycle_nh_dates(CYCLES[CYCLE]))
@@ -192,10 +222,14 @@ def _config(package, contract_path, tmp_dir: Path, tag: str, *, slot=None, dates
              f"flashnh_rotation_cycle: {CYCLE}\n")
     if slot is not None:
         text += f"flashnh_sealed_opening: {slot}\n"
+        if stage is not None:
+            text += f"flashnh_sealed_opening_stage: {stage}\n"
     path = tmp_dir / f"cfg_{tag}.yml"
     path.write_text(text + extra)
     cfg = Config(path)
     prepare_run_dirs(cfg, tmp_dir, tag)
+    if slot is not None:
+        cfg.run_dir = Path(run_root if run_root is not None else _staging(slot) / "runs") / tag
     return cfg
 
 
@@ -217,13 +251,13 @@ def trained(package, contract_path, tmp_path_factory):
 
 
 def _opening_dataset(package, contract_path, trained, tag, *, slot, held=None, period="test", is_train=False,
-                     loss=None, extra=""):
+                     loss=None, extra="", stage=STAGE, run_root=None):
     from src.baseline.nh_dataset import FlashNHDataset
 
     held = OPENING_SLOT_HELD[slot] if held is None else held
     dates = WY2026_DATES if nre.OPENING_SLOTS[slot][0] == "wy2026" else None
     cfg = _config(package, contract_path, trained["tmp"], tag, slot=slot, dates=dates, held=held, loss=loss,
-                  extra=extra)
+                  extra=extra, stage=stage, run_root=run_root)
     cfg.train_dir = trained["train_dir"]
     frames = {}
     orig = FlashNHDataset._load_basin_data
@@ -257,6 +291,11 @@ def test_pinned_constants_match_the_opening_modules(contract_path):
         assert (period == "wy2026") == (spec["period"] == "wy2026")
         assert (population == "spatial_holdout") == (spec["scope_id"] == wo.HOLDOUT_SCOPE_ID)
     assert nre.SEALED_OPENING_CONFIG_KEY in wo.REWRITTEN_CONFIG_KEYS
+    assert nre.SEALED_OPENING_STAGE_CONFIG_KEY in wo.REWRITTEN_CONFIG_KEYS
+    from src.baseline import nh_register
+
+    assert (nh_register.SEALED_OPENING_CONFIG_KEY, nh_register.SEALED_OPENING_STAGE_CONFIG_KEY) \
+        == (nre.SEALED_OPENING_CONFIG_KEY, nre.SEALED_OPENING_STAGE_CONFIG_KEY)
 
 
 # --------------------------------------------------------------------------- parsing (no NH)
@@ -350,7 +389,12 @@ def test_register_refuses_the_key_without_a_flashnh_contract():
     from src.baseline.nh_register import check_split_contract_dataset
 
     base = {"dataset": "flashnh", "flashnh_split_contract": "c.json", "flashnh_rotation_cycle": 1}
-    check_split_contract_dataset(dict(base, flashnh_sealed_opening="dev_wy2026"))
+    check_split_contract_dataset(dict(base, flashnh_sealed_opening="dev_wy2026", flashnh_sealed_opening_stage=STAGE))
+    for half in ({"flashnh_sealed_opening": "dev_wy2026"}, {"flashnh_sealed_opening_stage": STAGE}):
+        with pytest.raises(ValueError, match="are set together"):
+            check_split_contract_dataset(dict(base, **half))
+    with pytest.raises(ValueError, match="load unsealed"):
+        check_split_contract_dataset({"dataset": "generic", "flashnh_sealed_opening_stage": STAGE})
     with pytest.raises(ValueError, match="load unsealed"):
         check_split_contract_dataset({"dataset": "generic", "flashnh_sealed_opening": "dev_wy2026"})
     with pytest.raises(ValueError, match="only with a water-year rotation split contract"):
@@ -471,12 +515,18 @@ def test_magnitude_weights_are_neutral_in_the_opening_mode(package, contract_pat
 
 # --------------------------------------------------------------------------- scorer
 
-def _scored_run(tmp_path, contract_path, slot, name) -> Path:
-    run = tmp_path / name
+_SCORED_RUNS = itertools.count()  # short folder names (Windows path limit)
+
+
+def _scored_run(tmp_path, contract_path, slot, name, *, stage=STAGE, run_root=None) -> Path:
+    """A scored opening run folder in the slot's claimed staging folder (or
+    under ``run_root``); ``stage=None`` leaves the stage key out."""
+    run = Path(run_root if run_root is not None else _staging(slot) / "runs") / f"s{next(_SCORED_RUNS)}"
     (run / "train_data").mkdir(parents=True)
     (run / "config.yml").write_text(
         f"experiment_name: opened\ndataset: flashnh\nflashnh_split_contract: '{contract_path.as_posix()}'\n"
-        f"flashnh_rotation_cycle: {CYCLE}\nflashnh_sealed_opening: {slot}\n")
+        f"flashnh_rotation_cycle: {CYCLE}\nflashnh_sealed_opening: {slot}\n"
+        + ("" if stage is None else f"flashnh_sealed_opening_stage: {stage}\n"))
     for period, sealing in (("train", _sealing(contract_path)), ("test", _sealing(contract_path, slot))):
         (run / "train_data" / f"flashnh_split_sealing_{period}.json").write_text(
             json.dumps(dict(sealing.receipt(), period=period)))
@@ -553,3 +603,80 @@ def test_the_eligibility_reader_does_not_mask_the_opened_test_year(package, cont
         np.testing.assert_array_equal(got[1], want[1])
         assert np.isfinite(want[1]).any() and not (want[1] >= SENTINEL).any()
         assert _decode(want[1][np.isfinite(want[1])]).max() <= FROZEN_BOUND
+
+
+# ------------------------------------------- only inside a claimed, unfinalised opening (must-fix 1)
+
+def _issue_and_obs():
+    issue = pd.date_range("2025-10-01 00:00", "2026-09-30 23:00", freq="h")
+    obs = _code(issue + pd.Timedelta(hours=LEAD))
+    obs[-LEAD:] = np.nan
+    return issue, obs
+
+
+def test_the_scorer_refuses_an_opening_run_outside_a_claimed_unfinalised_opening(package, contract_path,
+                                                                                 tmp_path):
+    from src.baseline.nh_seed_evaluation import NHSeedEvaluationError, raw_space_metrics_for_run_period
+
+    issue, obs = _issue_and_obs()
+    common = dict(epoch=1, package_root=package["root"], target_variable=TARGET, lead_hours=LEAD, period="test")
+    cases = [("outside", dict(run_root=tmp_path / "loose"), "not inside the claimed staging folder"),
+             ("no_stage", dict(stage=None), "without flashnh_sealed_opening_stage"),
+             ("unclaimed_stage", dict(stage="stage2"), "no claimed opening"),
+             ("unknown_stage", dict(stage="stage9"), "not one of the fixed stages")]
+    for name, kw, match in cases:
+        run = _scored_run(tmp_path, contract_path, "dev_wy2026", name, **kw)
+        _write_results(run, "test", issue, obs, obs * 0.9, DEV[0])
+        with pytest.raises(NHSeedEvaluationError, match=match):
+            raw_space_metrics_for_run_period(run_dir=run, **common)
+
+    # a finalised opening is not scored again (its staging folder kept here only to show the check)
+    run = _scored_run(tmp_path, contract_path, "holdout_wy2026", "final")
+    _write_results(run, "test", issue, obs, obs * 0.9, HELD[0])
+    raw_space_metrics_for_run_period(run_dir=run, **common)
+    final = _staging("holdout_wy2026").parent / sealed.FINAL_NAME
+    final.mkdir()
+    try:
+        with pytest.raises(NHSeedEvaluationError, match="is finalised"):
+            raw_space_metrics_for_run_period(run_dir=run, **common)
+    finally:
+        final.rmdir()
+
+
+def test_the_loader_refuses_an_opening_load_outside_a_claimed_unfinalised_opening(package, contract_path, trained,
+                                                                                 tmp_path):
+    from src.baseline.nh_dataset import FlashNHDatasetError
+
+    with pytest.raises(FlashNHDatasetError, match="not inside the claimed staging folder"):
+        _opening_dataset(package, contract_path, trained, "loose", slot="dev_wy2026", run_root=tmp_path / "loose")
+    with pytest.raises(FlashNHDatasetError, match="no claimed opening"):
+        _opening_dataset(package, contract_path, trained, "stage2", slot="holdout_wy2026", stage="stage2")
+    # another scope's staging folder is not this slot's
+    with pytest.raises(FlashNHDatasetError, match="not inside the claimed staging folder"):
+        _opening_dataset(package, contract_path, trained, "cross", slot="holdout_wy2026",
+                         run_root=_staging("dev_wy2026") / "runs")
+
+
+def test_a_real_claim_opens_the_loader_until_the_opening_is_finalised(package, contract_path, trained, tmp_path,
+                                                                     tmp_path_factory, monkeypatch):
+    """The bookkeeping module's own claim, threshold freeze and finalise
+    (synthetic launch, as in test_sealed_scope_opening) with the loader."""
+    from src.baseline.atomic_shard_store import sha256_path
+    from src.baseline.nh_dataset import FlashNHDatasetError
+    from test_sealed_scope_opening import Launch
+
+    L = Launch(tmp_path, tmp_path_factory, monkeypatch)
+    scope = wo.EVALUATION_SLOTS["dev_wy2026"]["scope_id"]
+    with pytest.raises(FlashNHDatasetError, match="no claimed opening"):
+        _opening_dataset(package, contract_path, trained, "before_claim", slot="dev_wy2026")
+    L.claim(scope)
+    staging = sealed.scope_staging_dir(STAGE, scope)
+    ds, frames, _ = _opening_dataset(package, contract_path, trained, "claimed", slot="dev_wy2026")
+    assert sorted(frames) == sorted(DEV) and len(ds) > 0
+    sealed.freeze_scope_thresholds(STAGE, scope, table_path=L.table(scope))
+    (staging / "report.json").write_text("{}", encoding="utf-8")
+    outputs = {p.relative_to(staging).as_posix(): sha256_path(p) for p in staging.rglob("*") if p.is_file()}
+    sealed.finalise_scope_opening(STAGE, scope, outputs=outputs)
+    with pytest.raises(FlashNHDatasetError, match="no open staging folder"):
+        _opening_dataset(package, contract_path, trained, "after_final", slot="dev_wy2026",
+                         run_root=sealed.scope_root(STAGE, scope) / sealed.FINAL_NAME / "runs")

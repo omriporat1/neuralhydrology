@@ -423,7 +423,7 @@ def test_run_folder_copies_verified_and_source_untouched(O):
     assert cfg["run_dir"] == dst.as_posix() and cfg["train_dir"] == (dst / "train_data").as_posix()
     assert cfg["img_log_dir"] == (dst / "img_log").as_posix() and cfg["data_dir"] == O.v003.resolve().as_posix()
     assert cfg["flashnh_wy2026_opening"] == "x.json"
-    assert cfg["flashnh_sealed_opening"] == "dev_wy2026"
+    assert cfg["flashnh_sealed_opening"] == "dev_wy2026" and cfg["flashnh_sealed_opening_stage"] == "stage1"
     orig =yaml.safe_load((src / "config.yml").read_text())
     for key in ("train_start_date", "train_end_date", "validation_start_date", "validation_end_date",
                 "seq_length", "experiment_name", "flashnh_rotation_cycle", "test_basin_file"):
@@ -453,17 +453,20 @@ def test_held_out_slots_rewrite_basins_and_dates_only(O, slot, start, end, folde
     assert cfg["test_end_date"] == (end or frozen["test_end_date"])
     changed = sorted(k for k in set(cfg) | set(orig) if cfg.get(k) != orig.get(k))
     assert set(changed) <= {"test_basin_file", "data_dir", "run_dir", "train_dir", "img_log_dir",
-                            "test_start_date", "test_end_date", "flashnh_sealed_opening"}
-    assert cfg["flashnh_sealed_opening"] == slot
+                            "test_start_date", "test_end_date", "flashnh_sealed_opening",
+                            "flashnh_sealed_opening_stage"}
+    assert cfg["flashnh_sealed_opening"] == slot and cfg["flashnh_sealed_opening_stage"] == "stage1"
 
 
 def test_the_opening_key_is_rewritten_and_protected(O):
     O.claim(WY)
     run = _magw_run(O.tmp)
     O.source(run)
-    assert "flashnh_sealed_opening" in w.PROTECTED_CONFIG_KEYS
+    assert {"flashnh_sealed_opening", "flashnh_sealed_opening_stage"} <= w.PROTECTED_CONFIG_KEYS
     with pytest.raises(w.Wy2026OpeningError, match="protected"):
         O.plan(run, "dev_wy2026", extra_config={"flashnh_sealed_opening": "holdout_wy2026"})
+    with pytest.raises(w.Wy2026OpeningError, match="protected"):
+        O.plan(run, "dev_wy2026", extra_config={"flashnh_sealed_opening_stage": "stage2"})
     assert O.plan(run, "dev_wy2026")["config_overrides"]["flashnh_sealed_opening"] == "dev_wy2026"
 
 

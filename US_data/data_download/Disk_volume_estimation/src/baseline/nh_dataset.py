@@ -590,6 +590,13 @@ class FlashNHDataset(GenericDataset):
         if sealing.opening is not None and (self.is_train or self.period != "test"):
             raise FlashNHDatasetError(f"{where}: opening slot {sealing.opening['slot']!r} allows only an evaluation "
                                       f"load of the test period (got period {self.period!r}, is_train={self.is_train})")
+        if sealing.opening is not None:
+            from src.baseline.nh_raw_space_evaluation import RawSpaceEvaluationError, check_opening_run_folder
+
+            try:
+                check_opening_run_folder(cfg_dict, cfg_dict.get("run_dir"))
+            except RawSpaceEvaluationError as exc:
+                raise FlashNHDatasetError(f"{where}: {exc}") from exc
         lead_hours = _parse_lead_hours(self.cfg.target_variables)
         if lead_hours != sealing.lead_hours:
             raise FlashNHDatasetError(

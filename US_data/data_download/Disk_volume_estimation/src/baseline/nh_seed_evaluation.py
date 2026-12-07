@@ -49,7 +49,9 @@ from .nh_raw_space_evaluation import (
     DEFAULT_MAX_RELATIVE_MAD,
     DEFAULT_MIN_AREA_SAMPLES,
     RawSpaceEvaluationError,
+    _read_run_config,
     aggregate_raw_space_metrics,
+    check_opening_run_folder,
     derive_basin_area_km2_from_netcdf,
     evaluate_basin_raw_space,
     observation_times_outside_windows,
@@ -170,6 +172,8 @@ def raw_space_metrics_for_run_period(
             if sealing.opening is not None and period != "test":
                 raise NHSeedEvaluationError(
                     f"an opening-mode run is scored on the test period only, not {period!r}")
+            if sealing.opening is not None:
+                check_opening_run_folder(_read_run_config(run_dir), run_dir)
             verify_run_sealing_receipts(run_dir, sealing, ("train", period))
     except RawSpaceEvaluationError as exc:
         raise NHSeedEvaluationError(str(exc)) from exc
