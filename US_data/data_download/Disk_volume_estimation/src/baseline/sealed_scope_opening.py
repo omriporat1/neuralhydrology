@@ -112,6 +112,8 @@ FAILED_PREFIX = "opening.failed_attempt"
 FAILED_RECORD_NAME = "FAILED_ATTEMPT.json"
 OUTPUTS_MANIFEST_NAME = "SEALED_SCOPE_OUTPUTS.json"
 PREDICTION_FILE_NAME = "test_results.p"
+# The folder record of one opening run folder (written by wy2026_opening).
+RUN_FOLDER_MANIFEST_NAME = "wy2026_run_folder_manifest.json"
 
 # The tracked, append-only ledger (Omri, 2026-12-06, Q4 = both): one line per
 # opening, committed right after each launch; the claim reads it too.
@@ -588,22 +590,36 @@ def _load_override(path, *, stage_id: str, scope_id: str, diffs: Sequence[Mappin
 
 # --------------------------------------------------------------------------- technical retry (Q5)
 
+_CHECKPOINT_FILE = re.compile(r"^model_epoch\d{3}\.pt$")
+
+
+def _allowed_before_predictions(parts: Sequence[str]) -> bool:
+    """Whether a file (path parts relative to a scope's folder) is one a
+    claim may leave before any prediction: the receipt and threshold record;
+    in the staging folder, per run folder ``<slot>/runs/<run>/``, the copied
+    checkpoints, ``train_data/``, ``config.yml`` and the run-folder manifest;
+    and the same inside an attempt already moved aside, with its record."""
+    if not parts or parts[-1] == PREDICTION_FILE_NAME:
+        return False
+    if parts[0].startswith(FAILED_PREFIX):
+        return list(parts[1:]) == [FAILED_RECORD_NAME] or _allowed_before_predictions(parts[1:])
+    if len(parts) == 1:
+        return parts[0] in (RECEIPT_NAME, THRESHOLDS_NAME)
+    if parts[0] != STAGING_NAME or len(parts) < 5 or parts[2] != "runs":
+        return False
+    inner = parts[4:]
+    if len(inner) == 1:
+        return inner[0] in ("config.yml", RUN_FOLDER_MANIFEST_NAME) or bool(_CHECKPOINT_FILE.match(inner[0]))
+    return inner[0] == "train_data"
+
+
 def _outputs_in_scope_folder(root: Path) -> list[str]:
-    """Prediction or score files anywhere in a scope's folder (relative
-    paths): the prediction file, anything under a ``test/`` folder (where a
-    run writes its predictions and metrics), any scoring record, an outputs
-    manifest, or a file whose name says score, metric or results."""
-    found = []
-    for p in root.rglob("*"):
-        if not p.is_file():
-            continue
-        rel = p.relative_to(root)
-        name = p.name.lower()
-        if (p.name in (PREDICTION_FILE_NAME, OUTPUTS_MANIFEST_NAME) or "test" in rel.parts[:-1]
-                or SCORING_RECORDS_DIR in rel.parts[:-1]
-                or any(word in name for word in ("score", "metric", "results"))):
-            found.append(rel.as_posix())
-    return sorted(found)
+    """Files in a scope's folder (relative paths) that a claim does not
+    leave before any prediction -- an allow-list (review 2026-12-07, item 6),
+    so a prediction, score, figure or event table blocks a retry whatever its
+    name or folder; so does a run log (it may hold scores)."""
+    return sorted(p.relative_to(root).as_posix() for p in root.rglob("*")
+                  if p.is_file() and not _allowed_before_predictions(p.relative_to(root).parts))
 
 
 def _check_technical_retry(root: Path, *, stage_id: str, scope_id: str, supersedes: str,
@@ -631,8 +647,8 @@ def _check_technical_retry(root: Path, *, stage_id: str, scope_id: str, supersed
         raise SealedScopeOpeningError(f"a re-score is pending for {scope_id}; a technical retry cannot follow it")
     outputs = _outputs_in_scope_folder(root)
     if outputs:
-        raise SealedScopeOpeningError(f"the crashed attempt of {scope_id} left prediction or score files "
-                                      f"{outputs[:5]}; going further is a second opening, which needs its own "
+        raise SealedScopeOpeningError(f"the crashed attempt of {scope_id} left files other than its receipt, "
+                                      f"thresholds and run-folder copies {outputs[:5]}; going further is a second opening, which needs its own "
                                       f"logged decision")
     n = len(opening_state(stage_id, scope_id)["failed_attempts"]) + 1
     folder = root / f"{FAILED_PREFIX}{n:02d}"

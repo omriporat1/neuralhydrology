@@ -89,7 +89,7 @@ EVALUATION_SLOTS = {
 if {v["scope_id"] for v in EVALUATION_SLOTS.values()} != set(sealed.SEALED_SCOPES):
     raise ImportError("evaluation slots do not cover exactly the sealed scopes")
 
-RUN_FOLDER_MANIFEST_NAME = "wy2026_run_folder_manifest.json"
+RUN_FOLDER_MANIFEST_NAME = sealed.RUN_FOLDER_MANIFEST_NAME  # the retry allow-list names it too
 # Event scores (question (f) = (b)): written once, next to (never inside) the
 # finalised opening folder, whose outputs manifest is already sealed.
 EVENT_SCORES_DIR = "event_scores"

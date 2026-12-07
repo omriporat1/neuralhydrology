@@ -629,6 +629,8 @@ def _open_one_scope(O, slot):
         O.source(run)
     w.materialise_opening_run_folder(O.plan(run, slot), opening_contract=O.contract, run=run)
     staging = sealed.scope_staging_dir("stage1", sid)
+    # a crash here could be retried: what the opening wrote so far is all on the retry allow-list
+    assert sealed._outputs_in_scope_folder(sealed.scope_root("stage1", sid)) == []
     outputs = {p.relative_to(staging).as_posix(): sha256_path(p) for p in staging.rglob("*") if p.is_file()}
     sealed.finalise_scope_opening("stage1", sid, outputs=outputs)
     sealed.verify_scope_for_scoring("stage1", sid, scoring_procedure=O.procedure, entry_point="tests.synthetic")

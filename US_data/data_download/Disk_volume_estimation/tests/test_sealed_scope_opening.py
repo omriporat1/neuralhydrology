@@ -706,12 +706,15 @@ def test_append_refuses_a_loose_copy_a_duplicate_or_a_second_opening(L, tmp_path
 
 def _crash(L):
     """A claim that crashed before any prediction: thresholds frozen, a run
-    folder with its config only. Returns the receipt's sha256."""
+    folder ``<slot>/runs/<run>/`` with what the opening copies into it (config,
+    folder manifest, a checkpoint, train_data). Returns the receipt's sha256."""
     L.claim(WY)
     sealed.freeze_scope_thresholds("stage1", WY, table_path=L.table(WY))
-    cfg = sealed.scope_staging_dir("stage1", WY) / "d" / "r" / "config.yml"
-    cfg.parent.mkdir(parents=True)
-    cfg.write_text("synthetic: true\n", encoding="utf-8")
+    run = sealed.scope_staging_dir("stage1", WY) / "d" / "runs" / "r"
+    for rel in ("config.yml", sealed.RUN_FOLDER_MANIFEST_NAME, "model_epoch007.pt",
+                "train_data/train_data_scaler.yml", "train_data/flashnh_split_sealing_test.json"):
+        (run / rel).parent.mkdir(parents=True, exist_ok=True)
+        (run / rel).write_text("synthetic: true\n", encoding="utf-8")
     return sha256_path(sealed.scope_root("stage1", WY) / sealed.RECEIPT_NAME)
 
 
@@ -728,7 +731,7 @@ def test_a_checked_retry_moves_the_crashed_attempt_aside_and_is_recorded(L):
         "moved": [sealed.STAGING_NAME, sealed.THRESHOLDS_NAME, sealed.RECEIPT_NAME],
         "checked_no_prediction_or_score_files": True}
     assert sha256_path(failed / sealed.RECEIPT_NAME) == old_sha
-    assert (failed / sealed.STAGING_NAME / "d" / "r" / "config.yml").is_file()
+    assert (failed / sealed.STAGING_NAME / "d" / "runs" / "r" / "config.yml").is_file()
     rec = json.loads((failed / sealed.FAILED_RECORD_NAME).read_text(encoding="utf-8"))
     assert rec["receipt_sha256"] == old_sha and rec["attempt"] == 1 and rec["stage_id"] == "stage1"
     assert sealed.opening_state("stage1", WY) == {"receipt": True, "thresholds": False, "staging": True,
@@ -753,6 +756,7 @@ def test_a_checked_retry_moves_the_crashed_attempt_aside_and_is_recorded(L):
 
 
 @pytest.mark.parametrize("case", ["prediction_file", "file_under_test", "score_file", "scoring_record",
+                                  "neutral_name", "run_log", "beside_the_runs", "prediction_in_train_data",
                                   "finalised", "wrong_sha", "other_manifest", "no_receipt"])
 def test_a_retry_refuses_unless_the_crash_left_nothing_and_moves_nothing(L, case):
     if case == "no_receipt":
@@ -764,10 +768,17 @@ def test_a_retry_refuses_unless_the_crash_left_nothing_and_moves_nothing(L, case
     root = sealed.scope_root("stage1", WY)
     staging = root / sealed.STAGING_NAME
     kw, match = {}, "second opening, which needs its own logged decision"
-    if case == "prediction_file":
-        (staging / "d" / "r" / sealed.PREDICTION_FILE_NAME).write_bytes(b"synthetic")
+    run = staging / "d" / "runs" / "r"
+    # review 2026-12-07, item 6: an allow-list -- neutral names and folders block too
+    stray = {"neutral_name": run / "events.parquet", "run_log": run / "output.log",
+             "beside_the_runs": staging / "d" / "table.nc",
+             "prediction_in_train_data": run / "train_data" / sealed.PREDICTION_FILE_NAME}
+    if case in stray:
+        stray[case].write_bytes(b"synthetic")
+    elif case == "prediction_file":
+        (run / sealed.PREDICTION_FILE_NAME).write_bytes(b"synthetic")
     elif case == "file_under_test":
-        f = staging / "d" / "r" / "test" / "e1" / "x.p"
+        f = run / "test" / "e1" / "x.p"
         f.parent.mkdir(parents=True)
         f.write_bytes(b"synthetic")
     elif case == "score_file":
@@ -779,7 +790,7 @@ def test_a_retry_refuses_unless_the_crash_left_nothing_and_moves_nothing(L, case
     elif case == "finalised":
         f = staging / "report.json"
         f.write_text("{}", encoding="utf-8")
-        shutil.rmtree(staging / "d")
+        shutil.rmtree(staging / "d")  # finalising needs every staged file listed
         sealed.finalise_scope_opening("stage1", WY, outputs={"report.json": sha256_path(f)})
         match = "finalised"
     elif case == "wrong_sha":
