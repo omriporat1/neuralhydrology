@@ -32,6 +32,11 @@ from src.baseline.package_netcdf import (  # noqa: E402
     resolve_package_netcdf_schema,
 )
 from src.baseline.policy import load_stage1_baseline_policy, validate_stage1_baseline_policy  # noqa: E402
+from src.baseline.sealed_scope_opening import (  # noqa: E402
+    HELD_OUT_LIST_REL,
+    SealedScopeOpeningError,
+    held_out_basins_not_sealed,
+)
 from src.baseline.splits import sha256_of  # noqa: E402
 from src.baseline.static_preparation import load_static_matrix  # noqa: E402
 
@@ -96,17 +101,26 @@ def _parse_args(argv=None) -> argparse.Namespace:
 def main(argv=None) -> int:
     args = _parse_args(argv)
 
-    package_netcdf_schema = resolve_package_netcdf_schema(args.package_schema)
-
-    policy = validate_stage1_baseline_policy(load_stage1_baseline_policy(args.policy_yaml))
-    expected_index = derive_expected_index_from_policy(policy)
-
     basin_ids = read_basin_ids_file(args.basin_ids_file)
     sealed_basin_ids = (
         read_basin_ids_file(args.sealed_basin_ids_file) if args.sealed_basin_ids_file is not None else []
     )
     if args.sealed_basin_ids_file is not None and not sealed_basin_ids:
         raise SystemExit(f"--sealed-basin-ids-file lists no basin: {args.sealed_basin_ids_file}")
+    # Review 2026-12-07, item 7: held-out basins in the package must all be sealed.
+    try:
+        unsealed = held_out_basins_not_sealed(basin_ids, sealed_basin_ids, Path(__file__).resolve().parents[1])
+    except SealedScopeOpeningError as exc:
+        raise SystemExit(str(exc)) from exc
+    if unsealed:
+        raise SystemExit(f"{len(unsealed)} spatial held-out basin(s) in --basin-ids-file are not in "
+                         f"--sealed-basin-ids-file; a package with held-out basins seals every one of them "
+                         f"(e.g. --sealed-basin-ids-file {HELD_OUT_LIST_REL})")
+
+    package_netcdf_schema = resolve_package_netcdf_schema(args.package_schema)
+
+    policy = validate_stage1_baseline_policy(load_stage1_baseline_policy(args.policy_yaml))
+    expected_index = derive_expected_index_from_policy(policy)
 
     static_matrix, model_input_columns, static_column_manifest = load_static_matrix(
         args.static_attributes_parquet, args.static_column_manifest

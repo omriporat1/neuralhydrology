@@ -914,6 +914,32 @@ def _membership_sha256(basin_ids: Sequence[str]) -> str:
     return hashlib.sha256("".join(f"{b}\n" for b in sorted({str(b) for b in basin_ids})).encode("utf-8")).hexdigest()
 
 
+# The promoted spatial held-out list (non-California): ids only, one per line.
+# spatial_holdout_opening takes its constants from here.
+HELD_OUT_LIST_REL = "config/stage1_baseline_splits_v001/spatial_holdout_nonca.txt"
+HELD_OUT_COUNT = 250
+HELD_OUT_MEMBERSHIP_SHA256 = "76d1c546e703b1b5aa8f4a3ead971327de0151dae4fcce0c90b1272da0f587b7"
+
+
+def held_out_basins_not_sealed(basin_ids: Sequence[str], sealed_basin_ids: Optional[Sequence[str]],
+                               project_root=None) -> list[str]:
+    """The spatial held-out basins among ``basin_ids`` that
+    ``sealed_basin_ids`` does not list (review 2026-12-07, item 7): a package
+    build or audit that includes held-out basins must seal every one of them,
+    so that no QC copy or detailed message of their values leaves the
+    package. Reads the held-out list's ids only and refuses unless it is the
+    promoted list."""
+    path = Path(project_root if project_root is not None else _PROJECT_ROOT) / HELD_OUT_LIST_REL
+    try:
+        ids = [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    except OSError as exc:
+        raise SealedScopeOpeningError(f"cannot read the held-out list {path}: {exc}") from exc
+    if len(ids) != HELD_OUT_COUNT or len(set(ids)) != len(ids) or _membership_sha256(ids) != HELD_OUT_MEMBERSHIP_SHA256:
+        raise SealedScopeOpeningError(f"{path} is not the promoted held-out list")
+    present = {str(b) for b in basin_ids} & set(ids)
+    return sorted(present - {str(b) for b in (sealed_basin_ids or ())})
+
+
 def _table_ids(data: bytes, id_column: str, what: str) -> list[str]:
     """The ``id_column`` value of each non-empty row of a CSV table; refuses
     a missing column, an empty id or a repeated id."""

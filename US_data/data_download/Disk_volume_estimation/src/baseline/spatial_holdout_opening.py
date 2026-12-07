@@ -26,16 +26,18 @@ from typing import Optional, Sequence
 
 from .atomic_shard_store import canonical_json_sha256
 from .devpop_common120_audit_contract import canonical_membership_sha256
+from . import sealed_scope_opening as sealed
 from . import wy_rotation_split as split
 from . import wy2026_opening as wy
 
 SCOPE_ID = "spatial_holdout_nonca"
 CONTRACT_ID = "flashnh_spatial_holdout_opening_v001"
 SCHEMA_VERSION = 1
-HOLDOUT_LIST_PATH = "config/stage1_baseline_splits_v001/spatial_holdout_nonca.txt"
-HOLDOUT_COUNT = 250
+# One definition, in the bookkeeping module (the package builder and audit check it too).
+HOLDOUT_LIST_PATH = sealed.HELD_OUT_LIST_REL
+HOLDOUT_COUNT = sealed.HELD_OUT_COUNT
 # sorted unique ids, LF-terminated; equals the file sha256 recorded in docs/decision_log.md (LF checkout)
-HOLDOUT_MEMBERSHIP_SHA256 = "76d1c546e703b1b5aa8f4a3ead971327de0151dae4fcce0c90b1272da0f587b7"
+HOLDOUT_MEMBERSHIP_SHA256 = sealed.HELD_OUT_MEMBERSHIP_SHA256
 CALIFORNIA_LISTS = ("config/stage1_baseline_splits_v001/california_all.txt",
                     "config/stage1_baseline_splits_v001/california_finetune_train.txt",
                     "config/stage1_baseline_splits_v001/california_holdout.txt")

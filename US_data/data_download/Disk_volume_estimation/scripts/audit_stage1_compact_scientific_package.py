@@ -38,6 +38,11 @@ from src.baseline.package_audit import (  # noqa: E402
     write_audit_outputs,
 )
 from src.baseline.policy import load_stage1_baseline_policy, validate_stage1_baseline_policy  # noqa: E402
+from src.baseline.sealed_scope_opening import (  # noqa: E402  (bookkeeping only, no package construction)
+    HELD_OUT_LIST_REL,
+    SealedScopeOpeningError,
+    held_out_basins_not_sealed,
+)
 
 
 def _parse_args(argv=None) -> argparse.Namespace:
@@ -112,6 +117,20 @@ def main(argv=None) -> int:
         if missing:
             flags = ", ".join(f"--{name.replace('_', '-')}" for name in missing)
             print(f"--mode full requires: {flags}", file=sys.stderr)
+            return 2
+        # Review 2026-12-07, item 7: held-out basins in the package must all be sealed.
+        try:
+            accepted = read_basin_ids_independent(args.basin_selection_file)
+            sealed_ids = (read_basin_ids_independent(args.sealed_basin_ids_file)
+                          if args.sealed_basin_ids_file is not None else [])
+            unsealed = held_out_basins_not_sealed(accepted, sealed_ids, Path(__file__).resolve().parents[1])
+        except (PackageAuditError, SealedScopeOpeningError) as exc:
+            print(f"audit could not run: {exc}", file=sys.stderr)
+            return 2
+        if unsealed:
+            print(f"audit could not run: {len(unsealed)} spatial held-out basin(s) in --basin-selection-file are "
+                  f"not in --sealed-basin-ids-file; a package with held-out basins is audited with every one "
+                  f"sealed (e.g. --sealed-basin-ids-file {HELD_OUT_LIST_REL})", file=sys.stderr)
             return 2
 
     try:

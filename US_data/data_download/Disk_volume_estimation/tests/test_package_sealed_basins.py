@@ -366,9 +366,13 @@ def test_audit_cli_passes_sealed_ids(tmp_path, monkeypatch, capsys):
         return AuditReport(), diagnostics
 
     monkeypatch.setattr(module, "run_audit", fake_run_audit)
-    argv = ["--mode", "full", "--package-root", "p", "--output-dir", str(tmp_path / "out"), "--policy-yaml", "x"]
+    # the audit now reads the basin selection before the policy (review 2026-12-07, item 7)
+    selection_file = tmp_path / "selection.txt"
+    selection_file.write_text("".join(f"{b}\n" for b in A_IDS), encoding="utf-8")
+    argv = ["--mode", "full", "--package-root", "p", "--output-dir", str(tmp_path / "out"), "--policy-yaml", "x",
+            "--basin-selection-file", str(selection_file)]
     for flag in (
-        "--basin-selection-file", "--prepared-static-parquet", "--static-column-manifest", "--imputation-manifest",
+        "--prepared-static-parquet", "--static-column-manifest", "--imputation-manifest",
         "--imputed-value-mask", "--forcing-root", "--qobs-root", "--area-csv", "--gap-inventory-csv",
         "--qc-evidence-root", "--build-git-commit",
     ):
