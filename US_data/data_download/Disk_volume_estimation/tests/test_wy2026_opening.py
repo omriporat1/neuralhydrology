@@ -334,14 +334,19 @@ class Opening:
         self.manifest_path = tmp_path / "manifest.json"
         _write(self.manifest_path, self.manifest)
 
+    def approval(self, sid, **override):
+        path = self.tmp / f"approval_{sid}.json"
+        _write(path, {"stage_id": "stage1", "scope_id": sid,
+                      "scope_contract_sha256": self.contracts[sid]["checksum_sha256"],
+                      "manifest_sha256": self.manifest["checksum_sha256"],
+                      "scoring_procedure_sha256": self.procedure["checksum_sha256"],
+                      "expected_commit": self.head, "packages": self.packages,
+                      "project_root": sealed._project_id(), "approved_by": "Omri (synthetic test)",
+                      "approved_at_utc": "2026-12-14T09:00:00Z", **override})
+        return path
+
     def claim(self, sid):
-        approval = self.tmp / f"approval_{sid}.json"
-        _write(approval, {"stage_id": "stage1", "scope_id": sid,
-                          "scope_contract_sha256": self.contracts[sid]["checksum_sha256"],
-                          "manifest_sha256": self.manifest["checksum_sha256"],
-                          "scoring_procedure_sha256": self.procedure["checksum_sha256"],
-                          "expected_commit": self.head, "packages": self.packages,
-                          "project_root": sealed._project_id(), "approved_by": "Omri (synthetic test)", "approved_at_utc": "2026-12-14T09:00:00Z"})
+        approval = self.approval(sid)
         return sealed.claim_scope_opening(
             stage_id="stage1", scope_id=sid, approval_path=approval, scope_contract=self.contracts[sid],
             manifest=self.manifest, scoring_procedure=self.procedure, packages=self.packages,
@@ -678,6 +683,28 @@ def test_preflight_per_scope_state_and_scoring_procedure(O, capsys):
     capsys.readouterr()
     assert mod.main(["--open-scope", HO, "--scoring-procedure", proc, "--manifest", str(O.manifest_path)]) == 0
     assert "-> identical" in capsys.readouterr().out
+
+
+def test_preflight_checks_the_approval_file_as_the_claim_will(O, capsys):
+    """Review 2026-12-07: a clean preflight with ``--approval`` means the
+    claim's approval check passes too (packages aside, checked at the claim)."""
+    mod = _preflight()
+    base = ["--open-scope", WY, "--scoring-procedure", str(O.procedure_path), "--manifest", str(O.manifest_path)]
+    assert mod.main(base) == 0
+    assert "approval file: not given" in capsys.readouterr().out
+    assert mod.main([*base, "--approval", str(O.approval(WY))]) == 0
+    assert "matches this launch, HEAD and project folder" in capsys.readouterr().out
+    for field, value in [("project_root", "/another/clone"), ("expected_commit", "9" * 40),
+                         ("scope_id", HO), ("scope_contract_sha256", "d" * 64)]:
+        assert mod.main([*base, "--approval", str(O.approval(WY, **{field: value}))]) == 2
+        assert "approval REFUSE: approval file" in (out := capsys.readouterr().out) and f"{field} is" in out
+    # the same approval file the preflight passed is the one the claim accepts
+    path = O.approval(HO)
+    assert mod.main(["--open-scope", HO, "--scoring-procedure", str(O.procedure_path), "--manifest",
+                     str(O.manifest_path), "--approval", str(path)]) == 0
+    assert O.claim(HO)["scope_id"] == HO
+    with pytest.raises(SystemExit):
+        mod.main(["--open-scope", WY, "--approval", str(path)])
 
 
 def test_preflight_dry_run_plans_every_slot(O, capsys):

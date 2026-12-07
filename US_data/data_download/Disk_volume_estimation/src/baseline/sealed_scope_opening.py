@@ -536,6 +536,26 @@ def load_approval(path, *, expected: Mapping) -> dict:
     return approval
 
 
+def check_approval_ahead(approval_path, *, stage_id: str, scope_id: str, scope_contract_sha256: str,
+                         manifest_sha256: str, scoring_procedure_sha256: str) -> dict:
+    """The claim's approval check run ahead of the claim (the preflight;
+    review 2026-12-07): every field the claim compares -- stage, scope,
+    contract, manifest, scoring procedure, this checkout's HEAD and this
+    project folder -- except the package identities, which the claim takes
+    from the launch. Also refuses a checkout with modified tracked files."""
+    _check_stage(stage_id)
+    _check_scope(scope_id)
+    checkout = checkout_state()
+    expected = {"stage_id": stage_id, "scope_id": scope_id, "scope_contract_sha256": scope_contract_sha256,
+                "manifest_sha256": manifest_sha256, "scoring_procedure_sha256": scoring_procedure_sha256,
+                "expected_commit": checkout["head"], "project_root": _project_id()}
+    approval = load_approval(approval_path, expected=expected)
+    if checkout["dirty_tracked_files"]:
+        raise SealedScopeOpeningError(f"the checkout has modified tracked files {checkout['dirty_tracked_files'][:5]}; "
+                                      f"an opening runs from a clean checkout")
+    return approval
+
+
 def _differences(launch: Mapping, earlier: Mapping[str, Mapping]) -> list[dict]:
     diffs = []
     for sid, rec in sorted(earlier.items()):

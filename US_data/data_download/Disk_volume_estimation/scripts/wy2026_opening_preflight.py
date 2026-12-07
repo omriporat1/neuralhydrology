@@ -20,7 +20,10 @@ held-out basins beyond their ids; writes nothing. It:
    stage), reads the tracked opening ledger, refuses if either shows the
    scope opened, and compares the scoring procedure with any
    earlier opening of the same stage (scoring must be identical unless a
-   logged decision allows it);
+   logged decision allows it); with ``--approval`` also runs the claim's
+   approval check (stage, scope, contract, manifest, scoring procedure,
+   this checkout's HEAD, this project folder, clean checkout; the package
+   identities are checked at the claim);
 6. with the package/list paths, prints the planned per-slot, per-run folders
    in the stage's fixed staging folder (dry run: nothing is created).
 
@@ -29,7 +32,7 @@ held-out basins beyond their ids; writes nothing. It:
         [--holdout-periods rotation_years wy2026]
         [--inputs-root .../out --recheck-root .../scoreblind_recheck_job46965202]
         [--scoring-procedure <frozen record .json>]
-        [--open-scope wy2026_development]
+        [--open-scope wy2026_development [--approval <approval .json>]]
         [--wy2026-package <dir> --rotation-package <v002 dir>
          --holdout-basin-file <.../spatial_holdout_nonca.txt>]
     (one command line; shown split here)
@@ -65,6 +68,7 @@ def main(argv=None) -> int:
     ap.add_argument("--recheck-root", type=Path)
     ap.add_argument("--scoring-procedure", type=Path)
     ap.add_argument("--open-scope", choices=list(sealed.SEALED_SCOPES), help="the scope about to be opened")
+    ap.add_argument("--approval", type=Path, help="Omri's approval file for --open-scope (checked as the claim will)")
     ap.add_argument("--stage-id", default="stage1", choices=list(sealed.STAGE_IDS),
                     help="model stage of this opening (one opening per scope and stage)")
     ap.add_argument("--wy2026-package")
@@ -73,6 +77,8 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     if (a.inputs_root is None) != (a.recheck_root is None):
         ap.error("--inputs-root and --recheck-root go together")
+    if a.approval is not None and (a.open_scope is None or a.scoring_procedure is None):
+        ap.error("--approval needs --open-scope and --scoring-procedure")
     if len({getattr(a, k) is None for k in PLAN_ARGS}) != 1:
         ap.error("--wy2026-package, --rotation-package and --holdout-basin-file go together")
 
@@ -166,6 +172,22 @@ def main(argv=None) -> int:
                   f"{rec.get('scoring_procedure_sha256')}, manifest {rec.get('manifest_sha256')} -> "
                   f"{'identical' if same else 'DIFFERENT or unchecked: needs the same record or a logged decision'}")
             ok = ok and same
+        if a.approval is None:
+            print("  approval file: not given (the claim checks it; pass --approval to check it now)")
+        elif proc is not None:
+            scope_sha = (contract if a.open_scope == contract["scope_id"] else hc)["checksum_sha256"]
+            try:
+                approval = sealed.check_approval_ahead(
+                    a.approval, stage_id=a.stage_id, scope_id=a.open_scope, scope_contract_sha256=scope_sha,
+                    manifest_sha256=manifest["checksum_sha256"], scoring_procedure_sha256=proc["checksum_sha256"])
+                print(f"  approval file {a.approval}: matches this launch, HEAD and project folder (approved by "
+                      f"{approval['approved_by']} at {approval['approved_at_utc']}); packages named "
+                      f"{sorted(approval['packages'])} are checked at the claim")
+            except sealed.SealedScopeOpeningError as exc:
+                print(f"  approval REFUSE: {exc}")
+                ok = False
+        else:
+            print("  approval file: not checked, the scoring procedure was refused")
 
     if a.wy2026_package is not None:
         slots = ["dev_wy2026", *[PERIOD_TO_SLOT[p] for p in hc["scored_periods"]]]
