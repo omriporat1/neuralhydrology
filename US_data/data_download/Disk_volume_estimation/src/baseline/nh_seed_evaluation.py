@@ -59,6 +59,7 @@ from .nh_raw_space_evaluation import (
     pooled_raw_space_metrics,
     read_run_rotation_sealing,
     resolve_run_observation_cutoff,
+    rotation_basin_area,
     verify_run_sealing_receipts,
 )
 from .package_audit import sha256_file
@@ -184,7 +185,6 @@ def raw_space_metrics_for_run_period(
             raise NHSeedEvaluationError(
                 f"lead_hours {lead_hours} differs from the split contract lead {sealing.lead_hours}")
         period_windows = sealing.readable_windows(period)
-        area_windows, area_bound = sealing.area_observation_windows()
         cutoff = None
     else:
         cutoff = resolve_run_observation_cutoff(run_dir, observation_cutoff)
@@ -219,21 +219,28 @@ def raw_space_metrics_for_run_period(
                 continue
 
             nc_path = basin_netcdf_path(package_root, basin_id)
-            try:
-                area_result = derive_basin_area_km2_from_netcdf(
-                    nc_path,
-                    basin_id=basin_id,
-                    target_variable=target_variable,
-                    lead_hours=lead_hours,
-                    min_samples=min_area_samples,
-                    max_relative_mad=max_relative_mad,
-                    observation_cutoff=cutoff,
-                    readable_windows=None if sealing is None else area_windows,
-                    observation_upper_bound=None if sealing is None else area_bound,
-                )
-            except RawSpaceEvaluationError as exc:
-                area_derivation_excluded.append({"basin_id": basin_id, "freq": freq, "reason": str(exc)})
-                continue
+            if sealing is not None:
+                # The shared rotation-run area (Omri, 2026-12-07, "Pre-2026 record").
+                area_result, reason = rotation_basin_area(
+                    nc_path, basin_id=basin_id, target_variable=target_variable, sealing=sealing,
+                    min_samples=min_area_samples, max_relative_mad=max_relative_mad)
+                if reason is not None:
+                    area_derivation_excluded.append({"basin_id": basin_id, "freq": freq, "reason": reason})
+                    continue
+            else:
+                try:
+                    area_result = derive_basin_area_km2_from_netcdf(
+                        nc_path,
+                        basin_id=basin_id,
+                        target_variable=target_variable,
+                        lead_hours=lead_hours,
+                        min_samples=min_area_samples,
+                        max_relative_mad=max_relative_mad,
+                        observation_cutoff=cutoff,
+                    )
+                except RawSpaceEvaluationError as exc:
+                    area_derivation_excluded.append({"basin_id": basin_id, "freq": freq, "reason": str(exc)})
+                    continue
             if not area_result.consistent:
                 area_derivation_excluded.append(
                     {

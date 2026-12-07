@@ -338,13 +338,54 @@ def test_each_slot_opens_only_its_test_period(contract_path, slot, cycle):
     assert record["opening_contract_checksum_sha256"] == nre.FROZEN_OPENING_CONTRACT_CHECKSUMS[
         record["opening_contract_id"]]
     assert record["test_basin_population"]["name"] == population
+    # Omri 2026-12-07, "Pre-2026 record": every slot, held-out ones included,
+    # reads the basin area from the run's training years under the frozen bound.
+    assert s.area_observation_windows() == (frozen.training_windows, FROZEN_BOUND)
     if population == "development":
-        assert s.area_observation_windows() == (frozen.training_windows, FROZEN_BOUND)
         assert record["test_basin_population"]["count"] == json.loads(
             contract_path.read_text())["basin_population"]["count"]
-    else:  # held-out basins: no training-year observation is read for their area
-        assert s.area_observation_windows() == (s.readable_windows("test"), s.upper_bound_for("test"))
+    else:
         assert record["test_basin_population"] == nre.HOLDOUT_TEST_POPULATION
+
+
+@pytest.mark.parametrize("cycle", sorted(CYCLES))
+def test_one_area_function_reads_the_training_years_in_every_mode(contract_path, tmp_path, cycle):
+    """The shared rotation-run area (Omri 2026-12-07, "Pre-2026 record").
+    qobs_m3s is multiplied by 7 at every hour outside the cycle's training
+    windows, so an area read from any other year (the opened test year
+    included) is 7 times too large. Without the opening key and in every slot
+    the area equals the development derivation as it was before this change
+    (training windows, frozen bound): same area, same samples."""
+    path = tmp_path / "b.nc"
+    _write_basin_file(path)
+    frozen = _sealing(contract_path, cycle=cycle)
+    with xr.open_dataset(path) as data:
+        ds = data.load()
+    ds["qobs_m3s"].values[~_inside(DATES, frozen.training_windows, FROZEN_BOUND)] *= 7.0
+    ds.to_netcdf(path)
+    before = nre.derive_basin_area_km2_from_netcdf(
+        path, basin_id=DEV[0], target_variable=TARGET, lead_hours=LEAD,
+        readable_windows=frozen.training_windows, observation_upper_bound=FROZEN_BOUND)
+    assert before.consistent and before.area_km2 == pytest.approx(3.6, rel=1e-12)
+    assert before.n_samples == _area_samples(frozen.training_windows, FROZEN_BOUND)
+    for slot in (None, *sorted(nre.OPENING_SLOTS)):
+        s = _sealing(contract_path, slot, cycle=cycle)
+        result, reason = nre.rotation_basin_area(path, basin_id=DEV[0], target_variable=TARGET, sealing=s)
+        assert reason is None and result == before, slot
+
+
+def test_the_shared_area_function_returns_the_reason_a_basin_is_left_out(contract_path, tmp_path):
+    path = tmp_path / "b.nc"
+    s = _sealing(contract_path, "holdout_wy2026")
+    kwargs = dict(basin_id=HELD[0], target_variable=TARGET, sealing=s)
+    assert nre.rotation_basin_area(path, **kwargs) == (None, f"basin NetCDF not found: {path}")
+    _write_basin_file(path)
+    result, reason = nre.rotation_basin_area(path, min_samples=10 ** 9, **kwargs)
+    assert result is None and re.search(r"only \d+ valid area-estimate sample", reason)
+    result, reason = nre.rotation_basin_area(path, max_relative_mad=-1.0, **kwargs)
+    assert result is None and reason.startswith("area derivation inconsistent: relative_mad=0 > max_relative_mad=-1")
+    result, reason = nre.rotation_basin_area(path, basin_id=HELD[0], target_variable="nope", sealing=s)
+    assert result is None and "missing target variable 'nope'" in reason
 
 
 @pytest.mark.parametrize("slot", ["holdout", "", 1, "DEV_WY2026"])
@@ -563,10 +604,8 @@ def test_scorer_in_the_opening_mode(package, contract_path, tmp_path, slot, basi
     result = raw_space_metrics_for_run_period(period="test", **common)
     (row,) = result["per_basin"] if "per_basin" in result else result["per_basin_metrics"]
     s = _sealing(contract_path, slot)
-    if slot == "dev_wy2026":
-        assert row["area_n_samples"] == _area_samples(s.training_windows, FROZEN_BOUND)
-    else:  # held-out area from the opened year only
-        assert row["area_n_samples"] == _area_samples(WY2026, OPENING_BOUND)
+    # Both populations: the area from the run's training years (Omri 2026-12-07, "Pre-2026 record").
+    assert row["area_n_samples"] == _area_samples(s.frozen.training_windows, FROZEN_BOUND)
 
     leaked = obs.copy()
     leaked[-1] = _code([issue[-1] + pd.Timedelta(hours=LEAD)])[0]  # a WY2027 hour

@@ -48,6 +48,7 @@ __all__ = [
     "BasinAreaResult",
     "derive_basin_area_km2",
     "derive_basin_area_km2_from_netcdf",
+    "rotation_basin_area",
     "OBSERVATION_CUTOFF_CONFIG_KEY",
     "parse_observation_cutoff",
     "read_run_observation_cutoff",
@@ -382,13 +383,18 @@ class RotationSealing:
         return self.windows_by_period["train"]
 
     def area_observation_windows(self) -> tuple:
-        """``(windows, upper bound)`` a basin-area derivation may read: the
-        training windows under the frozen bound, except in an opening slot of
-        the held-out basins, whose observations are readable only in the
-        opened test period (their training-year observations stay sealed)."""
-        if self.opening is not None and self.opening["test_basin_population"]["name"] != "development":
-            return self.readable_windows("test"), self.upper_bound_for("test")
-        return self.training_windows, self.upper_bound
+        """``(windows, upper bound)`` a basin-area derivation reads: the run's
+        training windows under the frozen bound, in every mode and for every
+        basin population. In the opening mode they come from the run's frozen
+        sealing (the one its training receipt records).
+
+        Omri, 2026-12-07 ("Pre-2026 record"): the held-out basins' area comes
+        from the same training years as the development basins'; those years
+        lie in the pre-WY2026 record that the opening opens for the flood
+        thresholds. (Before, a held-out opening slot read its area from the
+        opened test period.)"""
+        base = self.frozen or self
+        return base.training_windows, base.upper_bound
 
     def receipt(self) -> dict:
         out = {"split_contract": self.contract_path, "contract_id": self.contract_id,
@@ -775,6 +781,39 @@ def derive_basin_area_km2_from_netcdf(
         min_samples=min_samples,
         max_relative_mad=max_relative_mad,
     )
+
+
+def rotation_basin_area(
+    nc_path,
+    *,
+    basin_id: str,
+    target_variable: str,
+    sealing: "RotationSealing",
+    min_samples: int = DEFAULT_MIN_AREA_SAMPLES,
+    max_relative_mad: float = DEFAULT_MAX_RELATIVE_MAD,
+) -> tuple:
+    """The one place where a water-year rotation run's basin area is worked
+    out (Omri, 2026-12-07, "Pre-2026 record"): shared by the hour-based and
+    the event scores, for every slot and both basin populations.
+
+    Reads ``nc_path`` (the basin's package NetCDF) only in the windows of
+    :meth:`RotationSealing.area_observation_windows` -- the run's training
+    years under the frozen bound -- with the contract lead, and returns
+    ``(BasinAreaResult, None)``, or ``(None, reason)`` for a basin left out:
+    a missing file or variable, too few samples, or an inconsistent area.
+    Other errors propagate."""
+    windows, bound = sealing.area_observation_windows()
+    try:
+        result = derive_basin_area_km2_from_netcdf(
+            nc_path, basin_id=basin_id, target_variable=target_variable, lead_hours=sealing.lead_hours,
+            min_samples=min_samples, max_relative_mad=max_relative_mad, readable_windows=windows,
+            observation_upper_bound=bound)
+    except RawSpaceEvaluationError as exc:
+        return None, str(exc)
+    if not result.consistent:
+        return None, (f"area derivation inconsistent: relative_mad={result.relative_mad:.6g} "
+                      f"> max_relative_mad={max_relative_mad:.6g}")
+    return result, None
 
 
 # ---------------------------------------------------------------------------
