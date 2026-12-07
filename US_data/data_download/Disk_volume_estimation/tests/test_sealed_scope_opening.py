@@ -593,6 +593,38 @@ def test_a_scoring_file_edited_after_the_claim_refuses_scoring(L):
     assert len(sealed.scoring_records("stage1", WY)) == 2
 
 
+def test_an_edited_tracked_file_under_src_refuses_scoring(L):
+    """Review 2026-12-07, item 3: an edited tracked file under src/ (one not
+    on the frozen list) refuses scoring; one elsewhere is only recorded."""
+    helper = L.repo / "src" / "helper.py"
+    helper.write_text("def helper(): return 1\n", encoding="utf-8")
+    _git(L.repo, "add", "src/helper.py")
+    _git(L.repo, "commit", "-q", "-m", "a helper the scorer imports")
+    L.head = _git(L.repo, "rev-parse", "HEAD")
+    L.claim(WY)
+    sealed.freeze_scope_thresholds("stage1", WY, table_path=L.table(WY), basin_ids=POP)
+    helper.write_text("def helper(): return 2  # tweaked after seeing numbers\n", encoding="utf-8")
+    with pytest.raises(E, match=r"modified tracked file\(s\) under src/ \['src/helper.py'\]"):
+        L.verify(WY)
+    assert sealed.scoring_records("stage1", WY) == []
+    helper.write_text("def helper(): return 1\n", encoding="utf-8")
+    readme = L.repo / "README.md"
+    readme.write_text("synthetic, edited\n", encoding="utf-8")
+    rec = L.verify(WY)
+    assert [ln[3:] for ln in rec["dirty_tracked_files"]] == ["README.md"]
+
+
+def test_modified_src_files_reads_porcelain_lines_under_the_project_prefix():
+    prefix = "US_data/x/"
+    lines = [" M US_data/x/src/a.py", "M  US_data/x/scripts/b.py", " M src/outside_project.py",
+             "R  US_data/x/src/old.py -> US_data/x/docs/new.md", "R  US_data/x/docs/c.md -> US_data/x/src/c.py",
+             ' M "US_data/x/src/with space.py"']
+    assert sealed.modified_src_files(lines, prefix) == ["US_data/x/src/a.py", "US_data/x/src/c.py",
+                                                       "US_data/x/src/old.py", "US_data/x/src/with space.py"]
+    assert sealed.modified_src_files([" M src/a.py", " M README.md"], "") == ["src/a.py"]
+    assert sealed.modified_src_files([], prefix) == []
+
+
 def test_finalise_needs_thresholds_the_exact_file_list_and_the_recorded_hashes(L):
     L.claim(WY)
     staging = sealed.scope_staging_dir("stage1", WY)

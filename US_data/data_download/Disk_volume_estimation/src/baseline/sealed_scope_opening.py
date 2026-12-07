@@ -131,12 +131,21 @@ SCORING_PROCEDURE_ID = "flashnh_sealed_scope_scoring_procedure"
 # hour-based scoring, the metric modules (raw-space metrics and the Q98
 # high-flow scores they use) and the raw-space inverse conversion with its unit
 # conversion. Project-relative paths.
+# Omri, 2026-12-07 (review 2026-12-07, item 3: "Yes, freeze them"): also the
+# code the hour-based scores run through for area, masking, eligibility and
+# the split -- nh_seed_evaluation, wy_rotation_runs, validity_mask,
+# gap_mask_io and wy_rotation_split.
 MIN_SCORING_FILES = (
     "src/baseline/wy_rotation_event_scores.py",                 # event scores
     "src/baseline/wy_rotation_scoring.py",                      # hour-based scores
     "src/baseline/nh_raw_space_evaluation.py",                  # inverse conversion + raw_space_metrics
     "src/baseline/stage1_v2_12plus12_hydrological_consumer.py", # Q98 high-flow metrics
     "src/baseline/units.py",                                    # mm/h -> m3/s
+    "src/baseline/nh_seed_evaluation.py",                       # area handling, masking, readability
+    "src/baseline/wy_rotation_runs.py",                         # eligibility reader
+    "src/baseline/validity_mask.py",                            # validity masks
+    "src/baseline/gap_mask_io.py",                              # gap masks
+    "src/baseline/wy_rotation_split.py",                        # split periods
 )
 SCORING_PROCEDURE_KEYS = ("procedure_id", "stage_id", "scoring_commit", "scoring_files", "threshold_method",
                           "threshold_method_sha256", "metric_spec", "event_rule", "comparisons", "presentation")
@@ -236,6 +245,21 @@ def checkout_state() -> dict:
     head = _git("rev-parse", "HEAD").strip()
     changed = [ln for ln in _git("status", "--porcelain", "--untracked-files=no").splitlines() if ln.strip()]
     return {"head": head, "dirty_tracked_files": changed}
+
+
+def modified_src_files(dirty_tracked_files: Sequence[str], project_prefix: str) -> list[str]:
+    """The paths among ``git status --porcelain`` lines that lie under this
+    project's ``src/`` (``project_prefix``: the project folder relative to the
+    repository root, as ``git rev-parse --show-prefix`` gives it). A rename
+    counts by either name."""
+    src = f"{project_prefix}src/"
+    out = []
+    for line in dirty_tracked_files:
+        for name in line[3:].split(" -> "):
+            name = name.strip().strip('"')
+            if name.startswith(src):
+                out.append(name)
+    return sorted(set(out))
 
 
 # --------------------------------------------------------------------------- scoring procedure
@@ -1069,6 +1093,13 @@ def verify_scope_for_scoring(stage_id: str, scope_id: str, *, scoring_procedure:
         raise SealedScopeOpeningError(f"threshold record of {scope_id} names another receipt")
     _check_frozen_table(root, trec)
     checkout = checkout_state()
+    # Review 2026-12-07, item 3: scoring code imports more of src/ than the
+    # frozen list names, so an edited tracked file there refuses (it was only
+    # recorded); files elsewhere are still only recorded.
+    edited_src = modified_src_files(checkout["dirty_tracked_files"], _git("rev-parse", "--show-prefix").strip())
+    if edited_src:
+        raise SealedScopeOpeningError(f"scope {scope_id}: modified tracked file(s) under src/ {edited_src[:5]}; "
+                                      f"a sealed scope is scored only with src/ as committed")
     stamp = _now(now)
     record = {"stage_id": stage_id, "scope_id": scope_id, "entry_point": entry_point,
               "procedure_sha256": proc["checksum_sha256"], "receipt_sha256": sha256_path(receipt_path),
