@@ -1538,6 +1538,7 @@ def test_compare_a_pair_dropped_by_a_gap_for_one_model_is_not_a_common_hit(world
     assert p["arm_n_obs_evaluated"] == p["n_obs_events"] - n_dropped["magw_flood"]
     assert p["ref_n_obs_evaluated"] == p["n_obs_events"] - n_dropped["base_flood"]
     assert n_dropped["magw_flood"] >= 1
+    assert p["arm_n_obs_evaluated"] < p["ref_n_obs_evaluated"]   # review O3: the asymmetry itself
 
 
 def test_compare_reports_observed_events_removed_by_the_year_start_gaps(compared, frozen):
