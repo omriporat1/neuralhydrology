@@ -2,6 +2,34 @@
 
 Format: date, 3-5 lines (did / output links / tomorrow). Written by `/eod`.
 
+## 2026-12-08 (Tue)
+- **Flood thresholds re-decided and rebuilt.**
+  - The rules: a year is usable at 80 % valid hours; tiers standard (15+), lower confidence (10-14) and regional estimate (<10, flagged); floor 0.02 mm/h; held-out stations use the frozen development fit; plus five build rules.
+  - Build code e56e470. TEST on 942 stations: 888/32/22 per tier, 5 flagged, floor lifts 1.06 %. Review: pass, no must-fix.
+  - The event-score reader cannot read the tiers yet; the `reader-tiers` session started tonight.
+- **Sealed event-score design:** all six choices decided; no code yet.
+- **Step-runner:**
+  - review fixes 69c527d;
+  - O1 (one cut-off per WY2026 slot) and O6 (training-flow check) in e5ca57e;
+  - re-check passed.
+- **Event-score area and year-start fixes:** c9cb6ed, 51bdb7a, 7d8a3bd. The shared-area review passed. Decision-log entry 2026-12-08.
+- **Development download restarted** at 09:50 UTC, faster: 8 streams and a pre-record skip. Development is due Thu 12-10 afternoon, held-out Fri 12-11 morning.
+- **Usage-window ping** set up in claude.ai (07:00, 12:10, 17:20). Lesson: avoid long sessions that carry across days.
+- **Waiting on Omri:**
+  - the go to build the sealed event-score entry;
+  - the `reader-tiers` review gate;
+  - the 3 % floor check once the full set is in.
+- **Tomorrow (Wed 12-09):**
+  - check the usage reset (about 12:00);
+  - take the `reader-tiers` result to its review gate;
+  - decide whether to start the sealed-entry build;
+  - check the h2o download.
+- **Scheduled:**
+  - personal 08:45-09:00;
+  - lab meeting 09:30-10:45;
+  - Liron/Omri/Efrat 11:00-12:00 (Liron's project; no action items for Omri);
+  - busy from 17:00.
+
 ## 2026-12-07 (Mon) (closed Tue morning)
 - Sealed-set opening code reviewed (fresh reviewer) and fixed: must-fix 1 + five optional items (bbe97c1…2473698); area, masking, eligibility and split files now frozen; step-runner gets its own gate before 17 Dec. Pushed origin/master 95a789a..2473698 (27 commits); Moriah not updated. Opening digest confirmed by Omri.
 - Held-out basin area from the pre-2026 record: shared area function e24837b (local, review not yet run). Event-score re-review passed; O3 = e42e839 (local); O1 turned into a question (the year-start gap ends at 20 Oct 02:00, index 458, not 437).

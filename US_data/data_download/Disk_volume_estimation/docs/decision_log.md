@@ -2,6 +2,72 @@
 
 # Decision Log
 
+## 2026-12-08 — Flood thresholds: 80 % usable year, three tiers, regional estimate with flag, floor 0.02 mm/h and the five build rules; sealed event-score choices 1-6; step-runner review fixes, O1 and O6; development download restarted faster — record only
+
+**Decisions (Omri, 2026-12-08, Day 2026-12-08 control session).** Nothing sealed was opened. No real threshold or event score exists. The full drafts, with evidence and the strongest argument against each, are:
+- `.scratch_local/control_20261208/DECISION_LOG_DRAFT_usable_year_80pct.md` (thresholds);
+- `.scratch_local/event_score_code_20261206/DECISION_LOG_DRAFT_event_score_code.md` section K (sealed event scores);
+- `.scratch_local/step_runner_20261208/DECISION_LOG_DRAFT_step_runner.md` D16-D24 (step-runner);
+- `.scratch_local/threshold_calibration_20261203/DECISION_LOG_DRAFT_threshold_calibration.md`, 2026-12-08 entries (download and test).
+
+**Flood thresholds (changes the 2026-12-03 method).** The evidence is TEST rounds 1-2 and a TEST rebuild on the 942 finished development stations (`.scratch_local/threshold_calibration_20261203/test_partial_20261208/`, `rebuild_20261208/`).
+- **Usable year: "Lower to 80%"** (was 90 %). Counts on the test stations:
+  - 15 or more usable years: 790 → 888;
+  - for stations eligible under both rules, q2 changes by a median of 1.000 (5-95 % range 0.889-1.128).
+- **10-14 usable years: "Keep them as lower confidence (A)."** These stations use their own record and are labelled `lower_confidence`. Results are reported with and without them.
+- **Fewer than 10: "Give them the regional estimate (A), with the flag."**
+  - The estimate is a per-HUC02 OLS fit of log10 q on log10 area, fitted on standard stations only, in regions with at least 15 of them, with no pooling.
+  - It is labelled `regional_estimate`. Results are reported with and without these stations.
+  - A station in a region without a fit gets no threshold and is listed.
+- **Floor: "go with A at 0.02".**
+  - threshold = max(own, 0.02 mm/h × area) on every tier, with 0.01 and 0.05 shown as sensitivity runs;
+  - the value was fixed before the full set was seen;
+  - if the floor lifts more than 3 % of stations' q2, the value goes back to Omri before any event score.
+- **The five rules the rebuild set (A1-A5), all accepted as built.** None needs a code change.
+  - A1, the flag. "I'd go with A as you recommended": a station's own record is its largest valid hour from any year before 2025-10-01, usable or not.
+  - A2, fit membership. Only standard stations with a positive area, q2 and q5 enter a fit; the 15-station minimum counts only those.
+  - A3, crossed lines. A regional estimate whose q5 comes out below its q2 gets no threshold; the station is listed and a warning is printed.
+  - A4, the 3 % check. The share is counted over all stations with a threshold, all tiers together. Lift counts per tier and per region are shown beside it.
+  - A5, held-out stations. They reuse the frozen development regional fit and never refit it.
+- **Code.** Commit e56e470 holds the build script and its tests.
+  - The review is in `.scratch_local/review_packets/20261208_threshold_rebuild/`: PASS WITH CONDITIONS, no must-fix, 48 tests passed.
+  - On the TEST run: 888 / 32 / 22 stations per tier, 5 flagged, and the main floor lifts 10 of 942 (1.06 %).
+  - Open: the event-score reader still drops stations with fewer than 15 years and applies the floor again (review finding 2), plus minor cleanups (findings 3-6). Both are in session `reader-tiers`, started 2026-12-08 evening.
+
+**Sealed event-score step: all six design choices decided.** The design is `DESIGN_sealed_entry.md` section 8.
+- **1. "I approve your recommendation".** The sealed package is read again through the development reader, after a sha256 check against the opening receipt, and checked against the saved result files hour by hour.
+- **2. "your recommendation is approved".** The step writes to a temporary folder and moves it into place in one step. A crashed run leaves no final output and can rerun.
+- **3. "Yes, one per slot".** Each slot gets its own event-score folder and closing record.
+- **4. "Yes, relabel".** WY2026 uses the same procedure. The k-of-5 count is relabelled as training cycles that agree, and the report notes that the five models see the same floods.
+- **5. "Yes, same bins".** Held-out basins use the development area-bin edges.
+- **6. "Yes, keep the pause".** On each sealed slot the freeze runs as its own step. Omri sees the observed counts per cell, and scoring waits for his acknowledgement.
+- No sealed-entry code exists yet. The build start needs Omri's go (plan: `BUILD_PLAN_sealed_entry.md`).
+
+**Sealed-set step-runner.**
+- **Review.** The review is in `.scratch_local/review_packets/20261208_step_runner/`: PASS WITH FIXES, 2 must-fix, 6 optional. Omri: "I approve the must-fix plus optional 2-5".
+  - The fixes are in 69c527d: M1 (HEAD = claim plus ledger commit), M2 (a claim-finished check) and O2-O5.
+  - Choice 1 (D16): package identity is the sha256 of its package manifest.
+  - Choices 2-3 (D21-D22): the temporary-folder rule, one folder per slot.
+- **O1 (D23): "Yes, one cut-off".** Each WY2026 slot gets one S-variance cut-off, used for all five cycles.
+- **O6 (D24): "Fine, add the check".** The readiness check compares training-window observed flows. It runs only with `--training-package`, so that option goes on the 17 Dec pre-launch checklist.
+- O1 and O6 are in e5ca57e. The re-check passed with no new must-fix: 46 tests passed.
+
+**Development flow download restarted.** Omri: "If you think that can be done safely, please do it."
+- Finished sites were kept. The 1,365 unfinished sites were refetched from 09:50 UTC, with the pre-record skip and 8 balanced streams.
+- Estimated finish: development on 2026-12-10 afternoon; the held-out run then starts automatically and ends about 2026-12-11 morning.
+- There was no code change; details are in `FETCH_RESTART_20261208.md`.
+
+**Other changes today.**
+- Basin area for water-year rotation event scores now comes from the shared rotation-run function, and non-development basins are refused (c9cb6ed). This follows the shared-area review in `20261207_shared_area/`: PASS, no must-fix.
+- The WY2021 year start now ends at the first usable hour (re-review O1, 51bdb7a). Score and compare now refuse code that differs from the freeze (O2, 7d8a3bd).
+- The 2026-12-07 entry corrects a class name: `RotationSealing`, not `SplitSealing`.
+
+**Strongest argument against (recorded).**
+- The 80 % rule lets a year miss about 73 days, so winter-flood regions may get q2 too low.
+- The 10-14-year stations sit somewhat above the regional line (×1.2 under 80 %).
+- Regional estimates can overpredict at dry stations, so those basins would quietly count no floods; the flag is the check.
+- Everything above rests on 942 of 2,307 development stations. The full set may differ, especially in the dry West.
+
 ## 2026-12-07 — Sealed-set opening: review fixes, three choices (step-runner gate, more frozen files, held-out area from the pre-2026 record) and the push; held-out flow download after the development one; event-score re-review; design note not sent to Efrat — record only
 
 **Decisions (Omri, 2026-12-07, Day 2026-12-07 control session; draft `.scratch_local/control_20261207/DECISION_LOG_DRAFT_control_20261207.md`).** Nothing was opened and no sealed value, event score or threshold exists.
@@ -14,7 +80,7 @@
 **Sealed-set opening code: review fixes, then push.** Fresh-context review, packet `.scratch_local/review_packets/20261207_sealed_opening/`: ready after two must-fix items. Omri: "Yes, fix the must-fix 1 and the five optional, run the tests and only then push." Fixes bbe97c1…2473698.
 - **Step-runner (must-fix 2): "Own gate before 17 Dec".** It gets its own review gate before the WY2026 opening; the push did not wait for it. Accepted risk: until then nobody has reviewed the order of the steps (claim, freeze thresholds, evaluate, check, score, finalise) as a whole, and a flaw there could reopen reviewed code.
 - **Frozen scoring files: "Yes, freeze them".** The basin-area, masking and eligibility files join the frozen list; an edited file refuses scoring (2473698). Accepted cost: until the WY2026 opening, any change to them, even a bug fix, must be re-frozen deliberately and recorded.
-- **Held-out basin area: "Pre-2026 record".** Both scorers use one shared basin-area function; for held-out basins it uses the record before WY2026, which the threshold step already opens inside the opening. This changes the hour-based scorer's held-out case (`SplitSealing.area_observation_windows`, which used the opened test period). Shared function committed as e24837b (not pushed, development areas unchanged, review pending: `.scratch_local/review_packets/20261207_shared_area/`).
+- **Held-out basin area: "Pre-2026 record".** Both scorers use one shared basin-area function; for held-out basins it uses the record before WY2026, which the threshold step already opens inside the opening. This changes the hour-based scorer's held-out case (`RotationSealing.area_observation_windows`, which used the opened test period). Shared function committed as e24837b (not pushed, development areas unchanged, review pending: `.scratch_local/review_packets/20261207_shared_area/`).
 - **Push.** Full suite after the fixes: 86 failed, 5,102 passed; the 7 new failures are flaky runs or long temp paths and pass on rerun. origin/master 95a789a..2473698 (27 commits), plain push. Moriah not updated.
 - Omri read the one-page digest of the opening design and confirmed it ("Seems fine, I approve"): https://claude.ai/artifact/TJLyhkdpgSYAxbiePeTASf. This confirms the 2026-12-06 decisions; it is not a new one.
 
