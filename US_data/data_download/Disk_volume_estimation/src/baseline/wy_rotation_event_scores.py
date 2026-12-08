@@ -11,7 +11,8 @@ Three steps, each its own command, run in this order:
     the national floor, reads the assessment-year targets of every cycle from the package through the
     sealed reader (NH period ``test``), admits the hours with a finite target and a valid 120 h input
     history (the inputs-only rule of eligibility table v002), converts them to m^3/s with the basin area
-    derived exactly as the sealed scorer derives it, and builds the observed events with the unchanged
+    from the shared rotation-run area function (``nh_raw_space_evaluation.rotation_basin_area``, the
+    hour-based scorer's; the cycle's training years), and builds the observed events with the unchanged
     2026-11-19 rule and the 2026-12-03 gap rule. Writes, once, the threshold table, the observed event
     lists per basin-year and the counts per group-cycle, then a manifest citing every input and output by
     sha256. Nothing here depends on any model.
@@ -98,8 +99,6 @@ from . import wy_rotation_split as wy
 from .nh_raw_space_evaluation import (
     DEFAULT_MAX_RELATIVE_MAD,
     DEFAULT_MIN_AREA_SAMPLES,
-    RawSpaceEvaluationError,
-    derive_basin_area_km2_from_netcdf,
 )
 from .nh_seed_evaluation import basin_netcdf_path, period_results_path
 from .units import runoff_mm_per_h_to_discharge_m3s
@@ -756,12 +755,19 @@ def group_members(rows: Mapping[str, Mapping], regions: Sequence[str]) -> dict[s
 # ============================================================================ freeze (observations only)
 
 class _FreezeContext:
-    """Per-cycle sealing, history mask and grid; built once per worker."""
+    """Per-cycle sealing, history mask and grid; built once per worker. Also holds the development basin
+    population of the split contract: the only basins whose package record this step reads. The freeze
+    passes the population it verified, so a worker uses the same list without reading it again; without
+    it, the population is verified here."""
 
     def __init__(self, project_root, contract_path, data_dir,
-                 year_start_hours_are_gap: bool = YEAR_START_HOURS_ARE_GAP):
+                 year_start_hours_are_gap: bool = YEAR_START_HOURS_ARE_GAP,
+                 development_basins: Optional[Sequence[str]] = None):
         self.root = Path(project_root)
         self.data_dir = Path(data_dir)
+        if development_basins is None:
+            development_basins = wy.verify_basin_population(wy.load_split_contract(contract_path), self.root)
+        self.development_basins = frozenset(str(b) for b in development_basins)
         self.year_start_hours_are_gap = bool(year_start_hours_are_gap)
         gaps, self.gap_sha256 = sc.load_package_gap_timestamps(self.data_dir)
         self.cycles = {}
@@ -781,31 +787,44 @@ _CTX: dict[str, Any] = {}
 
 
 def _init_worker(project_root, contract_path, data_dir, thresholds_rows,
-                 year_start_hours_are_gap=YEAR_START_HOURS_ARE_GAP):
-    _CTX["ctx"] = _FreezeContext(project_root, contract_path, data_dir, year_start_hours_are_gap)
+                 year_start_hours_are_gap=YEAR_START_HOURS_ARE_GAP, development_basins=None):
+    _CTX["ctx"] = _FreezeContext(project_root, contract_path, data_dir, year_start_hours_are_gap,
+                                 development_basins)
     _CTX["rows"] = thresholds_rows
 
 
-def _derive_area(data_dir: Path, basin: str, sealing) -> tuple[Optional[float], Optional[str]]:
-    """The sealed scorer's area derivation (``raw_space_metrics_for_run_period``), cycle-specific
-    training windows; returns (area, None) or (None, reason) for an area-excluded basin."""
-    try:
-        res = derive_basin_area_km2_from_netcdf(
-            basin_netcdf_path(data_dir, basin), basin_id=basin, target_variable=sc.TARGET,
-            lead_hours=sealing.lead_hours, min_samples=DEFAULT_MIN_AREA_SAMPLES,
-            max_relative_mad=DEFAULT_MAX_RELATIVE_MAD, observation_cutoff=None,
-            readable_windows=sealing.training_windows, observation_upper_bound=sealing.upper_bound)
-    except RawSpaceEvaluationError as exc:
-        return None, str(exc)
-    if not res.consistent:
-        return None, f"area derivation inconsistent: relative_mad={res.relative_mad:.6g}"
-    return float(res.area_km2), None
+def _check_development_basin(ctx: _FreezeContext, basin: str) -> None:
+    """Refuse a basin outside the development population before its package record is read (review of
+    e24837b, S1). The shared area function reads any NetCDF it is given; a held-out basin's record (its
+    training years included) may be read only after the sealed-set check, and that path is not wired here.
+    NOTE for the sealed-entry wiring (DESIGN_sealed_entry.md, sections 3 and 4a, awaiting Omri's decision):
+    admit the held-out basins here only after ``verify_scope_for_scoring`` has passed for the claimed set,
+    and add the parity test of section 4a for a held-out slot in the opening mode."""
+    if str(basin) not in ctx.development_basins:
+        raise WyRotationEventScoreError(
+            f"basin {basin} is not in the development population of the split contract; a held-out basin's "
+            "record is read only after the sealed-set check, which this step does not run")
+
+
+def _derive_area(ctx: _FreezeContext, basin: str, sealing) -> tuple[Optional[float], Optional[str]]:
+    """The one rotation-run area (Omri, 2026-12-07, "Pre-2026 record"): :func:`nh_raw_space_evaluation.
+    rotation_basin_area`, shared with the hour-based scorer, on the basin's package ``.nc`` file (the
+    hour-based scorer's lookup) and the cycle's sealing. Returns (area, None) or (None, reason) for an
+    area-excluded basin; refuses a basin outside the development population."""
+    _check_development_basin(ctx, basin)
+    result, reason = nre.rotation_basin_area(
+        basin_netcdf_path(ctx.data_dir, basin), basin_id=basin, target_variable=sc.TARGET, sealing=sealing,
+        min_samples=DEFAULT_MIN_AREA_SAMPLES, max_relative_mad=DEFAULT_MAX_RELATIVE_MAD)
+    if reason is not None:
+        return None, reason
+    return float(result.area_km2), None
 
 
 def freeze_basin(basin: str, ctx: Optional[_FreezeContext] = None,
                  thresholds_rows: Optional[Mapping] = None) -> dict[int, dict[str, Any]]:
     """Observed events of one basin in every cycle (observations only)."""
     ctx = ctx or _CTX["ctx"]
+    _check_development_basin(ctx, basin)   # before any package file is looked up (S1)
     trow = (thresholds_rows or _CTX["rows"])[basin]
     path = rot.package_series_path(ctx.data_dir, basin)
     if path is None:
@@ -818,7 +837,7 @@ def freeze_basin(basin: str, ctx: Optional[_FreezeContext] = None,
         if not finite.any():
             out[k] = {"status": STATUS_NO_FINITE_TARGET}
             continue
-        area, reason = _derive_area(ctx.data_dir, basin, sealing)
+        area, reason = _derive_area(ctx, basin, sealing)
         if area is None:
             out[k] = {"status": STATUS_AREA_EXCLUDED, "area_reason": reason}
             continue
@@ -941,13 +960,13 @@ def freeze(*, project_root, contract_path, data_dir, thresholds_path, thresholds
 
     basins = sorted(population)
     # also checks every cycle's sealing up front
-    ctx = _FreezeContext(root, contract_path, data_dir, year_start_hours_are_gap)
+    ctx = _FreezeContext(root, contract_path, data_dir, year_start_hours_are_gap, population)
     if workers and workers > 1:
         from multiprocessing import Pool
 
         with Pool(int(workers), initializer=_init_worker,
                   initargs=(root, str(contract_path), str(data_dir), thr["rows"],
-                            bool(year_start_hours_are_gap))) as pool:
+                            bool(year_start_hours_are_gap), list(population))) as pool:
             results = pool.map(freeze_basin, basins, chunksize=8)
     else:
         results = [freeze_basin(b, ctx, thr["rows"]) for b in basins]

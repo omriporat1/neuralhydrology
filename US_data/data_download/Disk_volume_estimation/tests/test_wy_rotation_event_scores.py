@@ -1681,6 +1681,58 @@ def test_freeze_refuses_an_admitted_hour_before_the_year_start_end(world, frozen
         ev.freeze_basin(POP[0], ctx, rows)
 
 
+def test_event_area_is_the_shared_rotation_area_on_the_nc_file(world, monkeypatch):
+    """The event scorer's area is nh_raw_space_evaluation.rotation_basin_area (Omri, 2026-12-07, "Pre-2026
+    record"), called on the hour-based scorer's .nc lookup with the cycle's sealing; in development its windows
+    are the cycle's training windows, so the numbers are those of the old direct derivation."""
+    from src.baseline.nh_seed_evaluation import basin_netcdf_path
+    ctx = ev._FreezeContext(world["root"], world["contract"], world["data_dir"])
+    calls = []
+    real = nre.rotation_basin_area
+
+    def spy(nc_path, **kw):
+        calls.append((Path(nc_path), kw))
+        return real(nc_path, **kw)
+
+    monkeypatch.setattr(nre, "rotation_basin_area", spy)
+    for k, c in ctx.cycles.items():
+        sealing = c["sealing"]
+        assert sealing.area_observation_windows() == (sealing.training_windows, sealing.upper_bound)
+        area, reason = ev._derive_area(ctx, POP[0], sealing)
+        assert reason is None and type(area) is float and area == pytest.approx(AREAS[POP[0]], rel=1e-9)
+        path, kw = calls[-1]
+        assert path == Path(basin_netcdf_path(world["data_dir"], POP[0])) and path.suffix == ".nc"
+        assert kw["sealing"] is sealing and kw["basin_id"] == POP[0] and kw["target_variable"] == sc.TARGET
+        result, none = real(path, basin_id=POP[0], target_variable=sc.TARGET, sealing=sealing)
+        assert none is None and area == float(result.area_km2)
+    assert len(calls) == len(ctx.cycles)
+
+
+def test_event_area_exclusion_reason_is_the_shared_function_reason(world, monkeypatch):
+    ctx = ev._FreezeContext(world["root"], world["contract"], world["data_dir"])
+    monkeypatch.setattr(nre, "rotation_basin_area", lambda *a, **k: (None, "area derivation inconsistent: x"))
+    assert ev._derive_area(ctx, POP[0], ctx.cycles[1]["sealing"]) == (None, "area derivation inconsistent: x")
+
+
+def test_freeze_refuses_a_basin_outside_the_development_population_before_reading(world, frozen, monkeypatch):
+    """Review of e24837b, S1: the shared area function reads any NetCDF it is given, so the event step refuses
+    a held-out (non-development) basin before it looks up or reads any package file; held-out basins wait for
+    the sealed-set check of the sealed-entry wiring."""
+    ctx = ev._FreezeContext(world["root"], world["contract"], world["data_dir"])
+    assert ctx.development_basins == frozenset(POP)
+    rows = json.loads((frozen["dir"] / ev.FROZEN_THRESHOLDS_JSON).read_text())["rows"]
+    held_out = "09090909"
+    assert held_out not in POP
+    rows = dict(rows, **{held_out: rows[POP[0]]})
+    for mod, name in ((ev.rot, "package_series_path"), (ev.rot, "read_admissible_period_targets"),
+                      (nre, "rotation_basin_area"), (ev, "basin_netcdf_path")):
+        monkeypatch.setattr(mod, name, lambda *a, **k: pytest.fail("a package file was looked up or read"))
+    with pytest.raises(ev.WyRotationEventScoreError, match="not in the development population"):
+        ev.freeze_basin(held_out, ctx, rows)
+    with pytest.raises(ev.WyRotationEventScoreError, match="sealed-set check"):
+        ev._derive_area(ctx, held_out, ctx.cycles[1]["sealing"])
+
+
 def test_compare_reports_observed_events_removed_by_the_year_start_gaps(compared, frozen):
     counts = pd.read_csv(frozen["dir"] / ev.FROZEN_COUNTS_CSV, dtype={"group": str})
     oc = compared["record"]["observed_event_counts"]["q2"]["national"]
