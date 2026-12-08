@@ -1,0 +1,475 @@
+"""Step-runner of one sealed-scope opening (W5 of DESIGN_WY2026.md, part B9).
+
+One scope per opening; the steps run in this order, each refusing unless the
+one before it is done:
+
+1. :func:`step_claim` (CPU job): refuse a finalised scope or a pending re-score
+   (re-check point a); refuse a scope whose threshold source is not built;
+   hash every package file a slot reads against its package manifest (the
+   receipt records each file's sha256, D16); claim
+   (``sealed_scope_opening.claim_scope_opening``, the one-time receipt);
+   freeze the threshold table; materialise every run folder of the scope's
+   evaluation slots inside the claimed staging folder. Returns the ledger
+   line, which is added locally with ``append_ledger_entry`` and committed.
+2. :func:`step_cycle` (one GPU array task per cycle): per slot, check each
+   run folder (re-check point b: the config NH loads is ``<run_dir>/config.yml``
+   and names that same folder as its run_dir), evaluate the listed epochs on
+   NH's ``test`` period, check the loader's sealing receipts, then
+   ``verify_scope_for_scoring`` (the scoring record) and the hour-based scores
+   of :mod:`sealed_opening_hour_scores`.
+3. :func:`step_finalise` (CPU job after the array): every cycle scored per
+   slot; verify again; the per-slot comparison
+   (``wy_rotation_assessment.compare_assessment``) and its variance sidecar;
+   hash every staging file; ``finalise_scope_opening`` (staging -> opening/).
+4. :func:`run_event_scores_step` (separate CPU job, later): a seam only. It
+   checks the scope is finalised and no re-score is pending, then refuses:
+   the event-score step on a sealed set awaits Omri's decision.
+
+Nothing here reads an observation or prediction except through the sealed
+readers the hour-based scorer uses; NH's evaluation reads the opened test
+period through the loader's opening mode.
+"""
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+from typing import Any, Callable, Mapping, Optional, Sequence
+
+import yaml
+
+from . import nh_raw_space_evaluation as nre
+from . import sealed_opening_hour_scores as hs
+from . import sealed_scope_opening as sealed
+from . import wy2026_opening as w
+from . import wy_rotation_assessment as wa
+from . import wy_rotation_runs as rot
+from . import wy_rotation_scoring as sc
+from .atomic_shard_store import sha256_path
+from .nh_seed_evaluation import period_results_path
+
+RUNNER_VERSION = "sealed_opening_runner_v001"
+PACKAGE_MANIFEST_REL = Path("manifests") / "package_manifest.json"
+PERIOD = w.OPENING_NH_PERIOD
+CYCLES = tuple(range(1, sc.N_CYCLES + 1))
+ENTRY_CYCLE = "src.baseline.sealed_opening_runner.step_cycle"
+ENTRY_FINALISE = "src.baseline.sealed_opening_runner.step_finalise"
+ENTRY_EVENT_SCORES = "src.baseline.sealed_opening_runner.run_event_scores_step"
+
+
+class SealedOpeningRunnerError(RuntimeError):
+    """A refused step of a sealed-scope opening."""
+
+
+# ----------------------------------------------------------------------------- scope facts
+
+def scope_slots(scope_id: str) -> list[str]:
+    """The evaluation slots of one scope, in a fixed order."""
+    slots = [s for s, spec in w.EVALUATION_SLOTS.items() if spec["scope_id"] == scope_id]
+    if not slots:
+        raise SealedOpeningRunnerError(f"no evaluation slot belongs to scope {scope_id!r}")
+    return sorted(slots)
+
+
+def threshold_source(scope_id: str) -> str:
+    """How the scope's per-basin flood thresholds are obtained (decision draft
+    D4). The development scope uses the frozen through-WY2025 table, given as
+    a file. The held-out scope's thresholds are computed inside the opening
+    from each basin's own record before WY2026 (DESIGN B-Q2); that
+    computation is not built, so the held-out scope is refused."""
+    if scope_id == w.SCOPE_ID:
+        return "frozen_table"
+    if scope_id == w.HOLDOUT_SCOPE_ID:
+        raise SealedOpeningRunnerError(f"scope {scope_id}: its threshold computation (each basin's own record "
+                                       "before WY2026, DESIGN B-Q2) is not built; the runner does not open it")
+    raise SealedOpeningRunnerError(f"unknown scope {scope_id!r}")
+
+
+def check_no_rescore_path_needed(stage_id: str, scope_id: str) -> None:
+    """Re-check point (a), decision draft D1: refuse a finalised scope and a
+    scope with a pending re-score marker. The loader and the hour-based
+    scorer refuse a finalised opening, so re-scoring one needs an approved,
+    built override path (a new stage id, or a step that reopens a copy);
+    none is built."""
+    root = sealed.scope_root(stage_id, scope_id)
+    if (root / sealed.FINAL_NAME).exists():
+        raise SealedOpeningRunnerError(f"scope {scope_id} of {stage_id} is finalised; a re-score of a finalised "
+                                       "opening needs an approved override path, which is not built")
+    if (root / sealed.RESCORE_NAME).exists():
+        raise SealedOpeningRunnerError(f"scope {scope_id} of {stage_id} has a pending re-score marker "
+                                       f"({sealed.RESCORE_NAME}); the re-score path is not built")
+
+
+def _load_json(path, what: str) -> dict:
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise SealedOpeningRunnerError(f"cannot read {what} {path}: {exc}") from exc
+
+
+def load_manifest(path) -> dict:
+    return w.verify_checkpoint_manifest(_load_json(path, "checkpoint manifest"))
+
+
+def load_scoring_procedure(path) -> dict:
+    return sealed.verify_scoring_procedure(_load_json(path, "scoring procedure"), check_files=True)
+
+
+def _check_launch(stage_id: str, scope_id: str, manifest: Mapping, procedure: Mapping) -> dict:
+    """The receipt of the claimed scope; the manifest and procedure must be its own."""
+    receipt = sealed.claimed_receipt(stage_id, scope_id)
+    if receipt.get("manifest_sha256") != manifest["checksum_sha256"]:
+        raise SealedOpeningRunnerError(f"checkpoint manifest {manifest['checksum_sha256']} is not the one the "
+                                       f"receipt names ({receipt.get('manifest_sha256')})")
+    if receipt.get("scoring_procedure_sha256") != procedure["checksum_sha256"]:
+        raise SealedOpeningRunnerError(f"scoring procedure {procedure['checksum_sha256']} is not the one the "
+                                       f"receipt names ({receipt.get('scoring_procedure_sha256')})")
+    return receipt
+
+
+def _population_ids(contract: Mapping, project_root: Path) -> list[str]:
+    pop = contract["basin_population"]
+    ids = w._basin_list(Path(project_root) / pop["path"])
+    if len(ids) != pop["count"] or sealed._membership_sha256(ids) != pop["membership_sha256"]:
+        raise SealedOpeningRunnerError(f"basin list {pop['path']} is not the contract's population")
+    return ids
+
+
+# ----------------------------------------------------------------------------- step 1: claim
+
+def package_file_identities(packages: Mapping[str, Mapping[str, str]], slot_packages: Mapping[str, str],
+                            slot_basins: Mapping[str, Sequence[str]]) -> dict:
+    """Before the claim (decision draft D16; Omri 2026-12-08, sealed event-score
+    design choice 1): the sha256 of every package file a slot reads, so the
+    receipt records them and any later reader checks a file against it.
+
+    A package's identity is the sha256 of its ``manifests/package_manifest.json``.
+    Every package named must be read by a slot. For each basin of each slot
+    reading it: one NetCDF under ``time_series/``, listed once in the manifest's
+    ``per_basin_time_series`` with the same relative path, and its sha256 equal
+    to the manifest's. Bytes are hashed, no value is read. Returns
+    {name: {"manifest_sha256", "files": {basin: {"relative_path", "sha256"}}}}."""
+    unread = sorted(set(packages) - set(slot_packages.values()))
+    if unread:
+        raise SealedOpeningRunnerError(f"packages {unread} are named but no slot reads them")
+    out = {}
+    for name in sorted(packages):
+        folder = Path(packages[name]["dir"])
+        mpath = folder / PACKAGE_MANIFEST_REL
+        if not mpath.is_file():
+            raise SealedOpeningRunnerError(f"package {name}: no package manifest at {mpath}")
+        msha = sha256_path(mpath)
+        if msha != packages[name]["sha256"]:
+            raise SealedOpeningRunnerError(f"package {name}: its manifest sha256 is {msha}, the approval names "
+                                           f"{packages[name]['sha256']}")
+        listed: dict = {}
+        for entry in _load_json(mpath, f"package {name} manifest").get("per_basin_time_series") or []:
+            basin = str(entry.get("basin_id"))
+            if basin in listed:
+                raise SealedOpeningRunnerError(f"package {name}: basin {basin} is listed twice in its manifest")
+            listed[basin] = entry
+        basins = sorted({b for slot, n in slot_packages.items() if n == name for b in slot_basins[slot]})
+        files, problems = {}, []
+        for basin in basins:
+            entry = listed.get(basin)
+            try:
+                path = rot.package_series_path(folder, basin)
+            except rot.WyRotationRunsError as exc:
+                problems.append(str(exc))
+                continue
+            if entry is None or path is None:
+                problems.append(f"{basin}: {'no NetCDF' if path is None else 'not in the package manifest'}")
+                continue
+            rel = path.relative_to(folder).as_posix()
+            if entry.get("relative_path") != rel:
+                problems.append(f"{basin}: manifest lists {entry.get('relative_path')!r}, the file is {rel}")
+                continue
+            sha = sha256_path(path)
+            if sha != entry.get("sha256"):
+                problems.append(f"{basin}: {rel} sha256 differs from the package manifest")
+                continue
+            files[basin] = {"relative_path": rel, "sha256": sha}
+        if problems:
+            raise SealedOpeningRunnerError(f"package {name}: {len(problems)} file problem(s), e.g. {problems[:5]}")
+        out[name] = {"manifest_sha256": msha, "files": files}
+    return out
+
+
+def step_claim(*, stage_id: str, scope_id: str, approval_path, manifest: Mapping, scoring_procedure: Mapping,
+               packages: Mapping[str, Mapping[str, str]], slot_packages: Mapping[str, str], threshold_table,
+               holdout_basin_file=None, job_id: Optional[str] = None, project_root=None) -> dict:
+    """Claim, freeze the thresholds, materialise every run folder.
+
+    ``packages``: {name: {"dir": folder, "sha256": identity}} of every data
+    package read, the identity being the sha256 of its package manifest;
+    ``slot_packages``: {slot: package name} for each slot of the scope.
+    Every file a slot reads is hashed before the claim
+    (:func:`package_file_identities`) and the receipt records each sha256.
+    Returns {receipt, ledger_line, thresholds, run_folders}."""
+    project_root = Path(project_root or sealed.project_root())
+    check_no_rescore_path_needed(stage_id, scope_id)
+    if threshold_source(scope_id) == "frozen_table" and threshold_table is None:
+        raise SealedOpeningRunnerError(f"scope {scope_id}: the frozen threshold table is required")
+    slots = scope_slots(scope_id)
+    if set(slot_packages) != set(slots) or set(slot_packages.values()) - set(packages):
+        raise SealedOpeningRunnerError(f"slot packages {dict(slot_packages)} must name a given package for each "
+                                       f"slot {slots}")
+    contract = w.verify_opening_contract(w.build_opening_contract())
+    if scope_id != w.SCOPE_ID:  # unreachable while threshold_source refuses the held-out scope
+        raise SealedOpeningRunnerError(f"scope {scope_id}: only {w.SCOPE_ID} is wired")
+    population = _population_ids(contract, project_root)
+    slot_basins = {}
+    for slot in slots:
+        if w.EVALUATION_SLOTS[slot]["scope_id"] == w.HOLDOUT_SCOPE_ID:
+            if holdout_basin_file is None:
+                raise SealedOpeningRunnerError(f"slot {slot}: the held-out basin file is required")
+            slot_basins[slot] = w._basin_list(Path(holdout_basin_file))
+        else:
+            slot_basins[slot] = population
+    files = package_file_identities(packages, slot_packages, slot_basins)
+    receipt = sealed.claim_scope_opening(
+        stage_id=stage_id, scope_id=scope_id, approval_path=approval_path, scope_contract=contract,
+        manifest=manifest, scoring_procedure=scoring_procedure,
+        packages={n: p["sha256"] for n, p in packages.items()},
+        package_dirs={n: p["dir"] for n, p in packages.items()}, job_id=job_id,
+        package_files=files, slot_packages=dict(slot_packages))
+    thresholds = sealed.freeze_scope_thresholds(stage_id, scope_id, table_path=threshold_table,
+                                                basin_ids=population)
+    folders = []
+    for slot in slots:
+        basins = holdout_basin_file if w.EVALUATION_SLOTS[slot]["scope_id"] == w.HOLDOUT_SCOPE_ID else None
+        for run in w.runs_from_manifest(manifest):
+            plan = w.opening_run_folder_plan(run, slot=slot, stage_id=stage_id,
+                                             package_dir=packages[slot_packages[slot]]["dir"],
+                                             opening_contract=contract, test_basin_file=basins)
+            rec = w.materialise_opening_run_folder(plan, opening_contract=contract, run=run)
+            folders.append({"slot": slot, "run_id": rec["run_id"], "folder": plan["opening_dir"],
+                            "config_sha256": rec["config_sha256"]})
+    return {"receipt": receipt, "ledger_line": sealed.ledger_line(receipt), "thresholds": thresholds,
+            "run_folders": folders}
+
+
+# ----------------------------------------------------------------------------- step 2: one cycle
+
+def check_run_folder_for_evaluation(run_dir, *, slot: str, stage_id: str, run: Mapping, contract: Mapping,
+                                    project_root) -> tuple[dict, nre.RotationSealing]:
+    """Before NH loads a run folder: re-check point (b) and the runner's own
+    config check (decision draft D2, D14).
+
+    * the config NH loads is ``<run_dir>/config.yml``, its ``run_dir`` resolves
+      to ``run_dir`` (the loader checks the folder the config names, NH writes
+      to the folder it is given: they must be one), and it is the config the
+      claim wrote (its sha256 in the run-folder manifest);
+    * it names this slot and stage, its test dates are the slot's, it sets no
+      forbidden key;
+    * the folder is inside the claimed, not finalised staging folder;
+    * its ``test/`` folder holds no epoch outside the run's listed epochs."""
+    run_dir = Path(run_dir)
+    cfg_path = run_dir / "config.yml"
+    if not cfg_path.is_file():
+        raise SealedOpeningRunnerError(f"{run_dir}: no config.yml")
+    cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
+    if not cfg.get("run_dir") or Path(str(cfg["run_dir"])).resolve() != run_dir.resolve():
+        raise SealedOpeningRunnerError(f"{cfg_path}: run_dir {cfg.get('run_dir')!r} is not this folder; the loader "
+                                       "would check another folder than the one NH writes to")
+    folder_manifest = _load_json(run_dir / w.RUN_FOLDER_MANIFEST_NAME, "run-folder manifest")
+    if folder_manifest.get("config_sha256") != sha256_path(cfg_path):
+        raise SealedOpeningRunnerError(f"{cfg_path}: not the config the claim wrote (sha256 differs)")
+    if (folder_manifest.get("run_id"), folder_manifest.get("slot")) != (run["run_id"], slot):
+        raise SealedOpeningRunnerError(f"{run_dir}: folder manifest is for {folder_manifest.get('run_id')} "
+                                       f"slot {folder_manifest.get('slot')}")
+    if cfg.get(nre.SEALED_OPENING_CONFIG_KEY) != slot or cfg.get(nre.SEALED_OPENING_STAGE_CONFIG_KEY) != stage_id:
+        raise SealedOpeningRunnerError(f"{cfg_path}: not slot {slot} of {stage_id}")
+    try:
+        rot._check_forbidden(cfg, f"run config {cfg_path}")
+    except rot.WyRotationRunsError as exc:
+        raise SealedOpeningRunnerError(str(exc)) from exc
+    want = w.slot_test_dates(slot, int(run["cycle"]), contract)
+    for key, value in want.items():
+        if w._norm_dates(cfg.get(key)) != w._norm_dates(value):
+            raise SealedOpeningRunnerError(f"{cfg_path}: {key} {cfg.get(key)!r} is not the slot's {value!r}")
+    try:
+        nre.check_opening_run_folder(cfg, run_dir)
+    except nre.RawSpaceEvaluationError as exc:
+        raise SealedOpeningRunnerError(str(exc)) from exc
+    sealing = nre.read_run_rotation_sealing(run_dir, project_root=project_root)
+    if sealing is None or sealing.opening is None or int(sealing.cycle) != int(run["cycle"]):
+        raise SealedOpeningRunnerError(f"{run_dir}: not an opening-mode run folder of cycle {run['cycle']}")
+    for key, value in want.items():
+        if w._norm_dates(sealing.nh_dates.get(key)) != w._norm_dates(value):
+            raise SealedOpeningRunnerError(f"{run_dir}: sealing {key} {sealing.nh_dates.get(key)!r} is not the "
+                                           f"slot's {value!r}")
+    try:
+        stray = [e for e in wa._existing_test_epochs(run_dir) if e not in run["epochs"]]
+    except wa.WyRotationAssessmentError as exc:
+        raise SealedOpeningRunnerError(str(exc)) from exc
+    if stray:
+        raise SealedOpeningRunnerError(f"{run_dir / PERIOD}: holds unlisted epoch(s) {stray}")
+    return cfg, sealing
+
+
+def default_tester_factory(run_dir: Path):
+    """NH's tester of the run folder's ``test`` period, built from
+    ``<run_dir>/config.yml`` with ``run_dir`` = that folder."""
+    return wa._default_assessment_tester_factory(Path(run_dir))
+
+
+def evaluate_run_epochs(run_dir, epochs: Sequence[int], *, sealing: nre.RotationSealing,
+                        tester_factory: Optional[Callable] = None,
+                        clock: Callable[[], float] = time.monotonic) -> list[dict[str, Any]]:
+    """NH ``test`` results of the listed epochs of one run folder, one tester
+    (stage C's loop: a loadable existing pickle is skipped, one that does not
+    load is deleted and redone, decision draft D10). ``metrics=[]``. After: the
+    pickle sits under this folder (point b) and the train and test sealing
+    receipts match."""
+    run_dir = Path(run_dir)
+    tester, records = None, []
+    for epoch in sorted({int(e) for e in epochs}):
+        path = period_results_path(run_dir, PERIOD, epoch)
+        redone = {}
+        if path.is_file():
+            problem = rot.results_pickle_problem(path)
+            if problem is None:
+                records.append({"epoch": epoch, "skipped_existing": True})
+                continue
+            path.unlink()
+            redone = {"redone_existing": problem}
+        t0 = clock()
+        if tester is None:
+            tester = (tester_factory or default_tester_factory)(run_dir)
+        t1 = clock()
+        tester.evaluate(epoch=epoch, save_results=True, metrics=[])
+        t2 = clock()
+        if not path.is_file():
+            raise SealedOpeningRunnerError(f"NH evaluation of epoch {epoch} wrote no {path}")
+        records.append({"epoch": epoch, "skipped_existing": False, "tester_setup_s": round(t1 - t0, 3),
+                        "evaluate_s": round(t2 - t1, 3), **redone})
+    nre.verify_run_sealing_receipts(run_dir, sealing, ("train", PERIOD))
+    return records
+
+
+def _slot_population(cfgs: Sequence[Mapping]) -> list[str]:
+    files = {str(c.get("test_basin_file")) for c in cfgs}
+    lists = {tuple(w._basin_list(f)) for f in files}
+    if len(lists) != 1:
+        raise SealedOpeningRunnerError(f"the runs of one slot and cycle test different basin lists: {sorted(files)}")
+    return list(lists.pop())
+
+
+def step_cycle(*, stage_id: str, scope_id: str, cycle: int, manifest: Mapping, scoring_procedure: Mapping,
+               tester_factory: Optional[Callable] = None, project_root=None,
+               missing_counter: Optional[Callable] = None) -> dict:
+    """Evaluate and score one cycle in every slot of the scope. Returns
+    {slot: summary path} and the evaluation records."""
+    project_root = Path(project_root or sealed.project_root())
+    if int(cycle) not in CYCLES:
+        raise SealedOpeningRunnerError(f"cycle {cycle} outside {CYCLES}")
+    check_no_rescore_path_needed(stage_id, scope_id)
+    receipt = _check_launch(stage_id, scope_id, manifest, scoring_procedure)
+    contract = w.verify_opening_contract(w.build_opening_contract())
+    if receipt.get("dates_contract_sha256") != contract["checksum_sha256"]:
+        raise SealedOpeningRunnerError("the opening contract is not the one the receipt names")
+    staging = sealed.scope_staging_dir(stage_id, scope_id)
+    roles = hs.cycle_roles(manifest, cycle)
+    runs = [r for r in w.runs_from_manifest(manifest) if int(r["cycle"]) == int(cycle)]
+    for r in runs:
+        role_epochs = sorted({int(v["epoch"]) for v in roles.values() if v["run_id"] == r["run_id"]})
+        if role_epochs != list(r["epochs"]):
+            raise SealedOpeningRunnerError(f"{r['run_id']}: listed epochs {r['epochs']} are not its roles' "
+                                           f"epochs {role_epochs}")
+    # The scoring files must still be the frozen ones before the opened period is read (no record yet).
+    sealed.verify_scoring_procedure(scoring_procedure, check_files=True)
+
+    evaluated: dict[str, dict] = {}
+    for slot in scope_slots(scope_id):
+        slot_dir = staging / w.SLOT_DIRS[slot]
+        cfgs, recs = [], {}
+        for r in runs:
+            run_dir = slot_dir / "runs" / w.run_folder_name(r)
+            cfg, sealing = check_run_folder_for_evaluation(run_dir, slot=slot, stage_id=stage_id, run=r,
+                                                           contract=contract, project_root=project_root)
+            cfgs.append(cfg)
+            recs[r["run_id"]] = evaluate_run_epochs(run_dir, r["epochs"], sealing=sealing,
+                                                    tester_factory=tester_factory)
+        evaluated[slot] = {"cfgs": cfgs, "records": recs, "slot_dir": slot_dir}
+
+    record = sealed.verify_scope_for_scoring(stage_id, scope_id, scoring_procedure=scoring_procedure,
+                                             entry_point=ENTRY_CYCLE)
+    out = {"cycle": int(cycle), "scoring_record": record, "summaries": {}, "evaluations": {}}
+    for slot in scope_slots(scope_id):
+        ev = evaluated[slot]
+        provenance = {"runner_version": RUNNER_VERSION, "receipt_sha256": record["receipt_sha256"],
+                      "thresholds_sha256": record["thresholds_sha256"],
+                      "procedure_sha256": record["procedure_sha256"], "manifest_sha256": manifest["checksum_sha256"],
+                      "scoring_record": {k: record[k] for k in ("entry_point", "head", "verified_at_utc", "pid")},
+                      "evaluations": ev["records"]}
+        summary = hs.score_slot_cycle(
+            slot=slot, cycle=int(cycle), stage_id=stage_id, slot_dir=ev["slot_dir"],
+            run_dirs={r["run_id"]: ev["slot_dir"] / "runs" / w.run_folder_name(r) for r in runs},
+            run_folders={r["run_id"]: w.run_folder_name(r) for r in runs}, roles=roles,
+            population=_slot_population(ev["cfgs"]), project_root=project_root, provenance=provenance,
+            missing_counter=missing_counter)
+        out["summaries"][slot] = summary.as_posix()
+        out["evaluations"][slot] = ev["records"]
+    return out
+
+
+# ----------------------------------------------------------------------------- step 3: finalise
+
+def staging_outputs(staging: Path) -> dict[str, str]:
+    """{path relative to staging: sha256} of every file in staging."""
+    return {p.relative_to(staging).as_posix(): sha256_path(p) for p in sorted(staging.rglob("*")) if p.is_file()}
+
+
+def step_finalise(*, stage_id: str, scope_id: str, manifest: Mapping, scoring_procedure: Mapping) -> dict:
+    """Every cycle scored per slot; verify; the per-slot comparison and the
+    variance sidecar; finalise."""
+    check_no_rescore_path_needed(stage_id, scope_id)
+    _check_launch(stage_id, scope_id, manifest, scoring_procedure)
+    staging = sealed.scope_staging_dir(stage_id, scope_id)
+    paths: dict[str, list[Path]] = {}
+    for slot in scope_slots(scope_id):
+        scores = staging / w.SLOT_DIRS[slot] / hs.SCORES_DIR
+        want = [scores / f"c{k}" / hs.SUMMARY_TEMPLATE.format(cycle=k) for k in CYCLES]
+        missing = [p.as_posix() for p in want if not p.is_file()]
+        if missing:
+            raise SealedOpeningRunnerError(f"slot {slot}: cycle score files missing {missing}")
+        pending = sorted(p.name for p in scores.iterdir() if p.name.endswith(wa.STAGING_SUFFIX))
+        if pending:
+            raise SealedOpeningRunnerError(f"slot {slot}: unfinished score folders {pending}")
+        paths[slot] = want
+    record = sealed.verify_scope_for_scoring(stage_id, scope_id, scoring_procedure=scoring_procedure,
+                                             entry_point=ENTRY_FINALISE)
+    for slot, want in paths.items():
+        final = staging / w.SLOT_DIRS[slot] / hs.COMPARISON_DIR
+        for old in (final, final.with_name(final.name + wa.STAGING_SUFFIX)):
+            if old.exists():  # an earlier finalise attempt that did not finish (D13)
+                wa.set_aside_staging(old)
+        work = final.with_name(final.name + wa.STAGING_SUFFIX)
+        wa.compare_assessment(want, work, require_all_cycles=True)
+        sc._write_new(work / hs.VARIANCE_SIDECAR_NAME, hs.variance_thresholds_by_cycle(want))
+        sealed._rename_folder(work, final)
+    outputs = staging_outputs(staging)
+    final_dir = sealed.finalise_scope_opening(stage_id, scope_id, outputs=outputs)
+    return {"final": final_dir.as_posix(), "n_outputs": len(outputs), "scoring_record": record}
+
+
+# ----------------------------------------------------------------------------- step 4: event scores (seam)
+
+def run_event_scores_step(*, stage_id: str, scope_id: str) -> None:
+    """Seam for the event scores of a finalised opening (decision draft D7).
+
+    Assumed, not built: a separate CPU job after finalise; its first call is
+    ``verify_scope_for_scoring(entry_point=ENTRY_EVENT_SCORES)``; it reads only
+    the checksummed predictions and the frozen threshold table of the
+    finalised ``opening/`` folder (``wy2026_opening.event_score_inputs``) and
+    writes once into ``<scope>/event_scores/`` beside it. The event-score step
+    on a sealed set is a design proposal awaiting Omri, so this refuses."""
+    root = sealed.scope_root(stage_id, scope_id)
+    if not (root / sealed.FINAL_NAME).is_dir():
+        raise SealedOpeningRunnerError(f"scope {scope_id} of {stage_id} is not finalised; event scores run after "
+                                       "finalise")
+    if (root / sealed.RESCORE_NAME).exists():
+        raise SealedOpeningRunnerError(f"scope {scope_id} of {stage_id} has a pending re-score marker")
+    raise SealedOpeningRunnerError("the event-score step on a sealed set is not built (design proposal awaiting "
+                                   "Omri's decision)")

@@ -740,7 +740,9 @@ def _check_earlier(stage_id: str, scope_id: str, manifest_sha: str, unreadable: 
 def claim_scope_opening(*, stage_id: str, scope_id: str, approval_path, scope_contract: Mapping,
                         manifest: Mapping, scoring_procedure: Mapping, packages: Mapping[str, str],
                         package_dirs: Mapping[str, str], override_decision_path=None,
-                        job_id: Optional[str] = None, now: Optional[datetime] = None) -> dict:
+                        job_id: Optional[str] = None, now: Optional[datetime] = None,
+                        package_files: Optional[Mapping[str, Mapping]] = None,
+                        slot_packages: Optional[Mapping[str, str]] = None) -> dict:
     """Write one scope's one-time receipt (exclusive create) in the stage's
     fixed folder, and its staging folder. Call before any sealed value of
     that scope is read. Refuses if the fixed folder or the tracked ledger
@@ -752,7 +754,15 @@ def claim_scope_opening(*, stage_id: str, scope_id: str, approval_path, scope_co
     ``packages``: package name -> sha256 identity of every data package read;
     ``package_dirs``: package name -> its folder (the same names). The
     approval's commit must be this checkout's HEAD, with no modified tracked
-    file."""
+    file.
+
+    ``package_files`` (optional, the same names): package name ->
+    ``{"manifest_sha256": <the package identity>, "files": {basin:
+    {"relative_path", "sha256"}}}``, every package file the opening reads,
+    hashed before the claim; ``slot_packages`` (optional): evaluation slot ->
+    package name. Both are recorded in the receipt as given, so a later job
+    that reads a package file again checks its sha256 against the receipt
+    (Omri 2026-12-08, sealed event-score design choice 1)."""
     _check_stage(stage_id)
     _check_scope(scope_id)
     root = scope_root(stage_id, scope_id)
@@ -776,6 +786,20 @@ def claim_scope_opening(*, stage_id: str, scope_id: str, approval_path, scope_co
     if set(package_dirs) != set(packages):
         raise SealedScopeOpeningError(f"package folders {sorted(package_dirs)} do not match the packages "
                                       f"{sorted(packages)}")
+    if package_files is not None:
+        if set(package_files) != set(packages):
+            raise SealedScopeOpeningError(f"package files are given for {sorted(package_files)}, the packages are "
+                                          f"{sorted(packages)}")
+        for name, entry in package_files.items():
+            if entry.get("manifest_sha256") != packages[name]:
+                raise SealedScopeOpeningError(f"package {name}: file identities are for "
+                                              f"{entry.get('manifest_sha256')!r}, the package is {packages[name]}")
+            files = entry.get("files")
+            if not files or any(not _HEX64.match(str(f.get("sha256", ""))) or not f.get("relative_path")
+                                for f in files.values()):
+                raise SealedScopeOpeningError(f"package {name}: no files, or a file without a sha256 and path")
+    if slot_packages is not None and set(slot_packages.values()) - set(packages):
+        raise SealedScopeOpeningError(f"slot packages {dict(slot_packages)} name a package not given")
     dirs = {}
     for name, d in sorted(package_dirs.items()):
         if not Path(d).is_dir():
@@ -863,6 +887,13 @@ def claim_scope_opening(*, stage_id: str, scope_id: str, approval_path, scope_co
         "job_id": job_id if job_id is not None else os.environ.get("SLURM_JOB_ID"),
         "claimed_at_utc": stamp,
     }
+    if package_files is not None:
+        receipt["package_files"] = {n: {"manifest_sha256": e["manifest_sha256"],
+                                         "files": {b: {"relative_path": f["relative_path"], "sha256": f["sha256"]}
+                                                   for b, f in sorted(e["files"].items())}}
+                                    for n, e in sorted(package_files.items())}
+    if slot_packages is not None:
+        receipt["slot_packages"] = dict(sorted(slot_packages.items()))
     root.mkdir(parents=True, exist_ok=True)
     _exclusive_write(root / RECEIPT_NAME, receipt, "claim")
     (root / STAGING_NAME).mkdir()

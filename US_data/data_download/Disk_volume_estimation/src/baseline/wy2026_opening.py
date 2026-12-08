@@ -709,7 +709,14 @@ def event_score_inputs(manifest: Mapping, *, stage_id: str, slot: str) -> dict:
     wrote no event-score output; once any output exists, the folder is never
     written again. Each scope has its own opening (opened when ready,
     independently of the other scope); the two are reported separately, never
-    pooled."""
+    pooled.
+
+    Omri 2026-12-08 (sealed event-score design, choice 1): the job reads the
+    slot's package again, after ``verify_scope_for_scoring``. ``package_files``
+    says where: the receipt's ``slot_packages[slot]`` names the package and
+    its ``package_files[<package>]`` lists every file with the sha256 hashed
+    before the claim; each file is checked against it before it is read, and
+    the result files' observed series against the package hour by hour."""
     if slot not in EVALUATION_SLOTS:
         raise Wy2026OpeningError(f"unknown evaluation slot {slot!r}")
     scope = EVALUATION_SLOTS[slot]["scope_id"]
@@ -735,9 +742,15 @@ def event_score_inputs(manifest: Mapping, *, stage_id: str, slot: str) -> dict:
                         "opening finalised (final folder present, staging absent)",
                         "every prediction file sha256 equals the outputs manifest",
                         "eligibility table sha256 equals the outputs manifest",
+                        "every package file read: its sha256 equals the receipt's package_files entry "
+                        "(before it is read); the result files' observed series equal the package's, hour by hour",
                         "event_scores_dir holds no output file before writing; outputs written once, "
                         "with the record (HEAD, procedure sha256, output sha256s)"],
         "manifest_sha256": manifest["checksum_sha256"],
+        "package_files": {"receipt": (root / sealed.RECEIPT_NAME).as_posix(),
+                          "package": f"receipt['slot_packages'][{slot!r}]",
+                          "files": "receipt['package_files'][<package>]['files']: basin -> relative_path, sha256",
+                          "package_dir": "receipt['package_dirs'][<package>]"},
         "predictions": [{"evaluation_id": r["evaluation_id"], "roles": r["roles"],
                          "path": (base / "runs" / runs[(r["cycle"], r["run_id"])] / "test"
                                   / f"model_epoch{r['epoch']:03d}" / sealed.PREDICTION_FILE_NAME).as_posix()}

@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+#SBATCH --job-name=flashnh-sealed-open
+#SBATCH --partition=catfish
+#SBATCH --gres=gpu:l4:1
+#SBATCH --cpus-per-task=8
+#SBATCH --mem=128G
+#SBATCH --time=12:00:00
+#SBATCH --no-requeue
+#SBATCH --chdir=/sci/labs/efratmorin/omripo/Flash-NH/repos/flash-nh/US_data/data_download/Disk_volume_estimation
+#SBATCH --output=/sci/labs/efratmorin/omripo/Flash-NH/repos/flash-nh/US_data/data_download/Disk_volume_estimation/.scratch_local/sealed_opening_jobs/logs/%x-%A_%a.out
+#SBATCH --error=/sci/labs/efratmorin/omripo/Flash-NH/repos/flash-nh/US_data/data_download/Disk_volume_estimation/.scratch_local/sealed_opening_jobs/logs/%x-%A_%a.err
+#
+# One step of a sealed-scope opening (W5). STEP selects it:
+#   claim     -- CPU-light; claim, freeze thresholds, materialise run folders.
+#   cycle     -- array 1-5, one cycle per task: NH test evaluation of the
+#                listed epochs in every slot of the scope, then the scoring
+#                record and the hour-based scores (gates G1-G4).
+#   finalise  -- after the array (afterok): comparison per slot, hash every
+#                staging file, staging -> opening/.
+# Every step needs the catfish GPU header (a cpu-light job without --gres is
+# tagged cpuonly and dies BadConstraints, 2026-09-27); the claim and finalise
+# use it only to get scheduled. The log carries identities, counts and timings
+# only -- never a metric value.
+#
+# PREPARED FOR REVIEW ONLY -- submit with scripts/sealed_opening_submit.sh after
+# Omri's approval file and go, on a reviewed, pushed commit.
+#
+# Required environment:
+#   EXPECTED_COMMIT  full 40-hex commit (HEAD of the checkout, on origin/master)
+#   STEP             claim | cycle | finalise
+#   STAGE_ID SCOPE   e.g. stage1 wy2026_development
+#   MANIFEST PROCEDURE   checkpoint manifest and frozen scoring-procedure record
+#   CLAIM_ARGS       (claim only) the rest of the claim's command line
+set -euo pipefail
+
+: "${EXPECTED_COMMIT:?set the full 40-hex git commit this launch is pinned to}"
+[[ "${EXPECTED_COMMIT}" =~ ^[0-9a-f]{40}$ ]] || { echo "EXPECTED_COMMIT is not a 40-hex commit" >&2; exit 1; }
+: "${STEP:?claim|cycle|finalise}" "${STAGE_ID:?}" "${SCOPE:?}" "${MANIFEST:?}" "${PROCEDURE:?}"
+case "${STEP}" in
+    claim|finalise) [[ -z "${SLURM_ARRAY_TASK_ID:-}" ]] || { echo "${STEP} is not an array job" >&2; exit 1; } ;;
+    cycle) [[ "${SLURM_ARRAY_TASK_ID:-}" =~ ^[1-5]$ ]] || { echo "cycle needs --array=1-5" >&2; exit 1; } ;;
+    *) echo "unknown STEP ${STEP}" >&2; exit 1 ;;
+esac
+
+FLASHNH_BASE=/sci/labs/efratmorin/omripo/Flash-NH
+REPO_WORKDIR="${FLASHNH_BASE}/repos/flash-nh/US_data/data_download/Disk_volume_estimation"
+CANONICAL_PYTHON="${FLASHNH_BASE}/envs/flashnh-moriah/bin/python"
+JOB_ROOT="${REPO_WORKDIR}/.scratch_local/sealed_opening_jobs"
+
+export PYTHONDONTWRITEBYTECODE=1 PYTHONHASHSEED=0 PYTHONNOUSERSITE=1 WANDB_MODE=disabled
+export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
+export XDG_CACHE_HOME="${JOB_ROOT}/cache" MPLCONFIGDIR="${JOB_ROOT}/cache/matplotlib"
+mkdir -p "${MPLCONFIGDIR}"
+# User-approved narrow exception (2026-10-16): per-job IPC TMPDIR in the node's /tmp.
+IPC_TMPDIR="/tmp/fnh-$(id -un)-${SLURM_JOB_ID:?}"
+(( ${#IPC_TMPDIR} <= 74 )) || { echo "IPC TMPDIR too long: ${IPC_TMPDIR}" >&2; exit 97; }
+mkdir -m 700 "${IPC_TMPDIR}"
+cleanup() { [[ "${IPC_TMPDIR}" == /tmp/fnh-* && -d "${IPC_TMPDIR}" ]] && rm -rf -- "${IPC_TMPDIR}"; return 0; }
+trap cleanup EXIT
+trap 'exit 143' TERM
+export TMPDIR="${IPC_TMPDIR}"
+
+echo "=== sealed opening ${STEP} ${STAGE_ID} ${SCOPE} task ${SLURM_ARRAY_TASK_ID:-none} ==="; hostname; date -u
+echo "SLURM_JOB_ID=${SLURM_JOB_ID} EXPECTED_COMMIT=${EXPECTED_COMMIT}"
+cd "${REPO_WORKDIR}"
+test -x "${CANONICAL_PYTHON}" || { echo "canonical python missing" >&2; exit 1; }
+[[ "$(git rev-parse HEAD)" == "${EXPECTED_COMMIT}" ]] || { echo "checkout HEAD is not EXPECTED_COMMIT" >&2; exit 1; }
+git diff --quiet HEAD || { echo "tracked tree differs from HEAD (or git failed); refusing" >&2; exit 1; }
+git fetch --quiet origin master || echo "WARN: git fetch failed on the node; checking the last fetched origin/master"
+git merge-base --is-ancestor "${EXPECTED_COMMIT}" origin/master \
+    || { echo "EXPECTED_COMMIT is not on origin/master; refusing" >&2; exit 1; }
+
+RUN=(scripts/sealed_opening_run.py "${STEP}" --stage-id "${STAGE_ID}" --scope "${SCOPE}"
+     --manifest "${MANIFEST}" --scoring-procedure "${PROCEDURE}")
+case "${STEP}" in
+    claim)
+        : "${CLAIM_ARGS:?the claim --approval/--package/--slot-package/--threshold-table arguments}"
+        # shellcheck disable=SC2206  # CLAIM_ARGS holds space-free paths and names, split on purpose
+        RUN+=(${CLAIM_ARGS} --job-id "${SLURM_JOB_ID}") ;;
+    cycle) RUN+=(--cycle "${SLURM_ARRAY_TASK_ID}") ;;
+esac
+T0=$(date +%s)
+"${CANONICAL_PYTHON}" "${RUN[@]}"
+echo "${STEP} wall_s=$(( $(date +%s) - T0 ))"
+date -u
