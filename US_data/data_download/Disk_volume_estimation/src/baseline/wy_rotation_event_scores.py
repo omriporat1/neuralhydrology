@@ -62,10 +62,11 @@ gap". Matching runs on the full lists, before any gap drop (Omri, 2026-12-06). A
 either event touches a gap is dropped whole; an unmatched event that touches a gap is dropped. H counts the
 kept pairs, M the kept observed events without a match, F the kept predicted events without a match. All
 dropped counts are reported. Year-start gaps (Omri, 2026-12-06): the first 6 grid hours of each water year
-(no issue time) and, in WY2021, every hour before the first target hour the 120 h history allows (Oct 1 to
-Oct 19 04:00, 2020: the package start on Oct 14 plus the 119 h warm-up) are bad hours; the freeze reports per
-line and cycle how many observed events the year-start gaps alone removed (one number for WY2021's package
-start and warm-up together; Omri, 2026-12-06).
+(no issue time) and, in WY2021, every hour before the first admitted target hour are bad hours; the freeze
+reports per line and cycle how many observed events the year-start gaps alone removed (one number for WY2021's
+package start and warm-up together; Omri, 2026-12-06). WY2021's year start ends at the first usable hour that
+the freeze's own history mask gives (Omri, 2026-12-08, re-review O1): 2020-10-20 02:00 in package v002, whose
+first 21 hours are forcing gaps, so the year start also covers them.
 """
 from __future__ import annotations
 
@@ -107,10 +108,12 @@ MIN_DURATION_H = 1
 GAP_RUN_MIN_H = 3     # a run of >= 3 consecutive bad hours ...
 GAP_TOUCH_H = 1       # ... touching the event span widened by 1 h on each side drops the event
 # DECIDED (Omri, 2026-12-06; draft C7, review finding 6): the first lead_hours grid hours of each water year
-# (no issue time) and WY2021's hours before the first target hour the 120 h history allows (package start on
-# Oct 14 plus the 119 h warm-up; grid index 437) are bad hours. Recorded in the freeze manifest; the number of
+# (no issue time) and WY2021's hours before the first admitted target hour are bad hours. The number of
 # observed events the year-start gaps alone removed is reported per line and cycle (WY2021: package start and
-# warm-up as one number; Omri, 2026-12-06, review finding F1).
+# warm-up as one number; Omri, 2026-12-06, review finding F1). WY2021's end is the first usable hour of the
+# freeze's own history mask (Omri, 2026-12-08, re-review O1: "end 'start of year' at the first usable hour
+# (20 Oct 02:00)"); grid index 458 in package v002, 437 for a package without gaps at its start. Recorded per
+# cycle in the frozen events and the freeze manifest (year_start).
 YEAR_START_HOURS_ARE_GAP = True
 # Package targets are read as float64; NH stores its observed series as float32 (the 2026-10-21 lesson: a
 # cross-run observation gate needs a tolerance). Hour by hour, the result file's observations must agree with
@@ -237,21 +240,56 @@ def grid_gap_runs(grid, *, lead_hours: int,
     return bad_runs(bad)
 
 
-def year_start_end_h(grid_first, n_hours: int, lead_hours: int, seq_length: int = SEQ_LENGTH) -> int:
-    """End (exclusive grid index) of the year-start hours of a water-year grid: the first ``lead_hours``
-    hours (no issue time in the water year) and, in WY2021, every hour before the first target hour that the
-    package plus a full ``seq_length``-hour history allows: issue at the package's first hour (2020-10-14
-    00:00) + (seq_length - 1) h, target + lead_hours, so Oct 1 00:00 to Oct 19 04:00, 2020 (end index 437 for
-    seq_length 120, lead 6). The package start and the history warm-up are counted as one number (Omri,
-    2026-12-06, review finding F1). They are gap hours (Omri, 2026-12-06); this end only serves the count of
-    observed events they remove; the drops themselves come from the grid's missing values."""
-    if int(seq_length) < 1:
-        raise WyRotationEventScoreError(f"seq_length must be >= 1, got {seq_length}")
-    first_issue = (np.datetime64(wy.PACKAGE_FIRST_HOUR.to_datetime64(), "ns")
-                   + np.timedelta64(int(seq_length) - 1, "h"))
-    first_target = first_issue + np.timedelta64(int(lead_hours), "h")
-    off = int((first_target - np.datetime64(grid_first, "ns")) // np.timedelta64(1, "h"))
-    return int(min(int(n_hours), max(int(lead_hours), off)))
+def year_start_end_from_history(history, grid_first, n_hours: int, lead_hours: int) -> tuple[int, dict[str, Any]]:
+    """End (exclusive grid index) of the year-start hours of a water-year grid, and its record.
+
+    The first ``lead_hours`` hours of every water year have no issue time in it. In WY2021, whose history is
+    clipped at the package's first hour (``history.info["warm_up_clipped_at_package_start"]``), the year start
+    runs on to the first admitted target hour: the first history-valid issue hour of ``history`` (the mask the
+    freeze applies) plus ``lead_hours`` (Omri, 2026-12-08, re-review O1). Package v002 lists 2020-10-14
+    00:00-20:00 as forcing gaps, so its first history-valid issue hour is 2020-10-19 20:00 (140 invalid issue
+    hours) and the end is 2020-10-20 02:00, index 458; without those gaps it is index 437 (119 hours). The
+    package start, its forcing gaps and the warm-up count as one number (review F1). These hours are gap hours
+    (Omri, 2026-12-06); the end only serves the count of the observed events they remove, the drops come from
+    the grid's missing values. The freeze refuses a grid with a finite value before the end
+    (:func:`freeze_basin`). Refuses a mask without a history-valid issue hour or not on an hourly timeline."""
+    lead, n = int(lead_hours), int(n_hours)
+    info = history.info
+    rec: dict[str, Any] = {"warm_up_clipped_at_package_start": bool(info["warm_up_clipped_at_package_start"]),
+                           "package_first_hour_is_gap": bool(info["package_first_hour_is_gap"]),
+                           "n_history_invalid_issue_hours": int(info["n_history_invalid_issue_hours"])}
+    if not rec["warm_up_clipped_at_package_start"]:
+        end = min(n, lead)
+        rec.update({"rule": "first lead hours", "year_start_end_h": end, "first_admissible_issue_utc": None,
+                    "first_admissible_target_utc": None, "n_issue_hours_before_first_admissible": 0})
+        return end, rec
+    pos = np.asarray(history.positions, dtype="int64")
+    hour_ns = 3600 * 10**9
+    if pos.size > 1 and (np.diff(pos) != hour_ns).any():
+        raise WyRotationEventScoreError("the history mask's timeline is not hourly")
+    lo = np.datetime64(info["first_issue_utc"], "ns").astype("int64")
+    hi = np.datetime64(info["last_issue_utc"], "ns").astype("int64")
+    issue = (pos >= lo) & (pos <= hi)
+    ok = np.flatnonzero(issue & np.asarray(history.valid, dtype=bool))
+    if ok.size == 0:
+        raise WyRotationEventScoreError(f"no history-valid issue hour from {info['first_issue_utc']} to "
+                                        f"{info['last_issue_utc']}: the year start has no end")
+    j = int(ok[0])
+    n_before = int(issue[:j].sum())
+    if n_before > rec["n_history_invalid_issue_hours"]:
+        raise WyRotationEventScoreError(f"{n_before} issue hours precede the first history-valid one, but the "
+                                        f"mask counts only {rec['n_history_invalid_issue_hours']} invalid")
+    first_valid = np.datetime64(int(pos[j]), "ns")
+    target = first_valid + np.timedelta64(lead, "h")
+    off = int((target - np.datetime64(grid_first, "ns")) // np.timedelta64(1, "h"))
+    if not lead <= off <= n:
+        raise WyRotationEventScoreError(f"the first admitted target hour {target} lies outside the water-year "
+                                        f"grid (index {off}, {n} hours)")
+    rec.update({"rule": "first admitted target hour (Omri, 2026-12-08, re-review O1)", "year_start_end_h": off,
+                "first_admissible_issue_utc": str(np.datetime_as_string(first_valid, unit="s")),
+                "first_admissible_target_utc": str(np.datetime_as_string(target, unit="s")),
+                "n_issue_hours_before_first_admissible": n_before})
+    return off, rec
 
 
 def year_start_drop_flags(grid, events: Sequence[tuple], touch: Sequence[bool], year_start_end: int) -> list[bool]:
@@ -670,9 +708,9 @@ class _FreezeContext:
             info = wa.check_assessment_sealing(sealing, cycle=k, project_root=self.root)
             history = sc.history_valid_mask(sealing, gaps, seq_length=SEQ_LENGTH, period=PERIOD)
             first, n = water_year_grid(info["assessment_wy"])
+            ys_end, ys_rec = year_start_end_from_history(history, first, n, sealing.lead_hours)
             self.cycles[k] = {"sealing": sealing, "info": info, "history": history, "grid_first": first,
-                              "n_hours": n, "year_start_end": year_start_end_h(first, n, sealing.lead_hours,
-                                                                 seq_length=SEQ_LENGTH)}
+                              "n_hours": n, "year_start_end": ys_end, "year_start": ys_rec}
 
 
 _CTX: dict[str, Any] = {}
@@ -722,6 +760,10 @@ def freeze_basin(basin: str, ctx: Optional[_FreezeContext] = None,
             continue
         adm_dates, obs, idx, grid = _package_obs(path, sealing, c["history"], area, c["grid_first"], c["n_hours"],
                                                  read=(dates, values))
+        if np.isfinite(grid[:c["year_start_end"]]).any():
+            raise WyRotationEventScoreError(
+                f"basin {basin}, cycle {k}: an admitted hour lies before the year-start end "
+                f"(index {c['year_start_end']}); the year start must be one unbroken empty stretch")
         gaps = grid_gap_runs(grid, lead_hours=sealing.lead_hours,
                              year_start_hours_are_gap=ctx.year_start_hours_are_gap)
         entry = {"status": STATUS_SCORED, "area_km2": area, "n_admitted": int(idx.size),
@@ -870,7 +912,7 @@ def freeze(*, project_root, contract_path, data_dir, thresholds_path, thresholds
                   "water_year": int(c["info"]["assessment_wy"]), "period": PERIOD, "sealing": c["info"],
                   "grid_first_utc": str(np.datetime_as_string(c["grid_first"], unit="s")),
                   "n_grid_hours": c["n_hours"], "lead_hours": int(c["sealing"].lead_hours),
-                  "year_start_end_h": int(c["year_start_end"]),
+                  "year_start_end_h": int(c["year_start_end"]), "year_start": c["year_start"],
                   "seq_length": SEQ_LENGTH, "history_mask": c["history"].info,
                   "no_finite_target": sorted(b for b, s in status.items() if s == STATUS_NO_FINITE_TARGET),
                   "area_excluded": sorted(b for b, s in status.items() if s == STATUS_AREA_EXCLUDED),
@@ -910,6 +952,7 @@ def freeze(*, project_root, contract_path, data_dir, thresholds_path, thresholds
                       "area_source": "basin_meta DRAIN_SQKM (km2)"},
         "attribute_n_missing": attr_missing,
         "regions": regions, "status_counts_per_cycle": status_counts, "threshold_counts": thr["counts"],
+        "year_start": {str(k): ctx.cycles[k]["year_start"] for k in sorted(ctx.cycles)},
         "small_cells": small, "n_small_cells": len(small), "n_cells": len(counts),
         "outputs": outputs,
     }
@@ -1826,8 +1869,9 @@ def compare(*, frozen_dir, frozen_manifest_sha256: str, score_paths: Sequence, o
                           f"{MIN_BASINS_ATTRIBUTE} basins report counts only. Area is official and descriptive; "
                           "slope and flashiness are interpretation; basins without a value are counted and left out",
             "year_start": "the first lead hours of each water year and, in WY2021, every hour before the first "
-                          "target hour the 120 h history allows (package start plus warm-up, to Oct 19 04:00, "
-                          "2020) are gap hours (Omri, 2026-12-06); dropped_year_start counts the observed events "
+                          "admitted target hour (package start, its forcing gaps and the warm-up; 2020-10-20 "
+                          "02:00 in package v002; per cycle in the freeze manifest's year_start; Omri, 2026-12-08, "
+                          "re-review O1) are gap hours (Omri, 2026-12-06); dropped_year_start counts the observed events "
                           "the year-start gaps alone removed (a subset of dropped_gap; WY2021's package start and "
                           "warm-up as one number)"},
         "comparisons": comparisons, "absolute_rates": absolute, "observed_event_counts": obs_counts,
