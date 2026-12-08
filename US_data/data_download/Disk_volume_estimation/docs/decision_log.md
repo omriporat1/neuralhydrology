@@ -2,6 +2,33 @@
 
 # Decision Log
 
+## 2026-12-07 — Sealed-set opening: review fixes, three choices (step-runner gate, more frozen files, held-out area from the pre-2026 record) and the push; held-out flow download after the development one; event-score re-review; design note not sent to Efrat — record only
+
+**Decisions (Omri, 2026-12-07, Day 2026-12-07 control session; draft `.scratch_local/control_20261207/DECISION_LOG_DRAFT_control_20261207.md`).** Nothing was opened and no sealed value, event score or threshold exists.
+
+**Held-out flow download: go, after the development download.** Omri: "I approve a go for the held-out flow download, unless you see a reason to avoid that or check anything before hand."
+- It runs after the development download, not beside it: both use the one API key (1,000 requests/h) and the development run already uses 900/h, so a parallel run would hit a 429 and stop it.
+- A waiter on h2o (started 2026-12-07 11:04 UTC) launches it only if both development groups exit 0 with no server stop. It gives up at 2026-12-20. Staging: `.scratch_local/threshold_calibration_20261203/SEALED_FETCH_STAGING_20261207.md`.
+- Unchanged: code b4913fd, pre-record skip with a 1-year margin (14,613 requests, ~16-17 h), outputs sealed (checksums and row counts only).
+
+**Sealed-set opening code: review fixes, then push.** Fresh-context review, packet `.scratch_local/review_packets/20261207_sealed_opening/`: ready after two must-fix items. Omri: "Yes, fix the must-fix 1 and the five optional, run the tests and only then push." Fixes bbe97c1…2473698.
+- **Step-runner (must-fix 2): "Own gate before 17 Dec".** It gets its own review gate before the WY2026 opening; the push did not wait for it. Accepted risk: until then nobody has reviewed the order of the steps (claim, freeze thresholds, evaluate, check, score, finalise) as a whole, and a flaw there could reopen reviewed code.
+- **Frozen scoring files: "Yes, freeze them".** The basin-area, masking and eligibility files join the frozen list; an edited file refuses scoring (2473698). Accepted cost: until the WY2026 opening, any change to them, even a bug fix, must be re-frozen deliberately and recorded.
+- **Held-out basin area: "Pre-2026 record".** Both scorers use one shared basin-area function; for held-out basins it uses the record before WY2026, which the threshold step already opens inside the opening. This changes the hour-based scorer's held-out case (`SplitSealing.area_observation_windows`, which used the opened test period). Shared function committed as e24837b (not pushed, development areas unchanged, review pending: `.scratch_local/review_packets/20261207_shared_area/`).
+- **Push.** Full suite after the fixes: 86 failed, 5,102 passed; the 7 new failures are flaky runs or long temp paths and pass on rerun. origin/master 95a789a..2473698 (27 commits), plain push. Moriah not updated.
+- Omri read the one-page digest of the opening design and confirmed it ("Seems fine, I approve"): https://claude.ai/artifact/TJLyhkdpgSYAxbiePeTASf. This confirms the 2026-12-06 decisions; it is not a new one.
+
+**Event-score re-review: passed, no must-fix.** Packet `.scratch_local/review_packets/20261207_event_score_rereview/`; every event-score test passes.
+- O3 (a one-line test assert): done, e42e839 (not pushed).
+- O1, "Add the check" (freeze refuses unless cycle 1's history mask is the expected one): superseded the same afternoon. Package v002's first hours are a gap (2020-10-14 00:00-20:00), so the mask has 140 invalid issue hours and the first admitted hour is 2020-10-20 02:00 (index 458), not 437. As worded the check would always refuse; the year-start count ending at 437 labels floods touching 19 Oct 05:00 to 20 Oct 01:00 as "gap" drops instead of "year-start" drops. Scores are unaffected. **Open:** where the year-start hours end.
+- O2: waits for that answer.
+
+**Event-score design note not sent to Efrat (design-note question 11).** Omri: "No need to send the design note to Efrat before the meeting; our convenient update mechanism is in these meetings, not through long, exhaustive texts." It is covered at the 2026-12-16 meeting.
+
+**Still open (2026-12-07).** Where the WY2021 year-start hours end (O1, then O2); the design of the sealed event-score step (`.scratch_local/event_score_code_20261206/DESIGN_sealed_entry.md`); the review of e24837b; the step-runner and its own gate before 17 Dec (hand-over note `.scratch_local/wy2026_setup_20261206/HANDOVER_step_runner_W5_from_wy2026_setup.md`).
+
+**Strongest argument against (recorded).** Pushing before the step-runner is reviewed means the reviewed pieces may need to change once the whole sequence is seen; freezing the shared area, masking and eligibility files makes every later fix to them a recorded re-freeze.
+
 ## 2026-12-06 — Sealed sets: WY2026 and the 250 held-out basins are scored by one frozen procedure, opened once per stage, reported separately; opening design (Q1-Q12, B-Q1-B-Q7) — record only
 
 **Decision (Omri, 2026-12-06, control session chat, one question at a time on `.scratch_local/wy2026_setup_20261206/DESIGN_WY2026.md`).** This adds a step to the order of 2026-12-02: after the WY2021-25 event scores, the spatial holdout is scored with the same frozen procedure as WY2026. Nothing has been opened, no sealed value has been read and no score exists. The code is in local commits 865124b, 11d4caa, b4f0a37, 90329f7 and c3788eb, plus the reader fix below. It is not pushed and awaits one fresh-context review.

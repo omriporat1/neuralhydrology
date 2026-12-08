@@ -2,6 +2,13 @@
 
 Format: date, 3-5 lines (did / output links / tomorrow). Written by `/eod`.
 
+## 2026-12-07 (Mon) (closed Tue morning)
+- Sealed-set opening code reviewed (fresh reviewer) and fixed: must-fix 1 + five optional items (bbe97c1…2473698); area, masking, eligibility and split files now frozen; step-runner gets its own gate before 17 Dec. Pushed origin/master 95a789a..2473698 (27 commits); Moriah not updated. Opening digest confirmed by Omri.
+- Held-out basin area from the pre-2026 record: shared area function e24837b (local, review not yet run). Event-score re-review passed; O3 = e42e839 (local); O1 turned into a question (the year-start gap ends at 20 Oct 02:00, index 458, not 437).
+- Held-out flow download approved; a waiter on h2o launches it after the development download (dev_main 786/2,089, dev_early 141/218 on 12-08 morning; done ~11 Dec). Design note not sent to Efrat: covered at the 12-16 meeting. Decision-log entry 2026-12-07.
+- Waiting on Omri: where the year-start hours end (O1); the design of the sealed event-score step.
+- Tomorrow (Tue 12-08): answer O1 and the sealed event-score design, one at a time; review of e24837b; start the step-runner session. Scheduled: errand 17:00-17:30.
+
 ## 2026-12-06 (Sun)
 - Sealed sets decided: WY2026 (2,307 development basins) and the 250 held-out basins are each opened once per stage with one frozen procedure, never pooled; California stays sealed. Two-tier freeze: tier 1 locked before opening (scoring commit + five-file list, threshold, metrics, event rule with lags, C1-C4, headline tables); tier 2 extras allowed later, labelled. Openings recorded in a receipt and `docs/sealed_openings_ledger.tsv`. Code: 865124b, 98db944, 11d4caa, b4f0a37, 90329f7, c3788eb, 053f3f5 (reader fix).
 - Event scores: peak lag (headline) and crossing lag added, censoring shown; common-hit comparison for both lags (bootstrap, k-of-5, 30-hit minimum); area official, slope/flashiness for interpretation; six open choices accepted; review fixes F1-F5. Code: 606b45f, d168ea5, 454489c, 6e440a1, cb6d84c, ae9aefb, 1ed1607, f73cfac.
