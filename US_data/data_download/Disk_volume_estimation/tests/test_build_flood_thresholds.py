@@ -2,6 +2,13 @@
 
 Synthetic and small: tiny hourly NetCDFs in pytest's tmp_path. The method-unchanged
 tests compare against the frozen scratch script by path and skip when it is absent.
+
+2026-12-08 (usable year at 80 %, tiers, regional estimate, floor on every tier): the frozen
+reference is now version 2 (flood_thresholds_v2_80pct.py). Old tests changed only where the
+rule changed: the sub-threshold RBI year (85 % -> 75 % valid), the design-text comparison
+(90 % -> 80 %), the manifest's min_valid_fraction (0.9 -> 0.8), synthetic site C's gap
+(Jan-Feb -> Jan-Mar, so its gappy years stay below 80 %) and the floor fixture (the floor step
+now reads the tiered table: has_threshold/tier instead of eligible).
 """
 from __future__ import annotations
 
@@ -23,8 +30,10 @@ import xarray as xr
 _ROOT = pathlib.Path(__file__).resolve().parent.parent
 _SCRIPT = _ROOT / "scripts" / "build_flood_thresholds.py"
 _SCRATCH = _ROOT / ".scratch_local" / "threshold_calibration_20261203"
-_FROZEN = _SCRATCH / "flood_thresholds.py"
-_FROZEN_SHA_PREFIX = "1eacee1f"
+_FROZEN = _SCRATCH / "flood_thresholds_v2_80pct.py"  # version 2, usable year at 80 % (2026-12-08)
+_FROZEN_SHA_PREFIX = "3288f533"
+_FROZEN_V1 = _SCRATCH / "flood_thresholds.py"  # version 1 (90 %), kept untouched
+_FROZEN_V1_SHA_PREFIX = "1eacee1f"
 _DESIGN = _SCRATCH / "RBI_DESIGN_20261206.md"
 
 
@@ -119,13 +128,13 @@ def test_rbi_zero_flow_year_undefined_and_counted():
     assert row["rbi_hourly_p25"] == row["rbi_hourly_p75"] == row["rbi_hourly_median"]
 
 
-def test_rbi_year_below_90_percent_not_used():
+def test_rbi_year_below_80_percent_not_used():
     t = _hours(2001, 2002)
     v = np.ones(len(t))
     v[t >= pd.Timestamp("2001-10-01")] = np.where(np.arange(8760) % 2 == 0, 1.0, 9.0)  # very flashy WY2002
     q = pd.Series(v, index=t)
     wy2002 = np.flatnonzero(t >= pd.Timestamp("2001-10-01"))
-    q.iloc[wy2002[: int(0.15 * 8760)]] = np.nan  # 85 % valid -> not usable
+    q.iloc[wy2002[: int(0.25 * 8760)]] = np.nan  # 75 % valid -> not usable
     a = bft.annual(q)
     rb = bft.rbi_by_year(q, a)
     assert not bool(rb.loc[2002, "usable"]) and np.isnan(rb.loc[2002, "rbi_y"])
@@ -170,7 +179,9 @@ def test_rbi_definition_is_verbatim_from_design():
     if not _DESIGN.exists():
         pytest.skip("design file not present")
     text = " ".join(_DESIGN.read_text(encoding="utf-8").split())
-    assert bft.RBI_DEFINITION in text
+    # the design text was written under the 90 % rule; the only change is the usable-year fraction
+    assert "≥ 90 % valid hours" in text
+    assert bft.RBI_DEFINITION in text.replace("≥ 90 % valid hours", "≥ 80 % valid hours")
 
 
 # ---------------------------------------------------------------------------
@@ -278,24 +289,38 @@ def test_membership_failure_exits_nonzero(tmp_path, two_folder_layout, capsys):
 
 @pytest.fixture
 def threshold_table(tmp_path):
-    area = 36.0  # m3/s = mm/h * 10
-    rows = [  # STAID, eligible, q2_m3s, q5_m3s
-        ("01000001", True, 0.1, 2.0),     # q2 0.01 mm/h -> lifted, q5 0.2 kept
-        ("01000002", True, 0.2, 0.3),     # both lifted (0.02, 0.03 mm/h)
-        ("01000003", True, 12.5, 30.25),  # nothing lifted
-        ("01000004", False, np.nan, np.nan),
-        ("01000005", True, 0.5, 0.75),    # q2 exactly at the floor: not lifted (strict <)
+    """A small flood_thresholds_tiered.csv: area 36 km2, so m3/s = mm/h * 10. The mm/h values are
+    exact literals (the floor boundaries are tested on them); m3/s agree to rounding."""
+    rows = [  # STAID, tier, has_threshold, q2_mmh, q5_mmh, record_max_m3s
+        ("01000001", "standard", True, 0.01, 0.2, 5.0),          # q2 below every floor tested
+        ("01000002", "standard", True, 0.02, 0.03, 0.4),         # q2 exactly at 0.02: not lifted at 0.02
+        ("01000003", "standard", True, 1.25, 3.025, 40.0),       # never lifted
+        ("01000004", "regional_estimate", False, np.nan, np.nan, np.nan),  # no threshold
+        ("01000005", "lower_confidence", True, 0.05, 0.075, 3.0),  # q2 exactly at 0.05: not lifted
+        ("01000006", "regional_estimate", True, 0.015, 0.04, 0.3),  # flag turns on at floor 0.05
     ]
-    df = pd.DataFrame(rows, columns=["STAID", "eligible", "q2_m3s", "q5_m3s"])
-    df["n_usable"] = [20, 18, 30, 5, 16]
-    df["DRAIN_SQKM"] = area
-    df["HUC02"] = "01"
+    df = pd.DataFrame(rows, columns=["STAID", "tier", "has_threshold", "q2_mmh", "q5_mmh", "record_max_m3s"])
+    df["q_source"] = np.where(~df.has_threshold, "none",
+                              np.where(df.tier == "regional_estimate", "regional_huc02_area_ols", "at_site"))
+    df["no_threshold_reason"] = np.where(df.has_threshold, "", "region_not_fitted")
+    df["n_usable"] = [20, 18, 30, 5, 12, 3]
+    df["n_years_any_data"] = df["n_usable"] + 1
+    df["DRAIN_SQKM"] = 36.0
+    df["HUC02"] = ["01", "01", "02", "02", "02", "01"]
     df["area_cls"] = "10-100"
     for c in ("q2", "q5"):
-        df[f"{c}_mmh"] = df[f"{c}_m3s"] * 3.6 / df["DRAIN_SQKM"]
-    p = tmp_path / "flood_thresholds_by_site.csv"
-    df.set_index("STAID").to_csv(p)
+        df[f"{c}_m3s"] = df[f"{c}_mmh"] * 10.0
+    df["regional_q2_m3s"] = np.where(df.tier == "regional_estimate", df.q2_m3s, np.nan)
+    df["regional_q5_m3s"] = np.where(df.tier == "regional_estimate", df.q5_m3s, np.nan)
+    df["flag_record_below_q2"] = df.has_threshold & (df.tier == "regional_estimate") & ~(df.record_max_m3s >= df.q2_m3s)
+    p = tmp_path / bft.TIERED_NAME
+    df[bft.TIERED_COLUMNS].to_csv(p, index=False)
     return p
+
+
+def _final(out):
+    return pd.read_csv(out / bft.FINAL_NAME, dtype={"STAID": str, "HUC02": str},
+                       float_precision="round_trip").set_index("STAID")
 
 
 def test_floor_required_and_positive(threshold_table, tmp_path, capsys):
@@ -312,42 +337,92 @@ def test_floor_required_and_positive(threshold_table, tmp_path, capsys):
     assert not out.exists()
 
 
-def test_floor_lift_math(threshold_table, tmp_path):
-    out = tmp_path / "final"
-    assert bft.main(["apply-floor", "--thresholds", str(threshold_table), "--floor-mmh", "0.05",
+# expected lifts per floor (strict <): q2 / q5 lifted station ids
+_LIFTS = {0.01: (set(), set()),
+          0.02: ({"01000001", "01000006"}, set()),
+          0.05: ({"01000001", "01000002", "01000006"}, {"01000002", "01000006"})}
+
+
+@pytest.mark.parametrize("floor", [0.01, 0.02, 0.05])
+def test_floor_lift_math_all_tiers(threshold_table, tmp_path, floor):
+    out = tmp_path / f"final_{floor}"
+    assert bft.main(["apply-floor", "--thresholds", str(threshold_table), "--floor-mmh", str(floor),
                      "--out-dir", str(out)]) == 0
-    f = pd.read_csv(out / bft.FINAL_NAME, dtype={"STAID": str}, float_precision="round_trip").set_index("STAID")
+    f = _final(out)
     raw = pd.read_csv(threshold_table, dtype={"STAID": str}, float_precision="round_trip").set_index("STAID")
-    # lifted: mm/h = floor, m3/s = floor * area / 3.6 = 0.5
-    assert bool(f.loc["01000001", "q2_lifted"]) and not bool(f.loc["01000001", "q5_lifted"])
-    assert f.loc["01000001", "q2_mmh"] == 0.05
-    assert f.loc["01000001", "q2_m3s"] == pytest.approx(0.5, rel=1e-15)
-    assert f.loc["01000001", "q2_m3s_raw"] == 0.1 and f.loc["01000001", "q2_mmh_raw"] == raw.loc["01000001", "q2_mmh"]
-    assert bool(f.loc["01000002", "q2_lifted"]) and bool(f.loc["01000002", "q5_lifted"])
-    assert f.loc["01000002", "q2_m3s"] == f.loc["01000002", "q5_m3s"] == pytest.approx(0.5, rel=1e-15)
-    # non-lifted values are unchanged, bit for bit
-    for sid in ("01000003", "01000005"):
-        for c in ("q2", "q5"):
-            assert not bool(f.loc[sid, f"{c}_lifted"])
+    assert list(f.reset_index().columns) == bft.FINAL_COLUMNS
+    q2_up, q5_up = _LIFTS[floor]
+    for c, up in (("q2", q2_up), ("q5", q5_up)):
+        assert set(f.index[f[f"{c}_lifted"]]) == up
+        for sid in up:  # lifted: mm/h = floor, m3/s = floor * area / 3.6
+            assert f.loc[sid, f"{c}_mmh"] == floor
+            assert f.loc[sid, f"{c}_m3s"] == pytest.approx(floor * 36.0 / 3.6, rel=1e-15)
+        for sid in set(raw.index[raw.has_threshold]) - up:  # not lifted: unchanged, bit for bit
             assert f.loc[sid, f"{c}_m3s"] == raw.loc[sid, f"{c}_m3s"]
             assert f.loc[sid, f"{c}_mmh"] == raw.loc[sid, f"{c}_mmh"]
-    # ineligible stays NaN and unlifted
+        assert (f[f"{c}_m3s_raw"].fillna(-1) == raw[f"{c}_m3s"].fillna(-1)).all()
+    # no threshold stays NaN and unlifted
     for c in ("q2_m3s", "q5_m3s", "q2_mmh", "q5_mmh", "q2_m3s_raw"):
         assert np.isnan(f.loc["01000004", c])
-    assert not bool(f.loc["01000004", "eligible"]) and not bool(f.loc["01000004", "q2_lifted"])
-    # q5 >= q2 everywhere; round trip mm/h <-> m3/s
-    e = f[f.eligible]
+    assert not bool(f.loc["01000004", "has_threshold"]) and not bool(f.loc["01000004", "q2_lifted"])
+    e = f[f.has_threshold]
     assert (e.q5_m3s >= e.q2_m3s).all() and (e.q5_mmh >= e.q2_mmh).all()
-    assert np.allclose(e.q2_m3s * 3.6 / e.DRAIN_SQKM, e.q2_mmh, rtol=1e-12)
+    assert (e[["q2_mmh", "q5_mmh"]] >= floor).all().all()
+    # the regional station's flag is recomputed on the floored q2 (record 0.3 m3/s; q2 0.5 m3/s at 0.05)
+    assert bool(f.loc["01000006", "flag_record_below_q2"]) == (floor == 0.05)
+    assert not f.loc[f.tier != "regional_estimate", "flag_record_below_q2"].any()
+    # lift counts per tier and region
+    lc = pd.read_csv(out / bft.FINAL_LIFT_COUNTS, dtype={"group": str})
+    def n(thr, by, group):
+        r = lc[(lc.threshold == thr) & (lc.by == by) & (lc.group == group)]
+        assert len(r) == 1, (thr, by, group)
+        return int(r.n_lifted.iloc[0]), int(r.n_with_threshold.iloc[0])
+    assert n("q2", "all", "all") == (len(q2_up), 5)
+    assert n("q5", "all", "all") == (len(q5_up), 5)
+    for tier in ("standard", "lower_confidence", "regional_estimate"):
+        ids = set(e.index[e.tier == tier])
+        assert n("q2", "tier", tier) == (len(q2_up & ids), len(ids))
+    for h in ("01", "02"):
+        ids = set(e.index[e.HUC02 == h])
+        assert n("q2", "HUC02", h) == (len(q2_up & ids), len(ids))
     m = json.loads((out / bft.FINAL_MANIFEST).read_text(encoding="utf-8"))
-    assert m["floor_mmh"] == 0.05
-    assert m["counts"]["q2_lifted"] == 2 and m["counts"]["q5_lifted"] == 1 and m["counts"]["eligible"] == 4
+    assert m["floor_mmh"] == floor
+    assert m["counts"]["q2_lifted"] == len(q2_up) and m["counts"]["q5_lifted"] == len(q5_up)
+    assert m["counts"]["with_threshold"] == 5
+    assert m["counts"]["at_site_q2_above_record_max_after_floor"] == (1 if floor == 0.05 else 0)  # 01000002
     assert m["input_table"]["sha256"] == bft.sha256_file(threshold_table)
     assert m["output_table"]["sha256"] == bft.sha256_file(out / bft.FINAL_NAME)
+    assert m["lift_counts_table"]["sha256"] == bft.sha256_file(out / bft.FINAL_LIFT_COUNTS)
     assert m["build_script"]["sha256"] == bft.sha256_file(_SCRIPT)
     # refuses to overwrite without --overwrite
-    assert bft.main(["apply-floor", "--thresholds", str(threshold_table), "--floor-mmh", "0.05",
+    assert bft.main(["apply-floor", "--thresholds", str(threshold_table), "--floor-mmh", str(floor),
                      "--out-dir", str(out)]) == 2
+
+
+def test_floor_lift_check_is_loud_but_does_not_refuse(threshold_table, tmp_path, capsys):
+    # 0.02 lifts 2 of 5 q2 (40 % > 3 %): warning, exit 0, outputs written, manifest says so
+    assert bft.main(["apply-floor", "--thresholds", str(threshold_table), "--floor-mmh", "0.02",
+                     "--out-dir", str(tmp_path / "a")]) == 0
+    err = capsys.readouterr().err
+    assert "LIFT CHECK" in err and "goes back to Omri" in err
+    m = json.loads((tmp_path / "a" / bft.FINAL_MANIFEST).read_text(encoding="utf-8"))
+    assert m["lift_check_3pct"]["above_limit"] is True and m["lift_check_3pct"]["share_q2_lifted"] == 0.4
+    assert (tmp_path / "a" / bft.FINAL_NAME).exists()
+    # 0.01 lifts none: no warning
+    assert bft.main(["apply-floor", "--thresholds", str(threshold_table), "--floor-mmh", "0.01",
+                     "--out-dir", str(tmp_path / "b")]) == 0
+    assert "LIFT CHECK" not in capsys.readouterr().err
+    m = json.loads((tmp_path / "b" / bft.FINAL_MANIFEST).read_text(encoding="utf-8"))
+    assert m["lift_check_3pct"]["above_limit"] is False
+
+
+def test_floor_lift_check_boundary_is_strict():
+    # exactly 3 % is not above the limit; one more lifted station is
+    def frame(n_lifted, n):
+        return pd.DataFrame({"has_threshold": [True] * n, "q2_lifted": [True] * n_lifted + [False] * (n - n_lifted)})
+    assert not (frame(3, 100).q2_lifted.sum() / 100 > bft.LIFT_CHECK_SHARE)
+    assert frame(4, 100).q2_lifted.sum() / 100 > bft.LIFT_CHECK_SHARE
+    assert bft.LIFT_CHECK_SHARE == 0.03
 
 
 def test_floor_refuses_inconsistent_table(threshold_table, tmp_path):
@@ -356,6 +431,234 @@ def test_floor_refuses_inconsistent_table(threshold_table, tmp_path):
     df.to_csv(threshold_table, index=False)
     with pytest.raises(bft.FloorError, match="differs"):
         bft.apply_floor(threshold_table, 0.05, tmp_path / "final")
+
+
+def test_floor_refuses_old_untiered_table(tmp_path):
+    p = tmp_path / "flood_thresholds_by_site.csv"
+    pd.DataFrame({"STAID": ["01000001"], "eligible": [True], "n_usable": [20], "DRAIN_SQKM": [36.0],
+                  "HUC02": ["01"], "area_cls": ["10-100"], "q2_m3s": [1.0], "q5_m3s": [2.0],
+                  "q2_mmh": [0.1], "q5_mmh": [0.2]}).to_csv(p, index=False)
+    with pytest.raises(bft.FloorError, match="lacks columns"):
+        bft.apply_floor(p, 0.02, tmp_path / "final")
+
+
+def test_floor_refuses_value_on_station_without_threshold(threshold_table, tmp_path):
+    df = pd.read_csv(threshold_table, dtype={"STAID": str})
+    df.loc[df.STAID == "01000004", ["q2_m3s", "q2_mmh"]] = [1.0, 0.1]
+    df.to_csv(threshold_table, index=False)
+    with pytest.raises(bft.FloorError, match="without a threshold but with a q2"):
+        bft.apply_floor(threshold_table, 0.02, tmp_path / "final")
+
+
+# ---------------------------------------------------------------------------
+# Usable-year edge (80 %) and tiers
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("wy,n_hours,n_valid,usable", [
+    (2001, 8760, 7008, True),   # exactly 80 %
+    (2001, 8760, 7007, False),
+    (2004, 8784, 7028, True),   # leap water year: 80 % = 7027.2 hours
+    (2004, 8784, 7027, False),
+])
+def test_usable_year_edge_at_80_percent(wy, n_hours, n_valid, usable):
+    t = _hours(wy, wy)
+    assert len(t) == n_hours
+    q = pd.Series(np.ones(n_hours), index=t)
+    q.iloc[: n_hours - n_valid] = np.nan
+    a = bft.annual(q)
+    assert a.loc[wy, "n_valid"] == n_valid and a.loc[wy, "n_hours"] == n_hours
+    assert bool(a.loc[wy, "usable"]) is usable
+    assert bool(bft.rbi_by_year(q, a).loc[wy, "usable"]) is usable
+
+
+@pytest.mark.parametrize("n,tier", [(0, "regional_estimate"), (9, "regional_estimate"), (10, "lower_confidence"),
+                                    (14, "lower_confidence"), (15, "standard"), (40, "standard")])
+def test_tier_boundaries(n, tier):
+    assert bft.tier_of(n) == tier
+
+
+def _years(sid, usable_maxima=(), unusable_maxima=(), empty_years=0):
+    rows, wy = [], 1980
+    for x in usable_maxima:
+        rows.append({"STAID": sid, "wy": wy, "n_valid": 8000, "qmax": float(x), "usable": True}); wy += 1
+    for x in unusable_maxima:
+        rows.append({"STAID": sid, "wy": wy, "n_valid": 100, "qmax": float(x), "usable": False}); wy += 1
+    for _ in range(empty_years):
+        rows.append({"STAID": sid, "wy": wy, "n_valid": 0, "qmax": np.nan, "usable": False}); wy += 1
+    return rows
+
+
+_SPREAD = np.linspace(0.5, 1.5, 15)  # usable-year maxima = v * spread: q2 = v exactly (median)
+
+
+@pytest.fixture
+def tier_inputs():
+    """Region 01: 15 standard stations on log10 q2 = 0.3 + 0.7 log10 A + noise (fit), plus lower and
+    regional stations. Region 02: 14 standard stations (no fit), one lower, one regional. One
+    regional station without a region."""
+    rng = np.random.default_rng(7)
+    rows, attrs = [], []
+    area01 = 10 ** np.linspace(1, 3, 15)
+    noise = rng.normal(0, 0.1, 15)
+    for i, (a, e) in enumerate(zip(area01, noise)):
+        sid = f"01{i:06d}"
+        rows += _years(sid, 10 ** (0.3 + 0.7 * np.log10(a) + e) * _SPREAD)
+        attrs.append((sid, a, "01"))
+    for i in range(14):
+        sid = f"02{i:06d}"
+        rows += _years(sid, (5.0 + i) * _SPREAD)
+        attrs.append((sid, 50.0 + i, "02"))
+    extra = {
+        "01L10": (_years("01L10", np.arange(1, 11)), 100.0, "01"),            # 10 usable: lower
+        "01L14": (_years("01L14", np.arange(1, 15)), 100.0, "01"),            # 14 usable: lower
+        "01R09": (_years("01R09", [1e6] * 9), 100.0, "01"),                   # 9 usable: regional, record huge
+        "01R00": (_years("01R00", [], [0.01, 0.02]), 100.0, "01"),            # no usable year, record tiny
+        "01RNA": (_years("01RNA", [], [], empty_years=3), 100.0, "01"),       # no valid hour at all
+        "02L12": (_years("02L12", np.arange(1, 13)), 80.0, "02"),             # lower, region not fitted
+        "02R05": (_years("02R05", np.arange(1, 6)), 80.0, "02"),              # regional, region not fitted
+        "XXR03": (_years("XXR03", [1.0, 2.0, 3.0]), 80.0, None),              # regional, no region
+    }
+    for sid, (r, a, h) in extra.items():
+        rows += r
+        attrs.append((sid, a, h))
+    years = pd.DataFrame(rows)
+    attrs = pd.DataFrame(attrs, columns=["STAID", "DRAIN_SQKM", "HUC02"]).assign(area_cls="x").set_index("STAID")
+    return years, attrs, area01
+
+
+def _ols_closed(x, y):
+    b = np.sum((x - x.mean()) * (y - y.mean())) / np.sum((x - x.mean()) ** 2)
+    return y.mean() - b * x.mean(), b
+
+
+def test_regional_fit_math_and_loo(tier_inputs):
+    years, attrs, area01 = tier_inputs
+    res = bft.tier_table(years, attrs)
+    fit = res["fit"].set_index("HUC02")
+    t = res["tiered"].set_index("STAID")
+    assert res["fitted_here"]
+    std01 = t[(t.HUC02 == "01") & (t.tier == "standard")]
+    assert len(std01) == 15 and (std01.q_source == "at_site").all()
+    x = np.log10(std01.DRAIN_SQKM.to_numpy())
+    for c in ("q2", "q5"):
+        y = np.log10(std01[f"{c}_m3s"].to_numpy())
+        a, b = _ols_closed(x, y)
+        assert fit.loc["01", f"{c}_intercept"] == pytest.approx(a, rel=1e-9)
+        assert fit.loc["01", f"{c}_slope"] == pytest.approx(b, rel=1e-9)
+        r = y - (a + b * x)
+        assert fit.loc["01", f"{c}_resid_sd_log10"] == pytest.approx(np.sqrt(np.sum(r ** 2) / (len(r) - 2)), rel=1e-9)
+        # leave-one-out by hand for every station
+        errs = []
+        for i in range(len(x)):
+            k = np.arange(len(x)) != i
+            ai, bi = _ols_closed(x[k], y[k])
+            errs.append(ai + bi * x[i] - y[i])
+        loo = res["loo"][(res["loo"].HUC02 == "01") & (res["loo"].threshold == c)].set_index("STAID")
+        assert np.allclose(loo.loc[std01.index, "err_log10"].to_numpy(), errs, rtol=0, atol=1e-12)
+        assert fit.loc["01", f"{c}_loo_median_abs_log10"] == pytest.approx(np.median(np.abs(errs)), abs=1e-12)
+        assert fit.loc["01", f"{c}_loo_n"] == 15
+    assert fit.loc["01", "q2_slope"] == pytest.approx(0.7, abs=0.15)  # sanity: near the generating slope
+    assert bool(fit.loc["01", "fitted"]) and fit.loc["01", "n_standard_used"] == 15
+    # 14 standard stations: not fitted, reason given; the lower-tier stations are not in the fit
+    assert not bool(fit.loc["02", "fitted"]) and fit.loc["02", "n_standard"] == 14
+    assert "14 standard station(s)" in fit.loc["02", "not_fitted_reason"]
+    assert not np.isfinite(fit.loc["02", "q2_slope"])
+
+
+def test_tiers_regional_estimate_and_no_fit(tier_inputs, tmp_path):
+    years, attrs, _ = tier_inputs
+    res = bft.tier_table(years, attrs)
+    t = res["tiered"].set_index("STAID")
+    f = res["fit"].set_index("HUC02")
+    assert t.loc["01L10", "tier"] == t.loc["01L14", "tier"] == "lower_confidence"
+    assert t.loc["01R09", "tier"] == "regional_estimate"
+    # lower tier: at-site q2/q5 from the frozen function, even where the region has no fit
+    for sid in ("01L10", "01L14", "02L12"):
+        q2, q5 = bft.thresholds(years[(years.STAID == sid) & years.usable].qmax.to_numpy())
+        assert t.loc[sid, "q2_m3s"] == q2 and t.loc[sid, "q5_m3s"] == q5
+        assert t.loc[sid, "has_threshold"] and t.loc[sid, "q_source"] == "at_site"
+    # regional tier in a fitted region: 10 ** (a + b log10 area)
+    for sid in ("01R09", "01R00", "01RNA"):
+        for c in ("q2", "q5"):
+            expect = 10 ** (f.loc["01", f"{c}_intercept"] + f.loc["01", f"{c}_slope"] * np.log10(100.0))
+            assert t.loc[sid, f"{c}_m3s"] == pytest.approx(expect, rel=1e-12)
+            assert t.loc[sid, f"{c}_mmh"] == pytest.approx(expect * 3.6 / 100.0, rel=1e-12)
+        assert t.loc[sid, "has_threshold"] and t.loc[sid, "q_source"] == "regional_huc02_area_ols"
+    # region without a fit, or no region: no threshold, listed with the reason
+    assert not t.loc["02R05", "has_threshold"] and t.loc["02R05", "no_threshold_reason"] == "region_not_fitted"
+    assert not t.loc["XXR03", "has_threshold"] and t.loc["XXR03", "no_threshold_reason"] == "no_region"
+    for sid in ("02R05", "XXR03"):
+        assert np.isnan(t.loc[sid, "q2_m3s"]) and np.isnan(t.loc[sid, "q5_mmh"]) and t.loc[sid, "q_source"] == "none"
+    # flag: record (largest valid hourly flow, usable or not) below the regional q2, or no valid hour
+    assert not t.loc["01R09", "flag_record_below_q2"]
+    assert t.loc["01R00", "flag_record_below_q2"] and t.loc["01R00", "record_max_m3s"] == 0.02
+    assert t.loc["01RNA", "flag_record_below_q2"] and np.isnan(t.loc["01RNA", "record_max_m3s"])
+    assert not t.loc[t.tier != "regional_estimate", "flag_record_below_q2"].any()
+    assert t.loc["01RNA", "n_years_any_data"] == 0 and t.loc["01R00", "n_years_any_data"] == 2
+    # written outputs: list and count per region of the stations without a threshold
+    out = tmp_path / "tiered"
+    out.mkdir()
+    lines = bft.write_tiered(out, res, "development", {"fitted_here": True})
+    no = pd.read_csv(out / bft.NO_THRESHOLD_NAME, dtype={"STAID": str, "HUC02": str})
+    assert sorted(no.STAID) == ["02R05", "XXR03"]
+    by = pd.read_csv(out / bft.NO_THRESHOLD_BY_REGION_NAME, dtype={"HUC02": str}).set_index("HUC02")
+    assert by.loc["02", "n_stations"] == 1 and by.loc["none", "n_stations"] == 1
+    ct = pd.read_csv(out / bft.TIER_COUNTS_NAME, dtype={"HUC02": str}).set_index("HUC02")
+    assert ct.loc["all", "standard"] == 29 and ct.loc["all", "lower_confidence"] == 3
+    assert ct.loc["all", "regional_estimate"] == 5 and ct.loc["all", "flagged"] == 2
+    assert ct.loc["01", "regional_estimate"] == 3 and ct.loc["02", "no_threshold"] == 1
+    for name in (bft.TIERED_NAME, bft.FIT_NAME, bft.LOO_NAME, bft.TIERED_MANIFEST):
+        assert (out / name).exists()
+    man = json.loads((out / bft.TIERED_MANIFEST).read_text(encoding="utf-8"))
+    assert man["counts"]["by_tier"] == {"standard": 29, "lower_confidence": 3, "regional_estimate": 5}
+    assert man["counts"]["regions_fitted"] == 1 and man["method"]["min_valid_fraction"] == 0.8
+    assert "regions fitted 1 (fitted here)" in lines[0]
+    # the tiered table goes straight into the floor step at every decided floor
+    for floor in (0.01, 0.02, 0.05):
+        m = bft.apply_floor(out / bft.TIERED_NAME, floor, tmp_path / f"floor_{floor}")
+        assert m["counts"]["with_threshold"] == 35
+
+
+def test_regional_fit_reused_not_refit(tier_inputs, tmp_path):
+    years, attrs, _ = tier_inputs
+    first = bft.tier_table(years, attrs)
+    p = tmp_path / bft.FIT_NAME
+    first["fit"].to_csv(p, index=False)
+    fit = bft.read_regional_fit(p)
+    # drop a region-01 standard station: a refit would change the coefficients, a reuse does not
+    keep = years[years.STAID != "01000000"]
+    again = bft.tier_table(keep, attrs.drop(index="01000000"), fit)
+    assert not again["fitted_here"] and again["loo"] is None
+    a, b = first["tiered"].set_index("STAID"), again["tiered"].set_index("STAID")
+    for sid in ("01R09", "01R00", "01RNA"):
+        assert b.loc[sid, "q2_m3s"] == a.loc[sid, "q2_m3s"] and b.loc[sid, "q5_m3s"] == a.loc[sid, "q5_m3s"]
+    refit = bft.tier_table(keep, attrs.drop(index="01000000"))
+    assert refit["fit"].set_index("HUC02").loc["01", "fitted"] == False  # 14 left: a refit would drop the region
+
+
+def test_regional_q5_below_q2_gets_no_threshold(tier_inputs, tmp_path):
+    years, attrs, _ = tier_inputs
+    p = tmp_path / "fit.csv"
+    pd.DataFrame({"HUC02": ["01", "02"], "fitted": [True, False], "q2_intercept": [0.0, np.nan],
+                  "q2_slope": [1.0, np.nan], "q5_intercept": [-0.1, np.nan], "q5_slope": [1.0, np.nan]}).to_csv(p, index=False)
+    t = bft.tier_table(years, attrs, bft.read_regional_fit(p))["tiered"].set_index("STAID")
+    assert t.loc["01R09", "regional_q2_m3s"] == pytest.approx(100.0)
+    assert not t.loc["01R09", "has_threshold"] and t.loc["01R09", "no_threshold_reason"] == "regional_q5_below_q2"
+
+
+def test_read_regional_fit_refuses_bad_tables(tmp_path):
+    good = {"HUC02": ["01"], "fitted": [True], "q2_intercept": [0.1], "q2_slope": [0.7],
+            "q5_intercept": [0.2], "q5_slope": [0.7]}
+    p = tmp_path / "f.csv"
+    pd.DataFrame({k: v for k, v in good.items() if k != "q5_slope"}).to_csv(p, index=False)
+    with pytest.raises(bft.RegionalFitError, match="lacks columns"):
+        bft.read_regional_fit(p)
+    pd.DataFrame({k: v * 2 for k, v in good.items()}).to_csv(p, index=False)
+    with pytest.raises(bft.RegionalFitError, match="repeats"):
+        bft.read_regional_fit(p)
+    pd.DataFrame({**good, "q2_slope": [np.nan]}).to_csv(p, index=False)
+    with pytest.raises(bft.RegionalFitError, match="without finite coefficients"):
+        bft.read_regional_fit(p)
 
 
 # ---------------------------------------------------------------------------
@@ -372,15 +675,15 @@ def synthetic_set(tmp_path_factory):
     sites = {}
     # A: eligible, gamma flow with storms
     sites["01000001"] = rng.gamma(1.5, 2.0, len(t)) * (1 + 20 * (rng.random(len(t)) < 0.001))
-    # B: eligible, one zero-flow year, one negative stretch, one sub-90 % year (winter gap)
+    # B: eligible, one zero-flow year, one negative stretch, one sub-80 % year (winter gap, 79.2 % valid)
     b = rng.gamma(2.0, 0.5, len(t))
     b[wy == 2000] = 0.0
     b[(t >= pd.Timestamp("2004-12-01")) & (t < pd.Timestamp("2005-02-15"))] = np.nan
     b[5000:5010] = -1.0
     sites["01000002"] = b
-    # C: ineligible, many gappy years
+    # C: ineligible, many gappy years (Jan-Mar missing: about 75 % valid, below 80 %)
     c = rng.gamma(3.0, 1.0, len(t))
-    c[(t.month <= 2) & (wy % 3 != 0)] = np.nan
+    c[(t.month <= 3) & (wy % 3 != 0)] = np.nan
     sites["02000001"] = c
     # D: eligible, near-dry
     sites["02000002"] = np.where(rng.random(len(t)) < 0.002, rng.gamma(1.0, 0.0005, len(t)), 0.0)
@@ -454,7 +757,7 @@ def test_build_group_mode_writes_rbi_and_manifest(synthetic_set, tmp_path):
     assert man["outputs"]["basin_rbi_by_site_year.csv"]["rows"] == len(years)
     assert man["threshold_file"]["sha256"] == bft.sha256_file(out / "flood_thresholds_by_site.csv")
     assert man["build_script"]["sha256"] == bft.sha256_file(_SCRIPT)
-    assert man["usable_year_rule"]["min_valid_fraction"] == 0.9 and man["usable_year_rule"]["max_wy"] == 2025
+    assert man["usable_year_rule"]["min_valid_fraction"] == 0.8 and man["usable_year_rule"]["max_wy"] == 2025
     assert man["inputs"]["n_files"] == 4
     for f in man["inputs"]["files"]:
         assert f["sha256"] == bft.sha256_file(f["path"])
@@ -491,3 +794,74 @@ def test_outputs_identical_to_frozen_script(synthetic_set, tmp_path):
         assert (tmp_path / "legacy" / name).read_bytes() == ref, name
         assert (tmp_path / "group" / name).read_bytes() == ref, name
     assert re.search(r"^03000001$", (tmp_path / "group" / "development_sites_without_file.csv").read_text(), re.M)
+
+
+def test_build_writes_tiers_and_fit(synthetic_set, tmp_path):
+    out = tmp_path / "out"
+    assert bft.main(["build", "--out-dir", str(out), "--attrs", str(synthetic_set / "attrs.csv"),
+                     "--population", "development", *_group_argv(synthetic_set)]) == 0
+    t = pd.read_csv(out / bft.TIERED_NAME, dtype={"STAID": str, "HUC02": str}).set_index("STAID")
+    assert list(t.reset_index().columns) == bft.TIERED_COLUMNS
+    assert t.loc[["01000001", "01000002", "02000002"], "tier"].eq("standard").all()
+    # C: 5 usable years (WY1998, 2001, 2004, 2007, 2010) -> regional estimate; region 02 has no fit -> no threshold
+    assert t.loc["02000001", "tier"] == "regional_estimate" and t.loc["02000001", "n_usable"] == 5
+    assert not t.loc["02000001", "has_threshold"] and t.loc["02000001", "no_threshold_reason"] == "region_not_fitted"
+    # standard tier values are those of the frozen threshold file
+    thr = pd.read_csv(out / "flood_thresholds_by_site.csv", dtype={"STAID": str}, float_precision="round_trip").set_index("STAID")
+    tt = pd.read_csv(out / bft.TIERED_NAME, dtype={"STAID": str}, float_precision="round_trip").set_index("STAID")
+    for sid in ("01000001", "01000002", "02000002"):
+        assert tt.loc[sid, "q2_m3s"] == thr.loc[sid, "q2_m3s"] and tt.loc[sid, "q5_m3s"] == thr.loc[sid, "q5_m3s"]
+    fit = pd.read_csv(out / bft.FIT_NAME, dtype={"HUC02": str})
+    assert sorted(fit.HUC02) == ["01", "02", "15"] and not fit.fitted.any()
+    man = json.loads((out / bft.TIERED_MANIFEST).read_text(encoding="utf-8"))
+    assert man["regional_fit_source"]["fitted_here"] is True and man["population"] == "development"
+
+
+def test_held_out_build_refused_without_frozen_fit(synthetic_set, tmp_path, capsys):
+    out = tmp_path / "ho"
+    argv = ["build", "--out-dir", str(out), "--attrs", str(synthetic_set / "attrs.csv"),
+            "--population", "held-out", "--canonical-dir", *_canonical_dirs(synthetic_set)]
+    assert bft.main(argv) == 2
+    assert "never refits" in capsys.readouterr().err
+    assert not out.exists()
+    with pytest.raises(bft.RegionalFitError):
+        bft.build(out, synthetic_set / "attrs.csv", {}, population="held-out")
+    assert not out.exists()
+    # a bad fit table is refused before anything is written
+    bad = tmp_path / "bad_fit.csv"
+    pd.DataFrame({"HUC02": ["01"]}).to_csv(bad, index=False)
+    assert bft.main(argv + ["--regional-fit", str(bad)]) == 2
+    assert not out.exists()
+
+
+def test_held_out_build_reuses_frozen_fit(synthetic_set, tmp_path):
+    fit = tmp_path / bft.FIT_NAME
+    pd.DataFrame({"HUC02": ["02"], "fitted": [True], "q2_intercept": [0.0], "q2_slope": [1.0],
+                  "q5_intercept": [0.1], "q5_slope": [1.0]}).to_csv(fit, index=False)
+    out = tmp_path / "ho"
+    assert bft.main(["build", "--out-dir", str(out), "--attrs", str(synthetic_set / "attrs.csv"),
+                     "--population", "held-out", "--regional-fit", str(fit),
+                     "--canonical-dir", *_canonical_dirs(synthetic_set)]) == 0
+    t = pd.read_csv(out / bft.TIERED_NAME, dtype={"STAID": str}).set_index("STAID")
+    assert t.loc["02000001", "has_threshold"] and t.loc["02000001", "q2_m3s"] == pytest.approx(800.0)
+    assert not (out / bft.FIT_NAME).exists() and not (out / bft.LOO_NAME).exists()  # nothing refitted
+    man = json.loads((out / bft.TIERED_MANIFEST).read_text(encoding="utf-8"))
+    assert man["regional_fit_source"] == {"fitted_here": False, "path": str(fit.resolve()),
+                                          "sha256": bft.sha256_file(fit)}
+
+
+@pytest.mark.skipif(not (_frozen_available() and _FROZEN_V1.exists()), reason="frozen scripts not present")
+def test_frozen_v2_differs_from_v1_only_in_usable_year_rule():
+    v1, v2 = _FROZEN_V1.read_text(encoding="utf-8"), _FROZEN.read_text(encoding="utf-8")
+    assert hashlib.sha256(_FROZEN_V1.read_bytes()).hexdigest().startswith(_FROZEN_V1_SHA_PREFIX)
+    import difflib
+    changed = [l for l in difflib.unified_diff(v1.splitlines(), v2.splitlines(), lineterm="", n=0)
+               if l[:1] in "+-" and not l.startswith(("+++", "---"))]
+    removed = [l[1:] for l in changed if l.startswith("-")]
+    added = [l[1:] for l in changed if l.startswith("+")]
+    bullet = "  * water year = Oct 1 00:00 .. Sep 30 23:00 UTC; a usable year has >= {} % of"
+    assert removed == [bullet.format(90), "MIN_FRAC = 0.90"]
+    paragraph = v2.splitlines()[2:7]  # the VERSION 2 paragraph and its blank line
+    assert paragraph[0].startswith("VERSION 2 (2026-12-08).") and paragraph[-1] == ""
+    assert sorted(added) == sorted(paragraph + [bullet.format(80), "MIN_FRAC = 0.80"])
+    assert bft.MIN_FRAC == 0.80
