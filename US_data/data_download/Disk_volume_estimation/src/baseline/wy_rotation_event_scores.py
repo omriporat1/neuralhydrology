@@ -67,6 +67,14 @@ reports per line and cycle how many observed events the year-start gaps alone re
 package start and warm-up together; Omri, 2026-12-06). WY2021's year start ends at the first usable hour that
 the freeze's own history mask gives (Omri, 2026-12-08, re-review O1): 2020-10-20 02:00 in package v002, whose
 first 21 hours are forcing gaps, so the year start also covers them.
+
+One scoring procedure (Omri, 2026-12-08, re-review O2, options (a) and (c)): the freeze records the sha256 of
+this module and of the shared project files the event code runs through (:data:`SHARED_FILES`: the history
+mask, the package readers, the basin area, the unit conversion, the split, the region map and the stage-C
+reader). Each
+cycle's score step refuses before reading any result file, and compare refuses, if this module or any of those
+files differs from the freeze; every score file records the same fingerprints. Workflow consequence: any edit
+to this module or to a shared file after the freeze, even a comment, forces a new freeze before scoring.
 """
 from __future__ import annotations
 
@@ -115,6 +123,23 @@ GAP_TOUCH_H = 1       # ... touching the event span widened by 1 h on each side 
 # (20 Oct 02:00)"); grid index 458 in package v002, 437 for a package without gaps at its start. Recorded per
 # cycle in the frozen events and the freeze manifest (year_start).
 YEAR_START_HOURS_ARE_GAP = True
+# DECIDED (Omri, 2026-12-08, re-review O2: "I accept the (a)+(c) recommendation"): the shared project files the
+# event code runs through, besides this module. The freeze records their sha256 (shared_files_sha256); score and
+# compare refuse when one differs. The rule: every project module this file imports (at the top or inside a
+# function), plus the two the history mask and the gap-file reader import inside wy_rotation_scoring; their own
+# further imports are not listed.
+SHARED_FILES = (
+    "src/baseline/wy_rotation_scoring.py",       # history mask, package gap timestamps, saved predictions
+    "src/baseline/validity_mask.py",             # the history rule itself (compute_history_valid)
+    "src/baseline/gap_mask_io.py",               # the package gap-file reader
+    "src/baseline/wy_rotation_runs.py",          # the package target reader
+    "src/baseline/nh_raw_space_evaluation.py",   # basin area, run sealing
+    "src/baseline/nh_seed_evaluation.py",        # result-file and package paths
+    "src/baseline/units.py",                     # mm/h -> m3/s
+    "src/baseline/wy_rotation_split.py",         # split contract, water-year windows
+    "src/baseline/wy_rotation_assessment.py",    # stage-C score reader, comparisons, bootstrap constants
+    "src/baseline/compact_selection.py",         # macro-region map (the region groups)
+)
 # Package targets are read as float64; NH stores its observed series as float32 (the 2026-10-21 lesson: a
 # cross-run observation gate needs a tolerance). Hour by hour, the result file's observations must agree with
 # the package's within this relative tolerance; the frozen events come from the package values.
@@ -452,6 +477,45 @@ def _repo_commit(root: Path) -> Optional[str]:
     except (OSError, subprocess.SubprocessError):
         return None
     return r.stdout.strip() or None
+
+
+def _own_sha256() -> str:
+    """sha256 of this module's file."""
+    return sc.sha256_file(__file__)
+
+
+def shared_files_sha256() -> dict[str, str]:
+    """sha256 of every :data:`SHARED_FILES` entry in this checkout (re-review O2 (c))."""
+    out = {}
+    for rel in SHARED_FILES:
+        path = _PROJECT_ROOT / rel
+        if not path.is_file():
+            raise WyRotationEventScoreError(f"{path}: shared scoring file not found")
+        out[rel] = sc.sha256_file(path)
+    return out
+
+
+def check_code_matches_freeze(manifest: Mapping[str, Any], step: str) -> dict[str, str]:
+    """Refuse unless this module and every shared file equal the freeze's (Omri, 2026-12-08, re-review O2 (a)
+    and (c)); returns the shared fingerprints. ``step`` names the caller in the message."""
+    own = _own_sha256()
+    if own != manifest.get("module_sha256"):
+        raise WyRotationEventScoreError(
+            f"{step}: this checkout's event-score module has sha256 {own}, but the freeze has "
+            f"{manifest.get('module_sha256')!r}: freeze and {step} must come from one version of the scoring "
+            "module; freeze again with this version")
+    frozen = manifest.get("shared_files_sha256")
+    if not isinstance(frozen, Mapping):
+        raise WyRotationEventScoreError(
+            f"{step}: the frozen manifest records no shared-file fingerprints (written before re-review O2); "
+            "freeze again with this version")
+    now = shared_files_sha256()
+    changed = sorted(r for r in set(now) | set(frozen) if now.get(r) != frozen.get(r))
+    if changed:
+        raise WyRotationEventScoreError(
+            f"{step}: shared scoring files differ from the freeze: {changed}; freeze and {step} must come from "
+            "one version of the scoring procedure; freeze again with this version")
+    return now
 
 
 def _check_sha(path: Path, expected: str, what: str) -> str:
@@ -924,7 +988,8 @@ def freeze(*, project_root, contract_path, data_dir, thresholds_path, thresholds
     small = [{k: r[k] for k in ("line", "group", "cycle", "n_events")} for r in counts if r["below_min_events"]]
     manifest = {
         "schema": "flashnh_wy_rotation_event_freeze_manifest", "schema_version": 1,
-        "event_scores_version": EVENT_SCORES_VERSION, "module_sha256": sc.sha256_file(__file__),
+        "event_scores_version": EVENT_SCORES_VERSION, "module_sha256": _own_sha256(),
+        "shared_files_sha256": shared_files_sha256(),
         "repo_commit": _repo_commit(root), "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
         "inputs": {"thresholds": {"path": str(thresholds_path), "sha256": thresholds_sha256.lower()},
                    "basin_meta": {"path": str(basin_meta), "sha256": basin_meta_sha256.lower()},
@@ -1046,6 +1111,7 @@ def score_cycle(*, cycle: int, frozen_dir, frozen_manifest_sha256: str, assessme
     stagec_sha = _check_sha(Path(assessment_scores), assessment_scores_sha256, "stage-C score file")
     frozen = load_frozen(frozen_dir, frozen_manifest_sha256)
     m = frozen["manifest"]
+    shared_sha = check_code_matches_freeze(m, "the scores")   # before any result file is read (re-review O2)
     if expected_floor_mm_h is not None and float(expected_floor_mm_h) != float(m["constants"]["floor_mm_h"]):
         raise WyRotationEventScoreError(f"the frozen floor is {m['constants']['floor_mm_h']} mm/h, not the "
                                         f"expected {expected_floor_mm_h}")
@@ -1174,7 +1240,8 @@ def score_cycle(*, cycle: int, frozen_dir, frozen_manifest_sha256: str, assessme
                                           "max_obs_rel_diff": max_rel, "per_basin": per_basin}
     record = {
         "schema": "flashnh_wy_rotation_event_scores", "schema_version": 1,
-        "event_scores_version": EVENT_SCORES_VERSION, "module_sha256": sc.sha256_file(__file__),
+        "event_scores_version": EVENT_SCORES_VERSION, "module_sha256": _own_sha256(),
+        "shared_files_sha256": shared_sha,
         "repo_commit": _repo_commit(root), "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
         "cycle": cycle, "water_year": awy, "period": PERIOD,
         "frozen_manifest_sha256": frozen["manifest_sha256"], "small_cell_gate": gate,
@@ -1557,6 +1624,7 @@ def compare(*, frozen_dir, frozen_manifest_sha256: str, score_paths: Sequence, o
             expected_floor_mm_h: Optional[float] = None) -> dict[str, Any]:
     """Pool the five cycles' counts and write the comparison (numbers only, no verdict)."""
     frozen = load_frozen(frozen_dir, frozen_manifest_sha256)
+    shared_sha = check_code_matches_freeze(frozen["manifest"], "the comparison")   # re-review O2
     fl_ = frozen["manifest"]["constants"]["floor_mm_h"]
     if expected_floor_mm_h is not None and float(expected_floor_mm_h) != float(fl_):
         raise WyRotationEventScoreError(f"the frozen floor is {fl_} mm/h, not the expected {expected_floor_mm_h}")
@@ -1579,9 +1647,9 @@ def compare(*, frozen_dir, frozen_manifest_sha256: str, score_paths: Sequence, o
             raise WyRotationEventScoreError(f"{p} was scored against another frozen manifest")
         if rec["population_sha256"] != frozen["manifest"]["population"]["sha256"]:
             raise WyRotationEventScoreError(f"{p} has another population")
-        for key in ("event_scores_version", "module_sha256"):
-            # one scoring procedure: every score file comes from the module that wrote the freeze (so the five
-            # files also agree with each other)
+        for key in ("event_scores_version", "module_sha256", "shared_files_sha256"):
+            # one scoring procedure: every score file comes from the module and shared files that wrote the
+            # freeze (so the five files also agree with each other; re-review O2)
             if rec.get(key) != frozen["manifest"].get(key):
                 raise WyRotationEventScoreError(
                     f"{p} has {key} {rec.get(key)!r}, but the freeze has {frozen['manifest'].get(key)!r}: "
@@ -1805,7 +1873,8 @@ def compare(*, frozen_dir, frozen_manifest_sha256: str, score_paths: Sequence, o
                                                                             "dropped_year_start": n_y}
     record = {
         "schema": "flashnh_wy_rotation_event_comparison", "schema_version": 1,
-        "event_scores_version": EVENT_SCORES_VERSION, "module_sha256": sc.sha256_file(__file__),
+        "event_scores_version": EVENT_SCORES_VERSION, "module_sha256": _own_sha256(),
+        "shared_files_sha256": shared_sha,
         "frozen_manifest_sha256": frozen["manifest_sha256"], "cycles": cycles,
         "score_files": {str(c): {"path": str(p), "sha256": sc.sha256_file(p)} for c, (_, p) in loaded.items()},
         "population": frozen["manifest"]["population"], "groups": {g: len(m) for g, m in groups.items()},

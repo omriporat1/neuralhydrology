@@ -1515,7 +1515,9 @@ def test_compare_states_the_evaluated_observed_events_per_model(compared):
 
 def test_compare_refuses_score_files_from_another_module_version(world, frozen, scored, tmp_path):
     paths = [scored[k]["path"] for k in range(1, 6)]
-    for key, bad in (("module_sha256", "3" * 64), ("event_scores_version", "wy_rotation_event_scores_v000")):
+    bad_shared = dict(frozen["manifest"]["shared_files_sha256"], **{ev.SHARED_FILES[0]: "3" * 64})
+    for key, bad in (("module_sha256", "3" * 64), ("event_scores_version", "wy_rotation_event_scores_v000"),
+                     ("shared_files_sha256", bad_shared)):
         rec = json.loads(Path(paths[2]).read_text(encoding="utf-8"))
         assert rec[key] == frozen["manifest"][key]
         rec[key] = bad
@@ -1526,6 +1528,79 @@ def test_compare_refuses_score_files_from_another_module_version(world, frozen, 
             ev.compare(frozen_dir=frozen["dir"], frozen_manifest_sha256=frozen["manifest_sha256"],
                        score_paths=paths[:2] + [alt] + paths[3:], out_dir=out)
         assert not out.exists()
+
+
+def test_freeze_and_scores_record_the_shared_file_fingerprints(frozen, scored, compared):
+    """Re-review O2 (c), Omri 2026-12-08: the freeze records the sha256 of the shared files the event code runs
+    through; every score file and the comparison carry the same values."""
+    want = {rel: _sha(ev._PROJECT_ROOT / rel) for rel in ev.SHARED_FILES}
+    assert frozen["manifest"]["shared_files_sha256"] == want
+    assert frozen["manifest"]["module_sha256"] == _sha(Path(ev.__file__))
+    for k in range(1, 6):
+        assert json.loads(Path(scored[k]["path"]).read_text())["shared_files_sha256"] == want
+    assert compared["record"]["shared_files_sha256"] == want
+
+
+def test_shared_files_cover_every_project_module_the_event_code_imports():
+    """The list's rule: every project module the event module imports (at the top or inside a function, as
+    compact_selection), plus validity_mask and gap_mask_io, which
+    the history mask and the gap-file reader import inside wy_rotation_scoring."""
+    import ast
+    tree = ast.parse(Path(ev.__file__).read_text(encoding="utf-8"))
+    mods = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.level == 1:
+            mods.update([node.module] if node.module else [a.name for a in node.names])
+    assert mods
+    want = {f"src/baseline/{m}.py" for m in mods} | {"src/baseline/validity_mask.py", "src/baseline/gap_mask_io.py"}
+    assert set(ev.SHARED_FILES) == want
+    assert len(ev.SHARED_FILES) == len(set(ev.SHARED_FILES))
+    sc_src = Path(sc.__file__).read_text(encoding="utf-8")
+    assert "from .validity_mask import" in sc_src and "from .gap_mask_io import" in sc_src
+
+
+@pytest.mark.parametrize("what", ["module", "shared", "unrecorded"])
+def test_score_refuses_code_that_differs_from_the_freeze_before_reading_results(world, frozen, fake_nh,
+                                                                                 monkeypatch, what):
+    """Re-review O2 (a)+(c): the score step refuses before any result file is read and writes nothing."""
+    out = world["root"] / "out" / f"s_code_{what}"
+    if what == "module":
+        monkeypatch.setattr(ev, "_own_sha256", lambda: "3" * 64)
+        match = "the scores: this checkout's event-score module"
+    elif what == "shared":
+        now = ev.shared_files_sha256()
+        monkeypatch.setattr(ev, "shared_files_sha256",
+                            lambda: dict(now, **{"src/baseline/units.py": "3" * 64}))
+        match = r"shared scoring files differ from the freeze: \['src/baseline/units.py'\]"
+    else:
+        man = dict(frozen["manifest"])
+        man.pop("shared_files_sha256")
+        with pytest.raises(ev.WyRotationEventScoreError, match="records no shared-file fingerprints"):
+            ev.check_code_matches_freeze(man, "the scores")
+        return
+    monkeypatch.setattr(ev, "period_results_path",
+                        lambda *a, **k: pytest.fail("a result file was looked up before the code check"))
+    with pytest.raises(ev.WyRotationEventScoreError, match=match):
+        _score(world, frozen, 1, out)
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("what", ["module", "shared"])
+def test_compare_refuses_when_its_own_code_differs_from_the_freeze(world, frozen, scored, monkeypatch, what):
+    """Re-review O2 (a): compare checks its own module file, and (c) the shared files, against the freeze."""
+    if what == "module":
+        monkeypatch.setattr(ev, "_own_sha256", lambda: "3" * 64)
+        match = "the comparison: this checkout's event-score module"
+    else:
+        now = ev.shared_files_sha256()
+        monkeypatch.setattr(ev, "shared_files_sha256",
+                            lambda: {r: v for r, v in now.items() if r != "src/baseline/validity_mask.py"})
+        match = "shared scoring files differ from the freeze"
+    out = world["root"] / "out" / f"compare_code_{what}"
+    with pytest.raises(ev.WyRotationEventScoreError, match=match):
+        ev.compare(frozen_dir=frozen["dir"], frozen_manifest_sha256=frozen["manifest_sha256"],
+                   score_paths=[scored[k]["path"] for k in range(1, 6)], out_dir=out)
+    assert not out.exists()
 
 
 def test_compare_a_pair_dropped_by_a_gap_for_one_model_is_not_a_common_hit(world, frozen, fake_nh, scored):
