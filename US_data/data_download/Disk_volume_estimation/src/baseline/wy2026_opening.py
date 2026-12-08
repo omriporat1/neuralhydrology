@@ -90,10 +90,14 @@ if {v["scope_id"] for v in EVALUATION_SLOTS.values()} != set(sealed.SEALED_SCOPE
     raise ImportError("evaluation slots do not cover exactly the sealed scopes")
 
 RUN_FOLDER_MANIFEST_NAME = sealed.RUN_FOLDER_MANIFEST_NAME  # the retry allow-list names it too
-# Event scores (question (f) = (b)): written once, next to (never inside) the
-# finalised opening folder, whose outputs manifest is already sealed.
+# Event scores (question (f) = (b)): written once per slot, next to (never
+# inside) the finalised opening folder, whose outputs manifest is already
+# sealed. One folder per slot, <scope>/event_scores/<slot folder>/, each with
+# its own closing record (choice 3 of 2026-12-08); each written into a
+# temporary <slot folder>.staging and moved into place at the end (choice 2).
 EVENT_SCORES_DIR = "event_scores"
 EVENT_SCORES_RECORD_NAME = "EVENT_SCORES_WRITTEN.json"
+EVENT_SCORES_TEMP_SUFFIX = ".staging"
 TRAIN_DATA = "train_data"
 SCALER_FILE = "train_data/train_data_scaler.yml"
 TRAIN_SEALING_RECEIPT = "train_data/flashnh_split_sealing_train.json"
@@ -689,6 +693,15 @@ def materialise_opening_run_folder(plan: Mapping, *, opening_contract: Mapping, 
 
 # --------------------------------------------------------------------------- event-score plug-in
 
+def event_scores_slot_dir(stage_id: str, slot: str) -> Path:
+    """The final event-score folder of one slot:
+    ``<scope>/event_scores/<slot folder>/`` (Omri 2026-12-08, sealed
+    event-score design choice 3: one folder per slot)."""
+    if slot not in EVALUATION_SLOTS:
+        raise Wy2026OpeningError(f"unknown evaluation slot {slot!r}")
+    return sealed.scope_root(stage_id, EVALUATION_SLOTS[slot]["scope_id"]) / EVENT_SCORES_DIR / SLOT_DIRS[slot]
+
+
 def event_score_inputs(manifest: Mapping, *, stage_id: str, slot: str) -> dict:
     """What the event-score job reads for one slot.
 
@@ -702,12 +715,16 @@ def event_score_inputs(manifest: Mapping, *, stage_id: str, slot: str) -> dict:
     the rest of ``must_verify`` and reads only the checksummed predictions in
     the finalised ``opening/`` folder.
 
-    It writes its outputs once only, into ``<scope>/event_scores/`` (beside
-    ``opening/``, never inside it), with a record of HEAD, the procedure
-    sha256 and every output's sha256. A failed event-score job is a technical
-    rerun on the same locked predictions, not a second opening, provided it
-    wrote no event-score output; once any output exists, the folder is never
-    written again. Each scope has its own opening (opened when ready,
+    Each slot has its own event-score folder,
+    ``<scope>/event_scores/<slot folder>/`` beside ``opening/`` (never inside
+    it), with its own closing record of HEAD, the procedure sha256 and every
+    output's sha256; each slot runs, fails and reruns on its own (Omri
+    2026-12-08, sealed event-score design choice 3). A slot's outputs are
+    written into the temporary ``<slot folder>.staging`` and moved into place
+    at the end; the job refuses if that slot's final folder exists (choice 2).
+    A failed event-score job (no final folder for its slot) is a technical
+    rerun on the same locked predictions, not a second opening; the temporary
+    folder it left is set aside, never read as output. Each scope has its own opening (opened when ready,
     independently of the other scope); the two are reported separately, never
     pooled.
 
@@ -717,8 +734,7 @@ def event_score_inputs(manifest: Mapping, *, stage_id: str, slot: str) -> dict:
     its ``package_files[<package>]`` lists every file with the sha256 hashed
     before the claim; each file is checked against it before it is read, and
     the result files' observed series against the package hour by hour."""
-    if slot not in EVALUATION_SLOTS:
-        raise Wy2026OpeningError(f"unknown evaluation slot {slot!r}")
+    out_dir = event_scores_slot_dir(stage_id, slot)  # refuses an unknown slot
     scope = EVALUATION_SLOTS[slot]["scope_id"]
     root = sealed.scope_root(stage_id, scope)
     base = root / sealed.FINAL_NAME / SLOT_DIRS[slot]
@@ -727,11 +743,16 @@ def event_score_inputs(manifest: Mapping, *, stage_id: str, slot: str) -> dict:
         "slot": slot, "scope_id": scope, "stage_id": stage_id,
         "first_call": "sealed_scope_opening.verify_scope_for_scoring",
         "runs_after": "finalise_scope_opening (separate CPU job; question (f) = (b))",
-        "event_scores_dir": (root / EVENT_SCORES_DIR).as_posix(),
-        "event_scores_record": (root / EVENT_SCORES_DIR / EVENT_SCORES_RECORD_NAME).as_posix(),
+        "event_scores_set_dir": (root / EVENT_SCORES_DIR).as_posix(),
+        "event_scores_dir": out_dir.as_posix(),
+        "event_scores_temp_dir": (out_dir.parent / f"{out_dir.name}{EVENT_SCORES_TEMP_SUFFIX}").as_posix(),
+        "event_scores_record": (out_dir / EVENT_SCORES_RECORD_NAME).as_posix(),
         "event_scores_record_fields": ["head", "procedure_sha256", "outputs_sha256"],
-        "rerun_rule": "a failed job reruns on the same locked predictions only if event_scores_dir holds no "
-                      "output file; otherwise it refuses",
+        "rerun_rule": "one folder per slot (choice 3): this slot's outputs are written into event_scores_temp_dir "
+                      "and moved into place as event_scores_dir at the end; a job refuses if this slot's "
+                      "event_scores_dir exists, so a failed job (no final folder for this slot) reruns on the "
+                      "same locked predictions, without touching another slot's folder (Omri 2026-12-08, "
+                      "choices 2 and 3)",
         "receipt": (root / sealed.RECEIPT_NAME).as_posix(),
         "thresholds_record": (root / sealed.THRESHOLDS_NAME).as_posix(),
         "thresholds_table": (root / sealed.THRESHOLDS_TABLE_NAME).as_posix(),
@@ -744,12 +765,18 @@ def event_score_inputs(manifest: Mapping, *, stage_id: str, slot: str) -> dict:
                         "eligibility table sha256 equals the outputs manifest",
                         "every package file read: its sha256 equals the receipt's package_files entry "
                         "(before it is read); the result files' observed series equal the package's, hour by hour",
-                        "event_scores_dir holds no output file before writing; outputs written once, "
-                        "with the record (HEAD, procedure sha256, output sha256s)"],
+                        "the package's gap-hour file masks/gap_timestamps.json: its sha256 equals the receipt's "
+                        "package_files[<package>]['package_level_files'] entry before it is read",
+                        "this slot's event_scores_dir does not exist before writing; outputs written into "
+                        "event_scores_temp_dir with this slot's record (HEAD, procedure sha256, output sha256s), "
+                        "then moved into place as event_scores_dir; no other slot's folder is read or written"],
         "manifest_sha256": manifest["checksum_sha256"],
         "package_files": {"receipt": (root / sealed.RECEIPT_NAME).as_posix(),
                           "package": f"receipt['slot_packages'][{slot!r}]",
                           "files": "receipt['package_files'][<package>]['files']: basin -> relative_path, sha256",
+                          "package_level_files": "receipt['package_files'][<package>]['package_level_files']: "
+                                                 "relative_path -> sha256 (the gap-hour file "
+                                                 "masks/gap_timestamps.json)",
                           "package_dir": "receipt['package_dirs'][<package>]"},
         "predictions": [{"evaluation_id": r["evaluation_id"], "roles": r["roles"],
                          "path": (base / "runs" / runs[(r["cycle"], r["run_id"])] / "test"

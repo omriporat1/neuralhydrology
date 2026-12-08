@@ -87,6 +87,7 @@ import re
 import socket
 import subprocess
 import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Mapping, Optional, Sequence
@@ -798,6 +799,10 @@ def claim_scope_opening(*, stage_id: str, scope_id: str, approval_path, scope_co
             if not files or any(not _HEX64.match(str(f.get("sha256", ""))) or not f.get("relative_path")
                                 for f in files.values()):
                 raise SealedScopeOpeningError(f"package {name}: no files, or a file without a sha256 and path")
+            level = entry.get("package_level_files", {})
+            if not isinstance(level, Mapping) or any(not _HEX64.match(str(v)) or not k for k, v in level.items()):
+                raise SealedScopeOpeningError(f"package {name}: package_level_files must map a relative path to a "
+                                              "sha256")
     if slot_packages is not None and set(slot_packages.values()) - set(packages):
         raise SealedScopeOpeningError(f"slot packages {dict(slot_packages)} name a package not given")
     dirs = {}
@@ -890,7 +895,9 @@ def claim_scope_opening(*, stage_id: str, scope_id: str, approval_path, scope_co
     if package_files is not None:
         receipt["package_files"] = {n: {"manifest_sha256": e["manifest_sha256"],
                                          "files": {b: {"relative_path": f["relative_path"], "sha256": f["sha256"]}
-                                                   for b, f in sorted(e["files"].items())}}
+                                                   for b, f in sorted(e["files"].items())},
+                                         **({"package_level_files": dict(sorted(e["package_level_files"].items()))}
+                                            if e.get("package_level_files") else {})}
                                     for n, e in sorted(package_files.items())}
     if slot_packages is not None:
         receipt["slot_packages"] = dict(sorted(slot_packages.items()))
@@ -1136,19 +1143,38 @@ def verify_scope_for_scoring(stage_id: str, scope_id: str, *, scoring_procedure:
               "procedure_sha256": proc["checksum_sha256"], "receipt_sha256": sha256_path(receipt_path),
               "thresholds_sha256": sha256_path(tpath), "rescore": marker is not None,
               "head": checkout["head"], "dirty_tracked_files": checkout["dirty_tracked_files"],
-              "host": socket.gethostname(), "pid": os.getpid(), "verified_at_utc": stamp}
+              "host": socket.gethostname(), "pid": os.getpid(),
+              "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
+              "slurm_array_task_id": os.environ.get("SLURM_ARRAY_TASK_ID"), "verified_at_utc": stamp}
     rec_dir = root / SCORING_RECORDS_DIR
     rec_dir.mkdir(exist_ok=True)
-    n = len(list(rec_dir.glob("*.json")))
-    _exclusive_write(rec_dir / f"{n + 1:04d}_{stamp.replace(':', '')}_{os.getpid()}.json", record,
-                     "scoring record")
+    # Review 2026-12-08, item O3: array tasks verify at the same moment on
+    # different hosts, so the name carries host, Slurm job and array task and
+    # pid, never a count of the files already there; order comes from the
+    # recorded time (scoring_records).
+    _exclusive_write(rec_dir / scoring_record_name(record), record, "scoring record")
     return record
 
 
+def scoring_record_name(record: Mapping) -> str:
+    """File name of one scoring record: time, host, Slurm job id, array task
+    id ('-' when absent), pid and a random token (one process may verify
+    twice within the recorded second), so two calls never pick the same name."""
+    def part(v) -> str:
+        return re.sub(r"[^A-Za-z0-9.-]+", "-", str(v)) if v not in (None, "") else "-"
+    return (f"{str(record['verified_at_utc']).replace(':', '')}_{part(record.get('host'))}_"
+            f"{part(record.get('slurm_job_id'))}_{part(record.get('slurm_array_task_id'))}_{record['pid']}_"
+            f"{uuid.uuid4().hex[:8]}.json")
+
+
 def scoring_records(stage_id: str, scope_id: str) -> list[dict]:
-    """The scoring records of one scope, oldest first."""
+    """The scoring records of one scope, oldest first (by the recorded time,
+    then file name; the name is never a sequence number)."""
     rec_dir = scope_root(stage_id, scope_id) / SCORING_RECORDS_DIR
-    return [_read_json(p, "scoring record") for p in sorted(rec_dir.glob("*.json"))] if rec_dir.is_dir() else []
+    if not rec_dir.is_dir():
+        return []
+    recs = [(p.name, _read_json(p, "scoring record")) for p in rec_dir.glob("*.json")]
+    return [r for _, r in sorted(recs, key=lambda nr: (str(nr[1].get("verified_at_utc")), nr[0]))]
 
 
 def _rename_folder(src: Path, dst: Path, *, attempts: int = 5) -> None:

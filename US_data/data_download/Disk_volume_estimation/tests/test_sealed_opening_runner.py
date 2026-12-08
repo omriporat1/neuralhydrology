@@ -10,7 +10,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import pickle
+import shutil
+import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -33,7 +36,7 @@ PROJECT_ROOT = TESTS.parent
 for p in (TESTS, PROJECT_ROOT / "scripts"):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
-from test_wy2026_opening import Opening, _make_source_run, make_inputs  # noqa: E402
+from test_wy2026_opening import Opening, _git, _make_source_run, make_inputs  # noqa: E402
 
 import sealed_opening_readiness as readiness  # noqa: E402
 import sealed_opening_run as cli  # noqa: E402
@@ -74,9 +77,14 @@ class Claimed(Opening):
             (ts / f"{b}.nc").write_bytes(data)
             entries.append({"basin_id": b, "relative_path": f"time_series/{b}.nc",
                             "sha256": hashlib.sha256(data).hexdigest(), "size_bytes": len(data)})
+        gap = self.v003 / "masks" / "gap_timestamps.json"  # the package's gap-hour file (review O2)
+        gap.parent.mkdir()
+        gap.write_text(json.dumps({"synthetic": []}), encoding="utf-8")
         mpath = self.v003 / runner.PACKAGE_MANIFEST_REL
         mpath.parent.mkdir()
-        mpath.write_text(json.dumps({"per_basin_time_series": entries}), encoding="utf-8")
+        mpath.write_text(json.dumps({"per_basin_time_series": entries, "gap_timestamp_artifact": {
+            "relative_path": "masks/gap_timestamps.json", "sha256": hashlib.sha256(gap.read_bytes()).hexdigest(),
+            "count": 0}}), encoding="utf-8")
         self.packages = {"wy2026_package": hashlib.sha256(mpath.read_bytes()).hexdigest()}
         self.package_dirs = {"wy2026_package": str(self.v003)}
 
@@ -92,6 +100,17 @@ class Claimed(Opening):
                     job_id="1", project_root=PROJECT_ROOT)
         args.update(kw)
         return runner.step_claim(**args)
+
+    def commit_ledger(self, line=None):
+        """The ledger commit after the claim: append this receipt's line (or
+        ``line``) to the tracked ledger and commit it, alone."""
+        if line is None:
+            sealed.append_ledger_entry(sealed.scope_root(STAGE, WY) / sealed.RECEIPT_NAME)
+        else:
+            with open(self.repo / sealed.LEDGER_REL, "a", encoding="utf-8", newline="\n") as f:
+                f.write(line + "\n")
+        _git(self.repo, "add", sealed.LEDGER_REL)
+        _git(self.repo, "commit", "-q", "-m", "ledger")
 
     def run_dir(self, run, slot="dev_wy2026"):
         return sealed.scope_staging_dir(STAGE, WY) / w.SLOT_DIRS[slot] / "runs" / w.run_folder_name(run)
@@ -135,19 +154,47 @@ def test_point_a_refuses_finalised_or_rescore_pending(proj, marker, match):
 def test_event_score_seam_refuses_in_every_state(proj):
     root = sealed.scope_root(STAGE, WY)
     root.mkdir(parents=True)
+    step = lambda: runner.run_event_scores_step(stage_id=STAGE, scope_id=WY, slot="dev_wy2026")  # noqa: E731
     with pytest.raises(runner.SealedOpeningRunnerError, match="not finalised"):
-        runner.run_event_scores_step(stage_id=STAGE, scope_id=WY)
+        step()
     (root / sealed.FINAL_NAME).mkdir()
     with pytest.raises(runner.SealedOpeningRunnerError, match="not built"):
-        runner.run_event_scores_step(stage_id=STAGE, scope_id=WY)
+        step()
     (root / sealed.RESCORE_NAME).write_text("{}")
     with pytest.raises(runner.SealedOpeningRunnerError, match="re-score marker"):
-        runner.run_event_scores_step(stage_id=STAGE, scope_id=WY)
+        step()
+
+
+def test_event_score_seam_is_one_folder_per_slot(proj):
+    """Choice 3 (Omri 2026-12-08): each slot has its own event-score folder and
+    is refused only when its own final folder exists."""
+    ho = w.HOLDOUT_SCOPE_ID
+    root = sealed.scope_root(STAGE, ho)
+    (root / sealed.FINAL_NAME).mkdir(parents=True)
+    with pytest.raises(runner.SealedOpeningRunnerError, match="does not belong to scope"):
+        runner.run_event_scores_step(stage_id=STAGE, scope_id=ho, slot="dev_wy2026")
+    dirs = {s: w.event_scores_slot_dir(STAGE, s) for s in runner.scope_slots(ho)}
+    assert len(dirs) == 2 and len(set(dirs.values())) == 2
+    assert all(d.parent == root / w.EVENT_SCORES_DIR for d in dirs.values())
+    done, other = sorted(dirs)
+    dirs[done].mkdir(parents=True)  # this slot's event scores are written; the other's are not
+    with pytest.raises(runner.SealedOpeningRunnerError, match="already written"):
+        runner.run_event_scores_step(stage_id=STAGE, scope_id=ho, slot=done)
+    (dirs[done].parent / f"{dirs[other].name}{w.EVENT_SCORES_TEMP_SUFFIX}").mkdir()  # a failed attempt's leftover
+    with pytest.raises(runner.SealedOpeningRunnerError, match="not built"):  # the other slot still goes ahead
+        runner.run_event_scores_step(stage_id=STAGE, scope_id=ho, slot=other)
+    m = runner.load_manifest(COMMITTED_MANIFEST)
+    specs = {s: w.event_score_inputs(m, stage_id=STAGE, slot=s) for s in dirs}
+    assert {s: sp["event_scores_dir"] for s, sp in specs.items()} == {s: d.as_posix() for s, d in dirs.items()}
+    assert len({sp["event_scores_record"] for sp in specs.values()}) == 2
+    assert all("choice 3" in sp["rerun_rule"] for sp in specs.values())
 
 
 def test_cli_event_scores_refuses_with_exit_2(proj, capsys):
-    assert cli.main(["event-scores", "--stage-id", STAGE, "--scope", WY]) == 2
+    assert cli.main(["event-scores", "--stage-id", STAGE, "--scope", WY, "--slot", "dev_wy2026"]) == 2
     assert capsys.readouterr().out.startswith("REFUSE:")
+    with pytest.raises(SystemExit):  # the slot is required: one job per slot
+        cli.main(["event-scores", "--stage-id", STAGE, "--scope", WY])
 
 
 # ----------------------------------------------------------------------------- manifest facts
@@ -201,6 +248,9 @@ def test_claim_end_to_end_materialises_every_run(C):
     b = C.population[0]
     assert pf["files"][b] == {"relative_path": f"time_series/{b}.nc",
                               "sha256": hashlib.sha256((C.v003 / "time_series" / f"{b}.nc").read_bytes()).hexdigest()}
+    # review O2: the gap-hour file the event scores read is in the receipt too
+    assert pf["package_level_files"] == {
+        "masks/gap_timestamps.json": hashlib.sha256((C.v003 / "masks" / "gap_timestamps.json").read_bytes()).hexdigest()}
     with pytest.raises(sealed.SealedScopeOpeningError):  # claimed once
         C.step_claim(approval_path=C.approval(WY))
 
@@ -223,7 +273,9 @@ def _alter(C, b, data=b"edited"):
 
 @pytest.mark.parametrize("case,match", [
     ("identity", "approval names"), ("unread", "no slot reads them"), ("edited", "sha256 differs"),
-    ("missing", "no NetCDF"), ("unlisted", "not in the package manifest"), ("no_manifest", "no package manifest")])
+    ("missing", "no NetCDF"), ("unlisted", "not in the package manifest"), ("no_manifest", "no package manifest"),
+    ("gap_edited", "gap_timestamps.json sha256 differs"), ("gap_missing", "no gap-hour file at"),
+    ("gap_unnamed", "names no gap-hour file")])
 def test_claim_refuses_package_files_before_claiming(C, case, match):
     b = C.population[5]
     kw = {}
@@ -244,6 +296,16 @@ def test_claim_refuses_package_files_before_claiming(C, case, match):
         pk["wy2026_package"]["sha256"] = hashlib.sha256(mpath.read_bytes()).hexdigest()
     elif case == "no_manifest":
         (C.v003 / runner.PACKAGE_MANIFEST_REL).unlink()
+    elif case == "gap_edited":
+        (C.v003 / "masks" / "gap_timestamps.json").write_text("{}")
+    elif case == "gap_missing":
+        (C.v003 / "masks" / "gap_timestamps.json").unlink()
+    elif case == "gap_unnamed":
+        mpath = C.v003 / runner.PACKAGE_MANIFEST_REL
+        m = json.loads(mpath.read_text())
+        del m["gap_timestamp_artifact"]
+        mpath.write_text(json.dumps(m))
+        pk["wy2026_package"]["sha256"] = hashlib.sha256(mpath.read_bytes()).hexdigest()
     kw["packages"] = pk
     with pytest.raises(runner.SealedOpeningRunnerError, match=match):
         C.step_claim(**kw)
@@ -260,7 +322,10 @@ def test_receipt_refuses_inconsistent_package_files(C):
             ({"other": {"manifest_sha256": sha, "files": {"x": good}}}, None, "package files are given for"),
             ({"wy2026_package": {"manifest_sha256": "f" * 64, "files": {"x": good}}}, None, "file identities"),
             ({"wy2026_package": {"manifest_sha256": sha, "files": {"x": {"relative_path": "a"}}}}, None, "sha256"),
-            (None, {"dev_wy2026": "other"}, "name a package not given")]:
+            (None, {"dev_wy2026": "other"}, "name a package not given"),
+            ({"wy2026_package": {"manifest_sha256": sha, "files": {"x": good},
+                                 "package_level_files": {"masks/gap_timestamps.json": "nope"}}}, None,
+             "package_level_files")]:
         with pytest.raises(sealed.SealedScopeOpeningError, match=match):
             sealed.claim_scope_opening(**base, package_files=files, slot_packages=slots)
     assert not (sealed.scope_root(STAGE, WY) / sealed.RECEIPT_NAME).exists()
@@ -272,6 +337,12 @@ def test_event_score_inputs_name_the_package_files_in_the_receipt():
     assert spec["package_files"]["receipt"] == spec["receipt"]
     assert "slot_packages" in spec["package_files"]["package"] and "dev_wy2026" in spec["package_files"]["package"]
     assert any("package_files" in item and "hour by hour" in item for item in spec["must_verify"])
+    # review O2: the gap-hour file; choice 2 (Omri 2026-12-08): a temporary folder moved into place at the end
+    assert "package_level_files" in spec["package_files"]
+    assert any("gap_timestamps.json" in item and "package_level_files" in item for item in spec["must_verify"])
+    assert "moved into place" in spec["rerun_rule"] and "exists" in spec["rerun_rule"]
+    assert any("does not exist before writing" in item for item in spec["must_verify"])
+    assert not any("holds no output file" in item for item in spec["must_verify"])
 
 
 # ----------------------------------------------------------------------------- step 2: the run-folder check
@@ -383,6 +454,7 @@ def test_cycle_and_finalise_refuse_out_of_order(C):
     with pytest.raises(sealed.SealedScopeOpeningError):  # not claimed
         runner.step_cycle(stage_id=STAGE, scope_id=WY, cycle=1, manifest=C.manifest, scoring_procedure=C.procedure)
     C.step_claim()
+    C.commit_ledger()
     other = dict(C.manifest, checksum_sha256="f" * 64)
     with pytest.raises(runner.SealedOpeningRunnerError, match="not the one the receipt names"):
         runner.step_cycle(stage_id=STAGE, scope_id=WY, cycle=1, manifest=other, scoring_procedure=C.procedure)
@@ -396,6 +468,140 @@ def test_cycle_and_finalise_refuse_out_of_order(C):
     (scores / f"c1{wa.STAGING_SUFFIX}").mkdir()
     with pytest.raises(runner.SealedOpeningRunnerError, match="unfinished score folders"):
         runner.step_finalise(stage_id=STAGE, scope_id=WY, manifest=C.manifest, scoring_procedure=C.procedure)
+
+
+# ----------------------------------------------------------------------------- review 2026-12-08: M1, M2, O3, O4
+
+def _finalise(C):
+    return runner.step_finalise(stage_id=STAGE, scope_id=WY, manifest=C.manifest, scoring_procedure=C.procedure)
+
+
+def _cycle(C, factory, cycle=1):
+    return runner.step_cycle(stage_id=STAGE, scope_id=WY, cycle=cycle, manifest=C.manifest,
+                             scoring_procedure=C.procedure, tester_factory=factory, project_root=PROJECT_ROOT)
+
+
+def test_m1_head_must_be_the_claim_commit_plus_the_ledger_commit(C):
+    out = C.step_claim()
+    receipt = out["receipt"]
+    # no ledger commit yet: HEAD is the claim commit, but the ledger does not hold the line
+    for step in (_finalise, lambda c: _cycle(c, None)):
+        with pytest.raises(runner.SealedOpeningRunnerError, match="does not hold this receipt's line"):
+            step(C)
+    # a ledger commit holding another line refuses too
+    C.commit_ledger(out["ledger_line"].replace(receipt["claimed_at_utc"], "2000-01-01T00:00:00Z"))
+    with pytest.raises(runner.SealedOpeningRunnerError, match="does not hold this receipt's line"):
+        runner.check_head_is_claim_plus_ledger(receipt)
+    _git(C.repo, "reset", "-q", "--hard", receipt["expected_commit"])  # the temporary repository only
+    C.commit_ledger()
+    got = runner.check_head_is_claim_plus_ledger(receipt)
+    assert got["changed"] == [sealed.LEDGER_REL] and got["claim_commit"] == C.head
+    with pytest.raises(runner.SealedOpeningRunnerError, match="cycle score files missing"):  # past the check
+        _finalise(C)
+    # any other committed change after the claim refuses, even a document
+    (C.repo / "docs" / "note.md").write_text("a note\n")
+    _git(C.repo, "add", "docs/note.md")
+    _git(C.repo, "commit", "-q", "-m", "a note")
+    for step in (_finalise, lambda c: _cycle(c, None)):
+        with pytest.raises(runner.SealedOpeningRunnerError, match=r"1 file\(s\) other than the ledger.*docs/note.md"):
+            step(C)
+
+
+def test_m2_cycle_refuses_an_unfinished_claim_before_any_evaluation(C, monkeypatch):
+    freeze = sealed.freeze_scope_thresholds
+    monkeypatch.setattr(sealed, "freeze_scope_thresholds", lambda *a, **k: {})  # a claim that stopped early
+    C.step_claim()
+    monkeypatch.setattr(sealed, "freeze_scope_thresholds", freeze)
+    C.commit_ledger()
+    calls = []
+
+    def factory(d):
+        calls.append(d)
+        return FakeTester(d)
+
+    root = sealed.scope_root(STAGE, WY)
+    with pytest.raises(runner.SealedOpeningRunnerError, match="thresholds were never frozen"):
+        _cycle(C, factory)
+    freeze(STAGE, WY, table_path=C.threshold_table, basin_ids=C.population)
+    other = next(r for r in C.runs if r["cycle"] == 2)
+    (C.run_dir(other) / "config.yml").unlink()  # a run folder of another cycle the claim did not finish
+    with pytest.raises(runner.SealedOpeningRunnerError, match="claim step did not finish.*no config.yml"):
+        _cycle(C, factory)
+    assert calls == [] and not list(root.rglob("*_results.p")) and sealed.scoring_records(STAGE, WY) == []
+
+
+def test_m2_cycle_checks_every_run_folder_before_evaluating(C, monkeypatch):
+    C.step_claim()
+    C.commit_ledger()
+    runs = [r for r in C.runs if r["cycle"] == 1]
+    checked, calls = [], []
+
+    def check(run_dir, *, run, **kw):
+        checked.append(run["run_id"])
+        if run["run_id"] == runs[-1]["run_id"]:
+            raise runner.SealedOpeningRunnerError("synthetic refusal of the last run folder")
+        return {}, object()
+
+    monkeypatch.setattr(runner, "check_run_folder_for_evaluation", check)
+    with pytest.raises(runner.SealedOpeningRunnerError, match="synthetic refusal"):
+        _cycle(C, lambda d: calls.append(d) or FakeTester(d))
+    assert checked == [r["run_id"] for r in runs] and calls == []  # nothing evaluated before every check passed
+    assert sealed.scoring_records(STAGE, WY) == []
+
+
+def test_o3_scoring_record_names_are_unique_and_order_is_by_time(proj, monkeypatch):
+    rec = {"verified_at_utc": "2026-12-14T09:00:00Z", "host": "moriah gpu/01", "pid": 7,
+           "slurm_job_id": "4711", "slurm_array_task_id": "3"}
+    a, b = sealed.scoring_record_name(rec), sealed.scoring_record_name(rec)
+    assert a != b and a.startswith("2026-12-14T090000Z_moriah-gpu-01_4711_3_7_") and a.endswith(".json")
+    assert sealed.scoring_record_name(dict(rec, slurm_job_id=None, slurm_array_task_id="")).startswith(
+        "2026-12-14T090000Z_moriah-gpu-01_-_-_7_")
+    rec_dir = sealed.scope_root(STAGE, WY) / sealed.SCORING_RECORDS_DIR
+    rec_dir.mkdir(parents=True)
+    # file-name order is the reverse of time order: the records come back by time
+    (rec_dir / "a.json").write_text(json.dumps({"verified_at_utc": "2026-12-14T09:00:05Z", "n": 2}))
+    (rec_dir / "b.json").write_text(json.dumps({"verified_at_utc": "2026-12-14T09:00:01Z", "n": 1}))
+    assert [r["n"] for r in sealed.scoring_records(STAGE, WY)] == [1, 2]
+
+
+def _git_bash():
+    """Git for Windows' bash (or bash on a POSIX host); None if there is none.
+    The Windows System32 bash is WSL, which cannot see this environment."""
+    if os.name != "nt":
+        return shutil.which("bash")
+    found = shutil.which("bash")
+    if found and "system32" not in found.lower():
+        return found
+    git = shutil.which("git")
+    if git is None:
+        return None
+    for top in Path(git).resolve().parents[:3]:  # git.exe in <Git>/cmd, <Git>/bin or <Git>/mingw64/bin
+        for cand in (top / "bin" / "bash.exe", top / "usr" / "bin" / "bash.exe"):
+            if cand.is_file():
+                return str(cand)
+    return None
+
+
+@pytest.mark.parametrize("name,value", [("MANIFEST", "a,b.json"), ("PROCEDURE", "p*.json"),
+                                        ("CLAIM_ARGS", "--approval a?.json")])
+def test_o4_submit_refuses_commas_and_glob_characters(name, value):
+    bash = _git_bash()
+    if bash is None:
+        pytest.skip("no Git bash on this host")
+    env = dict(os.environ, PHASE="claim", STAGE_ID="stage1", SCOPE="wy2026_development", MANIFEST="m.json",
+               PROCEDURE="p.json", EXPECTED_COMMIT="a" * 40, CLAIM_ARGS="--approval a.json")
+    env[name] = value
+    out = subprocess.run([bash, "scripts/sealed_opening_submit.sh"], cwd=PROJECT_ROOT, env=env,
+                         capture_output=True, text=True, timeout=60)
+    assert out.returncode == 2 and f"REFUSE: {name} holds a comma, * or ?" in out.stdout
+
+
+def test_o5_submit_labels_its_sha_lines_as_a_log_only():
+    text = (PROJECT_ROOT / "scripts" / "sealed_opening_submit.sh").read_text(encoding="utf-8")
+    label = text.index("log line only; each step checks the procedure's files itself")
+    assert label < text.index("sha256sum scripts/sealed_opening.sbatch")
+    sbatch = (PROJECT_ROOT / "scripts" / "sealed_opening.sbatch").read_text(encoding="utf-8")
+    assert sbatch.index("set -f") < sbatch.index("RUN+=(${CLAIM_ARGS}") < sbatch.index("set +f")
 
 
 # ----------------------------------------------------------------------------- hour scores: small pieces

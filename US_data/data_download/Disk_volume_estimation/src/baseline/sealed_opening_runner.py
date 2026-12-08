@@ -11,17 +11,20 @@ one before it is done:
    freeze the threshold table; materialise every run folder of the scope's
    evaluation slots inside the claimed staging folder. Returns the ledger
    line, which is added locally with ``append_ledger_entry`` and committed.
-2. :func:`step_cycle` (one GPU array task per cycle): per slot, check each
-   run folder (re-check point b: the config NH loads is ``<run_dir>/config.yml``
-   and names that same folder as its run_dir), evaluate the listed epochs on
-   NH's ``test`` period, check the loader's sealing receipts, then
+2. :func:`step_cycle` (one GPU array task per cycle): HEAD is the claim
+   commit plus the ledger commit (:func:`check_head_is_claim_plus_ledger`);
+   the claim finished (:func:`check_claim_complete`); then a first pass checks
+   every slot's run folders of the cycle (re-check point b: the config NH
+   loads is ``<run_dir>/config.yml`` and names that same folder as its
+   run_dir) and a second pass evaluates the listed epochs on NH's ``test``
+   period and checks the loader's sealing receipts; then
    ``verify_scope_for_scoring`` (the scoring record) and the hour-based scores
    of :mod:`sealed_opening_hour_scores`.
-3. :func:`step_finalise` (CPU job after the array): every cycle scored per
-   slot; verify again; the per-slot comparison
+3. :func:`step_finalise` (CPU job after the array): HEAD is the claim commit
+   plus the ledger commit; every cycle scored per slot; verify again; the per-slot comparison
    (``wy_rotation_assessment.compare_assessment``) and its variance sidecar;
    hash every staging file; ``finalise_scope_opening`` (staging -> opening/).
-4. :func:`run_event_scores_step` (separate CPU job, later): a seam only. It
+4. :func:`run_event_scores_step` (separate CPU job per slot, later): a seam only. It
    checks the scope is finalised and no re-score is pending, then refuses:
    the event-score step on a sealed set awaits Omri's decision.
 
@@ -127,6 +130,77 @@ def _check_launch(stage_id: str, scope_id: str, manifest: Mapping, procedure: Ma
     return receipt
 
 
+def check_head_is_claim_plus_ledger(receipt: Mapping) -> dict:
+    """Review 2026-12-08, must-fix M1: the code that evaluates and scores is
+    the code the claim ran on. Refuses unless the only file changed from the
+    receipt's ``expected_commit`` (HEAD at the claim) to HEAD is the ledger
+    (``docs/sealed_openings_ledger.tsv``), or nothing changed, and the ledger
+    at HEAD holds this receipt's line. Repository-wide (the NH library lives
+    at the repository root, outside this project). Any other commit between
+    the claim and the ledger commit refuses, even one that touches only
+    documents (decision draft D17). Uncommitted edits are the scoring
+    record's check (``verify_scope_for_scoring``)."""
+    claimed = str(receipt.get("expected_commit") or "")
+    if not claimed:
+        raise SealedOpeningRunnerError("the receipt names no claim commit (expected_commit)")
+    head = sealed._git("rev-parse", "HEAD").strip()
+    ledger = sealed._git("rev-parse", "--show-prefix").strip() + sealed.LEDGER_REL
+    changed = sorted({ln.strip() for ln in sealed._git("diff", "--name-only", "--no-renames", claimed, head)
+                      .splitlines() if ln.strip()})
+    other = [f for f in changed if f != ledger]
+    if other:
+        raise SealedOpeningRunnerError(f"HEAD {head[:12]} differs from the claim commit {claimed[:12]} in "
+                                       f"{len(other)} file(s) other than the ledger, e.g. {other[:5]}; a claimed "
+                                       "scope is evaluated and scored on the claim's code plus the ledger commit only")
+    try:
+        text = sealed._git("show", f"{head}:{ledger}")
+    except sealed.SealedScopeOpeningError as exc:
+        raise SealedOpeningRunnerError(f"no ledger {ledger} at HEAD {head[:12]}: {exc}") from exc
+    line = sealed.ledger_line(receipt)
+    if line not in text.splitlines():
+        raise SealedOpeningRunnerError(f"the ledger at HEAD {head[:12]} does not hold this receipt's line; commit "
+                                       "the line the claim printed before evaluating")
+    return {"claim_commit": claimed, "head": head, "changed": changed}
+
+
+def check_claim_complete(stage_id: str, scope_id: str, manifest: Mapping) -> dict:
+    """Review 2026-12-08, must-fix M2: the claim step finished before anything
+    is evaluated. Refuses unless the thresholds are frozen and name this
+    receipt (the frozen table unchanged) and every run folder of every slot,
+    all cycles, holds the ``config.yml`` the claim wrote (sha256 in its
+    run-folder manifest). Writes nothing, so a refusal leaves no scoring
+    record (decision draft D18: this check stands in for a "claim complete"
+    marker file)."""
+    receipt_path, _ = sealed._receipt(stage_id, scope_id)
+    root = receipt_path.parent
+    tpath = root / sealed.THRESHOLDS_NAME
+    if not tpath.is_file():
+        raise SealedOpeningRunnerError(f"scope {scope_id}: the thresholds were never frozen; the claim step did "
+                                       "not finish")
+    trec = _load_json(tpath, "threshold record")
+    if trec.get("receipt_sha256") != sha256_path(receipt_path):
+        raise SealedOpeningRunnerError(f"scope {scope_id}: the threshold record names another receipt")
+    try:
+        sealed._check_frozen_table(root, trec)
+    except sealed.SealedScopeOpeningError as exc:
+        raise SealedOpeningRunnerError(str(exc)) from exc
+    staging = sealed.scope_staging_dir(stage_id, scope_id)
+    problems = []
+    runs = w.runs_from_manifest(manifest)
+    for slot in scope_slots(scope_id):
+        for r in runs:
+            d = staging / w.SLOT_DIRS[slot] / "runs" / w.run_folder_name(r)
+            cfg, fm = d / "config.yml", d / w.RUN_FOLDER_MANIFEST_NAME
+            if not (cfg.is_file() and fm.is_file()):
+                problems.append(f"{slot}/{d.name}: {'no config.yml' if not cfg.is_file() else 'no folder manifest'}")
+            elif _load_json(fm, "run-folder manifest").get("config_sha256") != sha256_path(cfg):
+                problems.append(f"{slot}/{d.name}: config.yml is not the one the claim wrote")
+    if problems:
+        raise SealedOpeningRunnerError(f"scope {scope_id}: the claim step did not finish: {len(problems)} run "
+                                       f"folder problem(s), e.g. {problems[:5]}")
+    return {"thresholds_sha256": sha256_path(tpath), "n_run_folders": len(runs) * len(scope_slots(scope_id))}
+
+
 def _population_ids(contract: Mapping, project_root: Path) -> list[str]:
     pop = contract["basin_population"]
     ids = w._basin_list(Path(project_root) / pop["path"])
@@ -147,8 +221,10 @@ def package_file_identities(packages: Mapping[str, Mapping[str, str]], slot_pack
     Every package named must be read by a slot. For each basin of each slot
     reading it: one NetCDF under ``time_series/``, listed once in the manifest's
     ``per_basin_time_series`` with the same relative path, and its sha256 equal
-    to the manifest's. Bytes are hashed, no value is read. Returns
-    {name: {"manifest_sha256", "files": {basin: {"relative_path", "sha256"}}}}."""
+    to the manifest's; and the package's gap-hour file
+    (:func:`_gap_file_identity`). Bytes are hashed, no value is read. Returns
+    {name: {"manifest_sha256", "files": {basin: {"relative_path", "sha256"}},
+    "package_level_files": {relative_path: sha256}}}."""
     unread = sorted(set(packages) - set(slot_packages.values()))
     if unread:
         raise SealedOpeningRunnerError(f"packages {unread} are named but no slot reads them")
@@ -191,8 +267,30 @@ def package_file_identities(packages: Mapping[str, Mapping[str, str]], slot_pack
             files[basin] = {"relative_path": rel, "sha256": sha}
         if problems:
             raise SealedOpeningRunnerError(f"package {name}: {len(problems)} file problem(s), e.g. {problems[:5]}")
-        out[name] = {"manifest_sha256": msha, "files": files}
+        out[name] = {"manifest_sha256": msha, "files": files,
+                     "package_level_files": _gap_file_identity(name, folder, mpath)}
     return out
+
+
+def _gap_file_identity(name: str, folder: Path, mpath: Path) -> dict[str, str]:
+    """Review 2026-12-08, item O2: the event scores read the package's gap-hour
+    file (``masks/gap_timestamps.json``) too, so its sha256 goes into the
+    receipt beside the per-basin files. It must be the one the package
+    manifest's ``gap_timestamp_artifact`` names, at that path with that
+    sha256. (The static attributes file is not added: the event scores read
+    it pinned by its own sha256, not from the package; decision draft D19.)"""
+    art = _load_json(mpath, f"package {name} manifest").get("gap_timestamp_artifact")
+    if not isinstance(art, Mapping) or art.get("relative_path") != sc.GAP_TIMESTAMPS_RELATIVE:
+        raise SealedOpeningRunnerError(f"package {name}: its manifest names no gap-hour file "
+                                       f"{sc.GAP_TIMESTAMPS_RELATIVE} (gap_timestamp_artifact)")
+    path = folder / sc.GAP_TIMESTAMPS_RELATIVE
+    if not path.is_file():
+        raise SealedOpeningRunnerError(f"package {name}: no gap-hour file at {path}")
+    sha = sha256_path(path)
+    if sha != art.get("sha256"):
+        raise SealedOpeningRunnerError(f"package {name}: {sc.GAP_TIMESTAMPS_RELATIVE} sha256 differs from the "
+                                       "package manifest")
+    return {sc.GAP_TIMESTAMPS_RELATIVE: sha}
 
 
 def step_claim(*, stage_id: str, scope_id: str, approval_path, manifest: Mapping, scoring_procedure: Mapping,
@@ -366,6 +464,8 @@ def step_cycle(*, stage_id: str, scope_id: str, cycle: int, manifest: Mapping, s
         raise SealedOpeningRunnerError(f"cycle {cycle} outside {CYCLES}")
     check_no_rescore_path_needed(stage_id, scope_id)
     receipt = _check_launch(stage_id, scope_id, manifest, scoring_procedure)
+    check_head_is_claim_plus_ledger(receipt)
+    check_claim_complete(stage_id, scope_id, manifest)
     contract = w.verify_opening_contract(w.build_opening_contract())
     if receipt.get("dates_contract_sha256") != contract["checksum_sha256"]:
         raise SealedOpeningRunnerError("the opening contract is not the one the receipt names")
@@ -380,18 +480,25 @@ def step_cycle(*, stage_id: str, scope_id: str, cycle: int, manifest: Mapping, s
     # The scoring files must still be the frozen ones before the opened period is read (no record yet).
     sealed.verify_scoring_procedure(scoring_procedure, check_files=True)
 
-    evaluated: dict[str, dict] = {}
+    # Pass 1 (review 2026-12-08, M2): every slot's run folders of this cycle
+    # are checked before any of them is evaluated.
+    checked: dict[str, list] = {}
     for slot in scope_slots(scope_id):
         slot_dir = staging / w.SLOT_DIRS[slot]
-        cfgs, recs = [], {}
+        checked[slot] = []
         for r in runs:
             run_dir = slot_dir / "runs" / w.run_folder_name(r)
             cfg, sealing = check_run_folder_for_evaluation(run_dir, slot=slot, stage_id=stage_id, run=r,
                                                            contract=contract, project_root=project_root)
-            cfgs.append(cfg)
-            recs[r["run_id"]] = evaluate_run_epochs(run_dir, r["epochs"], sealing=sealing,
-                                                    tester_factory=tester_factory)
-        evaluated[slot] = {"cfgs": cfgs, "records": recs, "slot_dir": slot_dir}
+            checked[slot].append((r, run_dir, cfg, sealing))
+    # Pass 2: evaluate.
+    evaluated: dict[str, dict] = {}
+    for slot in scope_slots(scope_id):
+        recs = {r["run_id"]: evaluate_run_epochs(run_dir, r["epochs"], sealing=sealing,
+                                                 tester_factory=tester_factory)
+                for r, run_dir, _cfg, sealing in checked[slot]}
+        evaluated[slot] = {"cfgs": [c for _r, _d, c, _s in checked[slot]], "records": recs,
+                           "slot_dir": staging / w.SLOT_DIRS[slot]}
 
     record = sealed.verify_scope_for_scoring(stage_id, scope_id, scoring_procedure=scoring_procedure,
                                              entry_point=ENTRY_CYCLE)
@@ -425,7 +532,8 @@ def step_finalise(*, stage_id: str, scope_id: str, manifest: Mapping, scoring_pr
     """Every cycle scored per slot; verify; the per-slot comparison and the
     variance sidecar; finalise."""
     check_no_rescore_path_needed(stage_id, scope_id)
-    _check_launch(stage_id, scope_id, manifest, scoring_procedure)
+    receipt = _check_launch(stage_id, scope_id, manifest, scoring_procedure)
+    check_head_is_claim_plus_ledger(receipt)
     staging = sealed.scope_staging_dir(stage_id, scope_id)
     paths: dict[str, list[Path]] = {}
     for slot in scope_slots(scope_id):
@@ -456,20 +564,32 @@ def step_finalise(*, stage_id: str, scope_id: str, manifest: Mapping, scoring_pr
 
 # ----------------------------------------------------------------------------- step 4: event scores (seam)
 
-def run_event_scores_step(*, stage_id: str, scope_id: str) -> None:
-    """Seam for the event scores of a finalised opening (decision draft D7).
+def run_event_scores_step(*, stage_id: str, scope_id: str, slot: str) -> None:
+    """Seam for the event scores of one slot of a finalised opening (decision
+    draft D7, D22).
 
-    Assumed, not built: a separate CPU job after finalise; its first call is
-    ``verify_scope_for_scoring(entry_point=ENTRY_EVENT_SCORES)``; it reads only
-    the checksummed predictions and the frozen threshold table of the
-    finalised ``opening/`` folder (``wy2026_opening.event_score_inputs``) and
-    writes once into ``<scope>/event_scores/`` beside it. The event-score step
-    on a sealed set is a design proposal awaiting Omri, so this refuses."""
+    Assumed, not built: a separate CPU job per slot after finalise; its first
+    call is ``verify_scope_for_scoring(entry_point=ENTRY_EVENT_SCORES)``; it
+    reads only the checksummed predictions and the frozen threshold table of
+    the finalised ``opening/`` folder (``wy2026_opening.event_score_inputs``).
+    Each slot has its own folder ``<scope>/event_scores/<slot folder>/`` with
+    its own closing record, and runs, fails and reruns on its own (Omri
+    2026-12-08, sealed event-score design choice 3). It writes into the
+    temporary ``<slot folder>.staging`` and moves it into place at the end; it
+    refuses if that slot's final folder exists (choice 2). The event-score
+    step on a sealed set is a design proposal awaiting Omri, so this refuses."""
+    if slot not in scope_slots(scope_id):
+        raise SealedOpeningRunnerError(f"slot {slot!r} does not belong to scope {scope_id!r} "
+                                       f"(its slots: {scope_slots(scope_id)})")
     root = sealed.scope_root(stage_id, scope_id)
     if not (root / sealed.FINAL_NAME).is_dir():
         raise SealedOpeningRunnerError(f"scope {scope_id} of {stage_id} is not finalised; event scores run after "
                                        "finalise")
     if (root / sealed.RESCORE_NAME).exists():
         raise SealedOpeningRunnerError(f"scope {scope_id} of {stage_id} has a pending re-score marker")
+    out_dir = w.event_scores_slot_dir(stage_id, slot)
+    if out_dir.exists():
+        raise SealedOpeningRunnerError(f"slot {slot}: event scores already written ({out_dir}); a slot's event "
+                                       "scores are written once")
     raise SealedOpeningRunnerError("the event-score step on a sealed set is not built (design proposal awaiting "
                                    "Omri's decision)")

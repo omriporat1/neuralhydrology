@@ -14,6 +14,7 @@ reviewed, pushed commit, through scripts/sealed_opening_submit.sh.
     python scripts/sealed_opening_run.py finalise --stage-id stage1 --scope wy2026_development
         --manifest <...> --scoring-procedure <...>
     python scripts/sealed_opening_run.py event-scores --stage-id stage1 --scope wy2026_development
+        --slot dev_wy2026
     (one command line each; shown split here)
 
 Prints identities, paths, counts and timings only -- never a metric value.
@@ -69,8 +70,10 @@ def build_parser() -> argparse.ArgumentParser:
     k.add_argument("--cycle", type=int, required=True, choices=list(runner.CYCLES))
     f = sub.add_parser("finalise", help="comparison per slot, then staging -> opening/ (CPU)")
     _common(f)
-    e = sub.add_parser("event-scores", help="seam only: refuses (not built)")
+    e = sub.add_parser("event-scores", help="seam only, one slot per job: refuses (not built)")
     _common(e, launch=False)
+    e.add_argument("--slot", required=True, choices=sorted(w.EVALUATION_SLOTS),
+                   help="the evaluation slot whose event scores to write (one folder per slot)")
     return ap
 
 
@@ -78,7 +81,7 @@ def main(argv=None) -> int:
     a = build_parser().parse_args(argv)
     try:
         if a.step == "event-scores":
-            runner.run_event_scores_step(stage_id=a.stage_id, scope_id=a.scope)
+            runner.run_event_scores_step(stage_id=a.stage_id, scope_id=a.scope, slot=a.slot)
             return 0  # unreachable while the seam refuses
         manifest = runner.load_manifest(a.manifest)
         proc = runner.load_scoring_procedure(a.scoring_procedure)

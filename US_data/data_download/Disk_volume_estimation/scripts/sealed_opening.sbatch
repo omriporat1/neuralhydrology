@@ -75,8 +75,11 @@ RUN=(scripts/sealed_opening_run.py "${STEP}" --stage-id "${STAGE_ID}" --scope "$
 case "${STEP}" in
     claim)
         : "${CLAIM_ARGS:?the claim --approval/--package/--slot-package/--threshold-table arguments}"
+        [[ "${CLAIM_ARGS}" != *[*?]* ]] || { echo "CLAIM_ARGS holds * or ?; refusing" >&2; exit 1; }
+        set -f  # no globbing while CLAIM_ARGS is split (review 2026-12-08, item O4)
         # shellcheck disable=SC2206  # CLAIM_ARGS holds space-free paths and names, split on purpose
-        RUN+=(${CLAIM_ARGS} --job-id "${SLURM_JOB_ID}") ;;
+        RUN+=(${CLAIM_ARGS} --job-id "${SLURM_JOB_ID}")
+        set +f ;;
     cycle) RUN+=(--cycle "${SLURM_ARRAY_TASK_ID}") ;;
 esac
 T0=$(date +%s)

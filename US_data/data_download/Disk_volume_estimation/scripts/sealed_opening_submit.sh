@@ -20,6 +20,15 @@ set -euo pipefail
 [[ "${EXPECTED_COMMIT}" =~ ^[0-9a-f]{40}$ ]] || { echo "REFUSE: EXPECTED_COMMIT is not a 40-hex commit"; exit 2; }
 [[ "${STAGE_ID}" =~ ^stage[1-3]$ ]] || { echo "REFUSE: STAGE_ID ${STAGE_ID}"; exit 2; }
 [[ "${SCOPE}" =~ ^(wy2026_development|spatial_holdout_nonca)$ ]] || { echo "REFUSE: SCOPE ${SCOPE}"; exit 2; }
+# Review 2026-12-08, item O4: sbatch --export splits on commas, and the job splits CLAIM_ARGS on spaces
+# (a * or ? there would glob); refuse those characters rather than pass a silently changed value.
+for NAME in MANIFEST PROCEDURE CLAIM_ARGS; do
+    VALUE="${!NAME-}"
+    if [[ "${VALUE}" == *[,*?]* ]]; then
+        echo "REFUSE: ${NAME} holds a comma, * or ? (sbatch --export splits on commas; the job word-splits CLAIM_ARGS)"
+        exit 2
+    fi
+done
 ROOT=/sci/labs/efratmorin/omripo/Flash-NH/repos/flash-nh/US_data/data_download/Disk_volume_estimation
 J="${ROOT}/.scratch_local/sealed_opening_jobs"
 S="${ROOT}/.scratch_local/sealed_openings/${STAGE_ID}/${SCOPE}"
@@ -41,6 +50,9 @@ if grep -q '^flashnh-sealed-open' <<<"${queued}"; then
 fi
 [ ! -e "${S}/opening" ] || { echo "REFUSE: ${S}/opening exists (finalised)"; exit 2; }
 mkdir -p "${J}/logs"
+# Review 2026-12-08, item O5: a log line only. Nothing compares these; each step checks the scoring
+# procedure's files itself (verify_scoring_procedure) and the claim/ledger commits (step_cycle, step_finalise).
+echo "sha256 of the launch files (log line only; each step checks the procedure's files itself):"
 sha256sum scripts/sealed_opening.sbatch scripts/sealed_opening_run.py src/baseline/sealed_opening_runner.py \
     src/baseline/sealed_opening_hour_scores.py src/baseline/sealed_scope_opening.py src/baseline/wy2026_opening.py
 EXPORT="ALL,EXPECTED_COMMIT=${EXPECTED_COMMIT},STAGE_ID=${STAGE_ID},SCOPE=${SCOPE},MANIFEST=${MANIFEST},PROCEDURE=${PROCEDURE}"
@@ -51,6 +63,9 @@ case "${PHASE}" in
         sbatch --export="${EXPORT},STEP=claim,CLAIM_ARGS=${CLAIM_ARGS}" scripts/sealed_opening.sbatch ;;
     evaluate)
         [ -e "${S}/SEALED_SCOPE_OPENED.json" ] || { echo "REFUSE: ${SCOPE} is not claimed in ${STAGE_ID}"; exit 2; }
+        # Review 2026-12-08, M2: the claim step finished (thresholds frozen); step_cycle checks it in full.
+        [ -e "${S}/SCOPE_THRESHOLDS_FROZEN.json" ] \
+            || { echo "REFUSE: ${SCOPE} thresholds are not frozen; the claim step did not finish"; exit 2; }
         A=$(sbatch --parsable --array=1-5 --export="${EXPORT},STEP=cycle" scripts/sealed_opening.sbatch)
         echo "cycle array ${A}"
         F=$(sbatch --parsable --dependency="afterok:${A}" --export="${EXPORT},STEP=finalise" \

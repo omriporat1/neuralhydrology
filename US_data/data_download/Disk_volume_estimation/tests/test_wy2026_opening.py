@@ -605,7 +605,10 @@ def test_event_score_inputs_list_every_evaluation_per_slot(tmp_path, slot):
     assert spec["thresholds_record"] == f"{root}/{sealed.THRESHOLDS_NAME}"
     # question (f) = (b): after finalise, outputs once, beside (never inside) the opening folder
     assert spec["runs_after"].startswith("finalise_scope_opening")
-    assert spec["event_scores_dir"] == f"{root}/{w.EVENT_SCORES_DIR}"
+    # choice 3 (Omri 2026-12-08): one folder per slot, its own record and temporary folder
+    assert spec["event_scores_set_dir"] == f"{root}/{w.EVENT_SCORES_DIR}"
+    assert spec["event_scores_dir"] == f"{root}/{w.EVENT_SCORES_DIR}/{w.SLOT_DIRS[slot]}"
+    assert spec["event_scores_temp_dir"] == spec["event_scores_dir"] + w.EVENT_SCORES_TEMP_SUFFIX
     assert spec["event_scores_record"].startswith(spec["event_scores_dir"] + "/")
     assert not spec["event_scores_dir"].startswith(f"{root}/{sealed.FINAL_NAME}/")
     assert set(spec["event_scores_record_fields"]) == {"head", "procedure_sha256", "outputs_sha256"}
