@@ -7,8 +7,11 @@ module computes numbers and writes no verdict.
 Three steps, each its own command, run in this order:
 
 ``freeze``  (observations only; no run folder or prediction is opened)
-    Reads each basin's per-basin 2-year and 5-year thresholds from a frozen CSV (sha256 checked), applies
-    the national floor, reads the assessment-year targets of every cycle from the package through the
+    Reads each basin's per-basin 2-year and 5-year thresholds from a frozen CSV (sha256 checked): either
+    the tiered, already floored ``flood_thresholds_final.csv`` of ``scripts/build_flood_thresholds.py
+    apply-floor`` (all three tiers kept; its floor must equal ``--floor-mm-h`` and is not applied again;
+    tier and flag carried to every basin row and to tier-subset groups), or the older
+    ``flood_thresholds_by_site.csv`` (standard tier only; the national floor is applied here). Reads the assessment-year targets of every cycle from the package through the
     sealed reader (NH period ``test``), admits the hours with a finite target and a valid 120 h input
     history (the inputs-only rule of eligibility table v002), converts them to m^3/s with the basin area
     from the shared rotation-run area function (``nh_raw_space_evaluation.rotation_basin_area``, the
@@ -172,7 +175,24 @@ DEFAULT_FLASHINESS_COLUMN = "rbi"
 FIGURE_COMPARISON = "C1"
 FIGURE_LINE = "q2"
 
-THRESHOLD_COLUMNS = ("STAID", "n_usable", "q2_m3s", "q5_m3s")
+THRESHOLD_COLUMNS = ("STAID", "n_usable", "q2_m3s", "q5_m3s")   # flood_thresholds_by_site.csv (older form)
+# flood_thresholds_final.csv, written by `scripts/build_flood_thresholds.py apply-floor` (decisions 2026-12-08:
+# three tiers, floor on every tier, results with and without each of the two new tiers)
+FINAL_THRESHOLD_COLUMNS = ("STAID", "tier", "has_threshold", "q_source", "n_usable", "DRAIN_SQKM", "floor_mmh",
+                           "q2_m3s_raw", "q5_m3s_raw", "q2_lifted", "q5_lifted", "q2_m3s", "q5_m3s",
+                           "flag_record_below_q2")
+THRESHOLD_FORMAT_FINAL = "final_floored_tiered"
+THRESHOLD_FORMAT_BY_SITE = "by_site_standard_only"
+TIER_STANDARD, TIER_LOWER, TIER_REGIONAL = "standard", "lower_confidence", "regional_estimate"
+TIERS = (TIER_STANDARD, TIER_LOWER, TIER_REGIONAL)
+# the build's floor is not applied again: the table's floor must equal the reader's, and the table's area must
+# equal basin_meta's (the floor in m3/s is floor * area / 3.6), both within this relative tolerance
+TABLE_FLOOR_RTOL = 1e-12
+TABLE_AREA_RTOL = 1e-9
+# tier-subset groups (final table only): every group "national" result can be read with and without each tier
+TIER_GROUPS = {"national:without_lower_confidence": (TIER_LOWER,),
+               "national:without_regional_estimate": (TIER_REGIONAL,),
+               "national:standard_only": (TIER_LOWER, TIER_REGIONAL)}
 BASIN_META_COLUMNS = ("STAID", "DRAIN_SQKM", "HUC02", "frac_snow")
 DEFAULT_SELECTION_POLICY = "config/stage1_compact_package_selection_v001.yaml"
 
@@ -195,6 +215,7 @@ EXCLUDED_NO_ROW = "no_threshold_row"
 EXCLUDED_FEW_YEARS = "fewer_than_15_usable_years"
 EXCLUDED_NONFINITE = "threshold_not_finite"
 EXCLUDED_NOT_POSITIVE = "threshold_not_positive"
+EXCLUDED_NO_THRESHOLD = "no_threshold_in_table"   # final table: has_threshold False (reason in the build's list)
 
 
 class WyRotationEventScoreError(wa.WyRotationAssessmentError):
@@ -578,14 +599,83 @@ def _package_obs(path: Path, sealing, history, area: float, grid_first: np.datet
 
 # ============================================================================ thresholds
 
+def threshold_table_format(columns) -> str:
+    """Which threshold table this is, from its columns: the tiered floored final table, the older by-site
+    table, or a refusal (an unfloored tiered table, or anything else)."""
+    cols = set(columns)
+    if set(FINAL_THRESHOLD_COLUMNS) <= cols:
+        return THRESHOLD_FORMAT_FINAL
+    marks = sorted(cols & {"tier", "has_threshold", "floor_mmh"})
+    if marks:
+        raise WyRotationEventScoreError(
+            f"threshold table has tier/floor column(s) {marks} but lacks "
+            f"{[c for c in FINAL_THRESHOLD_COLUMNS if c not in cols]}: it is not flood_thresholds_final.csv "
+            "(an unfloored flood_thresholds_tiered.csv goes through `build_flood_thresholds.py apply-floor` first)")
+    missing = [c for c in THRESHOLD_COLUMNS if c not in cols]
+    if missing:
+        raise WyRotationEventScoreError(f"threshold table lacks column(s) {missing}: neither "
+                                        "flood_thresholds_final.csv nor flood_thresholds_by_site.csv")
+    return THRESHOLD_FORMAT_BY_SITE
+
+
+def _check_final_table(thr, path, floor: float) -> float:
+    """Whole-table checks of flood_thresholds_final.csv; returns its floor (mm/h)."""
+    import pandas as pd
+
+    for c in ("has_threshold", "q2_lifted", "q5_lifted", "flag_record_below_q2"):
+        if thr[c].dtype != bool:
+            raise WyRotationEventScoreError(f"threshold file {path}: column {c!r} is not a True/False column")
+    bad_tier = sorted(set(thr["tier"].astype(str)) - set(TIERS))
+    if bad_tier:
+        raise WyRotationEventScoreError(f"threshold file {path}: unknown tier value(s) {bad_tier}")
+    fl = pd.to_numeric(thr["floor_mmh"], errors="coerce").unique()
+    if len(fl) != 1 or not (math.isfinite(float(fl[0])) and float(fl[0]) > 0):
+        raise WyRotationEventScoreError(f"threshold file {path}: floor_mmh is not one positive value: {list(fl)}")
+    table_floor = float(fl[0])
+    if not math.isclose(table_floor, floor, rel_tol=TABLE_FLOOR_RTOL, abs_tol=0.0):
+        raise WyRotationEventScoreError(
+            f"threshold file {path} was floored at {table_floor} mm/h, but floor_mm_h is {floor}: the final table "
+            "is not floored again here; pass its floor, or floor the tiered table at the intended value")
+    if thr["n_usable"].isna().any():
+        raise WyRotationEventScoreError(f"threshold file {path}: n_usable is missing on some rows")
+    has = thr["has_threshold"]
+    problems = []
+    for line in LINES:
+        q, raw = thr[f"{line}_m3s"], thr[f"{line}_m3s_raw"]
+        bad = has & ~(q.gt(0) & np.isfinite(q) & raw.ge(0) & np.isfinite(raw))
+        if bad.any():
+            problems.append(f"{line}: stations with a threshold but no finite positive value: "
+                            f"{thr.STAID[bad].tolist()[:5]}")
+        stray = ~has & (q.notna() | raw.notna() | thr[f"{line}_lifted"])
+        if stray.any():
+            problems.append(f"{line}: stations without a threshold but with a value or a lift: "
+                            f"{thr.STAID[stray].tolist()[:5]}")
+    if (~has & thr["flag_record_below_q2"]).any():
+        problems.append("flagged stations without a threshold")
+    if (thr["flag_record_below_q2"] & (thr["tier"] != TIER_REGIONAL)).any():
+        problems.append("flagged stations outside the regional_estimate tier")
+    if problems:
+        raise WyRotationEventScoreError(f"threshold file {path} refused:\n  " + "\n  ".join(problems))
+    return table_floor
+
+
 def load_thresholds(path, *, expected_sha256: str, floor_mm_h: float, basin_meta, basin_meta_sha256: str,
                     population: Sequence[str], region_map: Mapping[str, str]) -> dict[str, Any]:
-    """The frozen threshold table, one row per population basin.
+    """The frozen threshold table, one row per population basin. Two table forms (refuses any other):
 
-    T = max(q_own, floor_mm_h * DRAIN_SQKM / 3.6) per line (2026-12-03 floor rule; the area is the
-    basin_meta drainage area, the one the threshold producer uses for its mm/h columns). A basin is
-    excluded from a line when it has no row, fewer than 15 usable water years, a non-finite own flood,
-    or T <= 0. Region from HUC02 through the selection policy's macro-region map; snow = frac_snow >= 0.3."""
+    * ``flood_thresholds_final.csv`` (``build_flood_thresholds.py apply-floor``; decisions 2026-12-08): all three
+      tiers are kept. The table is already floored: its floor must equal ``floor_mm_h`` and is not applied
+      again. Per basin and line the reader verifies T = max(raw, floor_mm_h * DRAIN_SQKM / 3.6), with the
+      table's area equal to basin_meta's, so the floor in m3/s is the one this module would apply. A basin is
+      excluded from a line when it has no row or ``has_threshold`` is False. ``tier``, ``q_source`` and
+      ``flag_record_below_q2`` are carried to the row; ``{line}_floor_lifted`` is the table's lift.
+    * ``flood_thresholds_by_site.csv`` (older form, standard tier only): T = max(q_own, floor_mm_h *
+      DRAIN_SQKM / 3.6) per line (2026-12-03 floor rule; the area is the basin_meta drainage area, the one the
+      threshold producer uses for its mm/h columns). A basin is excluded from a line when it has no row, fewer
+      than 15 usable water years, a non-finite own flood, or T <= 0. ``tier``, ``q_source`` and the flag are
+      None (the table has none).
+
+    Region from HUC02 through the selection policy's macro-region map; snow = frac_snow >= 0.3."""
     import pandas as pd
 
     _check_sha(Path(path), expected_sha256, "threshold file")
@@ -593,10 +683,11 @@ def load_thresholds(path, *, expected_sha256: str, floor_mm_h: float, basin_meta
     floor = float(floor_mm_h)
     if not math.isfinite(floor) or floor < 0:
         raise WyRotationEventScoreError(f"floor_mm_h must be finite and >= 0, got {floor_mm_h!r}")
-    thr = pd.read_csv(path, dtype={"STAID": str})
-    missing_cols = [c for c in THRESHOLD_COLUMNS if c not in thr.columns]
-    if missing_cols:
-        raise WyRotationEventScoreError(f"threshold file {path} lacks column(s) {missing_cols}")
+    fmt = threshold_table_format(pd.read_csv(path, nrows=0).columns)
+    final = fmt == THRESHOLD_FORMAT_FINAL
+    # the final table is read exactly (it is checked against basin_meta); the older table as before
+    thr = (pd.read_csv(path, dtype={"STAID": str, "HUC02": str}, float_precision="round_trip") if final
+           else pd.read_csv(path, dtype={"STAID": str}))
     if thr["STAID"].duplicated().any():
         raise WyRotationEventScoreError(f"threshold file {path} has duplicate STAID rows")
     extra = sorted(set(thr["STAID"].astype(str)) - set(map(str, population)))
@@ -604,6 +695,7 @@ def load_thresholds(path, *, expected_sha256: str, floor_mm_h: float, basin_meta
         raise WyRotationEventScoreError(
             f"threshold file {path} has {len(extra)} STAID row(s) not in the development population, "
             f"e.g. {extra[:5]}")
+    table_floor = _check_final_table(thr, path, floor) if final else None
     meta = pd.read_csv(basin_meta, dtype={"STAID": str, "HUC02": str})
     missing_cols = [c for c in BASIN_META_COLUMNS if c not in meta.columns]
     if missing_cols:
@@ -627,17 +719,47 @@ def load_thresholds(path, *, expected_sha256: str, floor_mm_h: float, basin_meta
         region = macro_region_for_huc02(str(m["HUC02"]), dict(region_map))
         floor_m3s = float(runoff_mm_per_h_to_discharge_m3s(floor, area))
         row = {"STAID": b, "region": region, "snow": bool(snow >= SNOW_FRACTION_MIN), "frac_snow": snow,
-               "HUC02": str(m["HUC02"]), "DRAIN_SQKM": area, "floor_m3s": floor_m3s}
+               "HUC02": str(m["HUC02"]), "DRAIN_SQKM": area, "floor_m3s": floor_m3s,
+               "tier": None, "q_source": None, "flag_record_below_q2": None}
+        in_table = b in thr.index
         n_usable = None
-        if b in thr.index:
+        if in_table:
             nu = thr.loc[b, "n_usable"]
             n_usable = int(nu) if pd.notna(nu) else 0
         row["n_usable"] = n_usable
+        has = True
+        if final and in_table:
+            t_ = thr.loc[b]
+            has = bool(t_["has_threshold"])
+            row.update({"tier": str(t_["tier"]), "q_source": str(t_["q_source"]),
+                        "flag_record_below_q2": bool(t_["flag_record_below_q2"])})
+            if has:
+                ta = float(t_["DRAIN_SQKM"])
+                if not (math.isfinite(ta) and math.isclose(ta, area, rel_tol=TABLE_AREA_RTOL, abs_tol=0.0)):
+                    raise WyRotationEventScoreError(
+                        f"basin {b}: the threshold table's DRAIN_SQKM {ta!r} differs from basin_meta's {area!r}; "
+                        "the table's floor in m3/s would not be this module's")
         for line in LINES:
             q = None
             reason = None
-            if b not in thr.index:
+            t = None
+            lifted = False
+            if not in_table:
                 reason = EXCLUDED_NO_ROW
+            elif final:
+                if not has:
+                    reason = EXCLUDED_NO_THRESHOLD
+                else:
+                    q = float(thr.loc[b, f"{line}_m3s_raw"])
+                    t = float(thr.loc[b, f"{line}_m3s"])
+                    lifted = bool(thr.loc[b, f"{line}_lifted"])
+                    want = floor_m3s if lifted else q
+                    ok_lift = (q < floor_m3s * (1 + TABLE_AREA_RTOL)) if lifted else (
+                        q >= floor_m3s * (1 - TABLE_AREA_RTOL))
+                    if not (ok_lift and math.isclose(t, want, rel_tol=TABLE_AREA_RTOL, abs_tol=0.0)):
+                        raise WyRotationEventScoreError(
+                            f"basin {b} {line}: table threshold {t!r} (raw {q!r}, lifted {lifted}) is not "
+                            f"max(raw, floor {floor_m3s!r} m3/s): the table was not floored as this module would")
             else:
                 qv = thr.loc[b, f"{line}_m3s"]
                 q = float(qv) if pd.notna(qv) else None
@@ -645,13 +767,11 @@ def load_thresholds(path, *, expected_sha256: str, floor_mm_h: float, basin_meta
                     reason = EXCLUDED_FEW_YEARS
                 elif q is None or not math.isfinite(q):
                     reason = EXCLUDED_NONFINITE
-            t = None
-            lifted = False
-            if reason is None:
-                t = max(q, floor_m3s)
-                lifted = floor_m3s > q
-                if not (math.isfinite(t) and t > 0):
-                    reason, t = EXCLUDED_NOT_POSITIVE, None
+                if reason is None:
+                    t = max(q, floor_m3s)
+                    lifted = floor_m3s > q
+            if reason is None and not (math.isfinite(t) and t > 0):
+                reason, t, lifted = EXCLUDED_NOT_POSITIVE, None, False
             row.update({f"{line}_own_m3s": q, f"{line}_T_m3s": t, f"{line}_floor_lifted": bool(lifted),
                         f"{line}_excluded": reason})
         rows[b] = row
@@ -659,7 +779,16 @@ def load_thresholds(path, *, expected_sha256: str, floor_mm_h: float, basin_meta
                      "n_floor_lifted": sum(1 for r in rows.values() if r[f"{line}_floor_lifted"]),
                      "excluded": _count_values(r[f"{line}_excluded"] for r in rows.values()
                                                if r[f"{line}_excluded"] is not None)} for line in LINES}
-    return {"floor_mm_h": floor, "rows": rows, "counts": counts}
+    if final:
+        for line in LINES:
+            scored = [r for r in rows.values() if r[f"{line}_excluded"] is None]
+            counts[line]["n_scored_by_tier"] = {k: sum(1 for r in scored if r["tier"] == k) for k in TIERS}
+            counts[line]["n_floor_lifted_by_tier"] = {
+                k: sum(1 for r in scored if r["tier"] == k and r[f"{line}_floor_lifted"]) for k in TIERS}
+            counts[line]["n_scored_flagged"] = sum(1 for r in scored if r["flag_record_below_q2"])
+    return {"floor_mm_h": floor, "rows": rows, "counts": counts, "format": fmt, "table_floor_mm_h": table_floor,
+            "floor_applied_by": ("threshold table (build_flood_thresholds.py apply-floor); verified here, not "
+                                 "applied again") if final else "this module"}
 
 
 def load_attribute(path, *, expected_sha256: str, column: str, population: Sequence[str],
@@ -749,6 +878,12 @@ def group_members(rows: Mapping[str, Mapping], regions: Sequence[str]) -> dict[s
         groups[f"region:{r}"] = {b for b, v in rows.items() if v["region"] == r}
     groups["snow"] = {b for b, v in rows.items() if v["snow"]}
     groups["non_snow"] = {b for b, v in rows.items() if not v["snow"]}
+    # tiered final table only (rows carry a tier): the national group without each new tier and without both,
+    # so every national result can be reported with and without them (decisions 2026-12-08). A basin with no
+    # row in the table has no tier and stays in every subset (it is excluded from every line anyway).
+    if any(v.get("tier") is not None for v in rows.values()):
+        for g, drop in TIER_GROUPS.items():
+            groups[g] = {b for b, v in rows.items() if v.get("tier") not in drop}
     return groups
 
 
@@ -899,7 +1034,8 @@ def _counts_csv_bytes(rows: Sequence[Mapping]) -> bytes:
 
 
 def _thresholds_csv_bytes(rows: Mapping[str, Mapping]) -> bytes:
-    cols = ["STAID", "region", "HUC02", "snow", "frac_snow", "DRAIN_SQKM", "n_usable", "floor_m3s"]
+    cols = ["STAID", "region", "HUC02", "snow", "frac_snow", "DRAIN_SQKM", "n_usable", "floor_m3s",
+            "tier", "q_source", "flag_record_below_q2"]
     for line in LINES:
         cols += [f"{line}_own_m3s", f"{line}_T_m3s", f"{line}_floor_lifted", f"{line}_excluded"]
 
@@ -977,9 +1113,13 @@ def freeze(*, project_root, contract_path, data_dir, thresholds_path, thresholds
 
     out.mkdir(parents=True, exist_ok=True)
     outputs = {}
+    # the 15-year exclusion is this module's only for the older by-site table; the final table sets tiers
+    min_usable = MIN_USABLE_YEARS if thr["format"] == THRESHOLD_FORMAT_BY_SITE else None
     thr_record = {"schema": "flashnh_wy_rotation_event_thresholds", "schema_version": 1,
                   "event_scores_version": EVENT_SCORES_VERSION, "floor_mm_h": thr["floor_mm_h"],
-                  "min_usable_years": MIN_USABLE_YEARS, "snow_fraction_min": SNOW_FRACTION_MIN,
+                  "threshold_format": thr["format"], "table_floor_mm_h": thr["table_floor_mm_h"],
+                  "floor_applied_by": thr["floor_applied_by"],
+                  "min_usable_years": min_usable, "snow_fraction_min": SNOW_FRACTION_MIN,
                   "regions": regions, "counts": thr["counts"], "rows": thr["rows"]}
     outputs[FROZEN_THRESHOLDS_JSON] = sc._write_new(out / FROZEN_THRESHOLDS_JSON, thr_record)
     outputs[FROZEN_THRESHOLDS_CSV] = sc._write_bytes_once(out / FROZEN_THRESHOLDS_CSV,
@@ -1026,7 +1166,8 @@ def freeze(*, project_root, contract_path, data_dir, thresholds_path, thresholds
                       "gap_touch_h": GAP_TOUCH_H, "year_start_hours_are_gap": bool(year_start_hours_are_gap),
                       "obs_grid_rtol": OBS_GRID_RTOL, "match_before_gap_drop": True,
                       "min_events_per_cell": MIN_EVENTS_PER_CELL,
-                      "min_usable_years": MIN_USABLE_YEARS, "snow_fraction_min": SNOW_FRACTION_MIN,
+                      "min_usable_years": min_usable, "snow_fraction_min": SNOW_FRACTION_MIN,
+                      "threshold_format": thr["format"], "table_floor_mm_h": thr["table_floor_mm_h"],
                       "seq_length": SEQ_LENGTH, "target": sc.TARGET, "period": PERIOD, "lines": list(LINES),
                       "min_hits_timing": MIN_HITS_TIMING, "min_hits_basin_attribute": MIN_HITS_BASIN_ATTRIBUTE,
                       "min_hits_basin_attribute_cycle": MIN_HITS_BASIN_ATTRIBUTE_CYCLE,

@@ -687,6 +687,195 @@ def test_thresholds_refuse_a_staid_outside_the_population(tmp_path):
                            basin_meta_sha256=_sha(meta), population=POP, region_map=_region_map())
 
 
+# ---------------------------------------------------------------- tiered, floored threshold table (2026-12-08)
+
+def _build_script():
+    import importlib.util
+    import sys
+
+    name = "build_flood_thresholds_for_event_scores"
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / "build_flood_thresholds.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+# one station per tier plus a regional station without a threshold; at FLOOR the floor lifts basin 03's q2
+# (lower_confidence, 800 km^2) and nothing else; basin 05's record is below its regional q2, so it is flagged
+TIERED_ROWS = [
+    ("01010101", "standard", True, "at_site", 30, Q2, Q5, 100.0),
+    ("03030303", "lower_confidence", True, "at_site", 12, Q2, Q5, 60.0),
+    ("05050505", "regional_estimate", True, "regional_huc02_area_ols", 4, Q2, Q5, 3.0),
+    ("07070707", "regional_estimate", False, "none", 2, np.nan, np.nan, 1.0),
+]
+
+
+def _write_tiered(d: Path) -> Path:
+    d.mkdir(parents=True, exist_ok=True)
+    rows = []
+    for b, tier, has, src, nu, q2, q5, rmax in TIERED_ROWS:
+        a = AREAS[b]
+        rows.append({"STAID": b, "tier": tier, "has_threshold": has, "q_source": src, "n_usable": nu,
+                     "DRAIN_SQKM": a, "HUC02": HUC02[b], "area_cls": "x", "q2_m3s": q2, "q5_m3s": q5,
+                     "q2_mmh": q2 * 3.6 / a, "q5_mmh": q5 * 3.6 / a, "record_max_m3s": rmax})
+    p = d / "flood_thresholds_tiered.csv"
+    pd.DataFrame(rows).to_csv(p, index=False)
+    return p
+
+
+def _write_final(d: Path, floor: float = FLOOR) -> Path:
+    """flood_thresholds_final.csv written by the build script's own floor step."""
+    bft = _build_script()
+    tiered = _write_tiered(d / "tiered")
+    bft.apply_floor(tiered, floor, d / "final")
+    return d / "final" / bft.FINAL_NAME
+
+
+def _load_final(thr, meta, floor=FLOOR):
+    return ev.load_thresholds(thr, expected_sha256=_sha(thr), floor_mm_h=floor, basin_meta=meta,
+                              basin_meta_sha256=_sha(meta), population=POP, region_map=_region_map())
+
+
+def _read_final(thr) -> pd.DataFrame:
+    return pd.read_csv(thr, dtype={"STAID": str, "HUC02": str}, float_precision="round_trip")
+
+
+def test_final_table_keeps_every_tier_and_takes_the_floor_from_the_table(tmp_path):
+    _, meta = _write_inputs(tmp_path / "in")
+    thr = _write_final(tmp_path)
+    t = _load_final(thr, meta)
+    r = t["rows"]
+    assert t["format"] == ev.THRESHOLD_FORMAT_FINAL and t["table_floor_mm_h"] == FLOOR
+    assert "not applied again" in t["floor_applied_by"]
+    # no 15-year drop: the 12-year and 4-year stations are scored
+    assert {b: r[b]["tier"] for b in POP} == {"01010101": "standard", "03030303": "lower_confidence",
+                                             "05050505": "regional_estimate", "07070707": "regional_estimate"}
+    for b in ("01010101", "03030303", "05050505"):
+        assert r[b]["q2_excluded"] is None and r[b]["q5_excluded"] is None
+    lifted = runoff_mm_per_h_to_discharge_m3s(FLOOR, 800.0)
+    assert r["03030303"]["q2_T_m3s"] == pytest.approx(lifted, rel=1e-12) and r["03030303"]["q2_floor_lifted"]
+    assert r["03030303"]["q2_own_m3s"] == Q2 and r["03030303"]["q5_T_m3s"] == Q5
+    assert r["01010101"]["q2_T_m3s"] == Q2 and not r["01010101"]["q2_floor_lifted"]
+    assert r["05050505"]["flag_record_below_q2"] and r["05050505"]["q_source"] == "regional_huc02_area_ols"
+    assert not r["01010101"]["flag_record_below_q2"]
+    assert r["07070707"]["q2_excluded"] == ev.EXCLUDED_NO_THRESHOLD and r["07070707"]["q2_T_m3s"] is None
+    c = t["counts"]
+    # the lift count is the table's lift, not a second floor that finds nothing left to lift
+    assert c["q2"]["n_floor_lifted"] == 1 and c["q5"]["n_floor_lifted"] == 0
+    assert c["q2"]["n_floor_lifted_by_tier"] == {"standard": 0, "lower_confidence": 1, "regional_estimate": 0}
+    assert c["q2"]["n_scored_by_tier"] == {"standard": 1, "lower_confidence": 1, "regional_estimate": 1}
+    assert c["q2"]["n_scored_flagged"] == 1
+    assert c["q2"]["excluded"] == {ev.EXCLUDED_NO_THRESHOLD: 1}
+
+
+def test_final_table_refuses_a_different_floor_instead_of_flooring_again(tmp_path):
+    _, meta = _write_inputs(tmp_path / "in")
+    thr = _write_final(tmp_path)
+    with pytest.raises(ev.WyRotationEventScoreError, match="floored at 0.05 mm/h, but floor_mm_h is 0.02"):
+        _load_final(thr, meta, floor=0.02)
+
+
+def test_final_table_refuses_an_area_that_differs_from_basin_meta(tmp_path):
+    _, meta = _write_inputs(tmp_path / "in")
+    thr = _write_final(tmp_path)
+    m = pd.read_csv(meta, dtype={"STAID": str, "HUC02": str})
+    m.loc[m.STAID == "01010101", "DRAIN_SQKM"] = 121.0
+    m.to_csv(meta, index=False)
+    with pytest.raises(ev.WyRotationEventScoreError, match="basin 01010101: the threshold table's DRAIN_SQKM"):
+        _load_final(thr, meta)
+
+
+def test_final_table_refuses_a_threshold_that_is_not_max_of_raw_and_floor(tmp_path):
+    _, meta = _write_inputs(tmp_path / "in")
+    thr = _write_final(tmp_path)
+    f = _read_final(thr)
+    f.loc[f.STAID == "01010101", "q5_m3s"] = Q5 * 1.01
+    f.to_csv(thr, index=False)
+    with pytest.raises(ev.WyRotationEventScoreError, match="basin 01010101 q5: .* not floored as this module"):
+        _load_final(thr, meta)
+    f.loc[f.STAID == "01010101", "q5_m3s"] = Q5
+    f.loc[f.STAID == "01010101", "q5_lifted"] = True     # a lift on a value well above the floor
+    f.to_csv(thr, index=False)
+    with pytest.raises(ev.WyRotationEventScoreError, match="basin 01010101 q5"):
+        _load_final(thr, meta)
+
+
+def test_final_table_refuses_inconsistent_rows(tmp_path):
+    _, meta = _write_inputs(tmp_path / "in")
+    thr = _write_final(tmp_path)
+    base = _read_final(thr)
+
+    def stray_value(f):
+        f.loc[f.STAID == "07070707", "q2_m3s"] = 1.0
+
+    def unknown_tier(f):
+        f["tier"] = f["tier"].replace("standard", "gold")
+
+    def two_floors(f):
+        f["floor_mmh"] = [FLOOR, FLOOR, 0.02, FLOOR]
+
+    def not_bool(f):
+        f["has_threshold"] = f["has_threshold"].astype(int).replace(0, 2)
+
+    def flag_outside_regional(f):
+        f.loc[f.STAID == "01010101", "flag_record_below_q2"] = True
+
+    for edit, msg in ((stray_value, "without a threshold but with a value"), (unknown_tier, "unknown tier"),
+                      (two_floors, "not one positive value"), (not_bool, "not a True/False column"),
+                      (flag_outside_regional, "outside the regional_estimate tier")):
+        f = base.copy()
+        edit(f)
+        f.to_csv(thr, index=False)
+        with pytest.raises(ev.WyRotationEventScoreError, match=msg):
+            _load_final(thr, meta)
+
+
+def test_an_unfloored_tiered_table_or_an_unknown_table_is_refused(tmp_path):
+    _, meta = _write_inputs(tmp_path / "in")
+    tiered = _write_tiered(tmp_path / "t")
+    with pytest.raises(ev.WyRotationEventScoreError, match="apply-floor"):
+        _load_final(tiered, meta)
+    other = tmp_path / "other.csv"
+    pd.DataFrame({"STAID": ["01010101"], "q2": [1.0]}).to_csv(other, index=False)
+    with pytest.raises(ev.WyRotationEventScoreError, match="neither flood_thresholds_final.csv nor"):
+        _load_final(other, meta)
+
+
+def test_tier_subsets_are_groups_for_the_final_table_only(tmp_path):
+    thr_old, meta = _write_inputs(tmp_path / "in")
+    old = ev.load_thresholds(thr_old, expected_sha256=_sha(thr_old), floor_mm_h=FLOOR, basin_meta=meta,
+                             basin_meta_sha256=_sha(meta), population=POP, region_map=_region_map())
+    assert old["format"] == ev.THRESHOLD_FORMAT_BY_SITE and old["table_floor_mm_h"] is None
+    assert all(r["tier"] is None and r["flag_record_below_q2"] is None for r in old["rows"].values())
+    assert "n_scored_by_tier" not in old["counts"]["q2"]
+    assert not set(ev.TIER_GROUPS) & set(ev.group_members(old["rows"], ["southeast"]))
+    new = _load_final(_write_final(tmp_path), meta)
+    g = ev.group_members(new["rows"], ["southeast"])
+    assert g["national"] == set(POP)
+    assert g["national:without_lower_confidence"] == {"01010101", "05050505", "07070707"}
+    assert g["national:without_regional_estimate"] == {"01010101", "03030303"}
+    assert g["national:standard_only"] == {"01010101"}
+
+
+def test_freeze_on_the_final_table_records_its_format_and_carries_the_tiers(world):
+    thr = _write_final(world["root"] / "final_inputs")
+    out = world["root"] / "out" / "frozen_final"
+    r = _freeze(world, out, thresholds_path=thr, thresholds_sha256=_sha(thr))
+    c = r["manifest"]["constants"]
+    assert c["threshold_format"] == ev.THRESHOLD_FORMAT_FINAL and c["table_floor_mm_h"] == FLOOR
+    assert c["min_usable_years"] is None
+    rec = json.loads((out / ev.FROZEN_THRESHOLDS_JSON).read_text(encoding="utf-8"))
+    assert rec["threshold_format"] == ev.THRESHOLD_FORMAT_FINAL and rec["min_usable_years"] is None
+    assert rec["rows"]["05050505"]["tier"] == "regional_estimate"
+    assert rec["rows"]["05050505"]["flag_record_below_q2"] is True
+    csv = pd.read_csv(out / ev.FROZEN_THRESHOLDS_CSV, dtype={"STAID": str})
+    assert dict(zip(csv.STAID, csv.tier)) == {row[0]: row[1] for row in TIERED_ROWS}
+    frozen_rows = ev.load_frozen(out, r["manifest_sha256"])["thresholds"]["rows"]
+    assert "national:standard_only" in ev.group_members(frozen_rows, [])
+
 # ============================================================================ synthetic package
 
 def _flow(basin: str, times: pd.DatetimeIndex) -> np.ndarray:

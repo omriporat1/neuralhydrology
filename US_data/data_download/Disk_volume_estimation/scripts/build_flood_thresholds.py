@@ -55,6 +55,12 @@ Approved additions:
        regional_estimate < 10 usable years: per-HUC02 OLS of log10 q on log10 DRAIN_SQKM,
                          fitted on standard stations only, in regions with >= 15 of them,
                          no pooling. No fit in the region -> no threshold (listed).
+     A missing HUC02 removes only a regional_estimate station (it has no region to fit in);
+     a standard or lower_confidence station keeps its at-site threshold. A missing or
+     non-positive area removes a station of any tier (the mm/h columns need it).
+     Regional-estimate stations whose log10 area lies outside the fitting stations' range
+     in their region (log10_area_min/max of the fit) are counted and listed in the tiered
+     manifest (regional_area_outside_fit_range); they keep their prediction.
      Flag (regional_estimate only): the station's record maximum -- the largest valid
      hourly flow before 2025-10-01, over all years, usable or not -- is below its q2, or
      the station has no valid hour at all.
@@ -70,7 +76,10 @@ CLI
       --group dev_main  sites_dev_main.csv  R/dev_main  R/dev_main_r2 \
       --group dev_early sites_dev_early.csv R/dev_early R/dev_early_r2
 
-  # build on plain canonical folders, no membership check (TEST runs):
+  # The final development run MUST use --group: only the two-folder mode stops on a listed station
+  # without a file. With --canonical-dir such a station has no row in the tiered outputs (it appears
+  # only in development_sites_without_file.csv), so it is missing from stations_without_threshold.csv.
+  # build on plain canonical folders, no membership check (TEST runs only):
   build_flood_thresholds.py build --out-dir OUT --attrs A.csv --population development \
       --canonical-dir DIR [DIR ...]
   # the frozen positional form still works and means the same (population development):
@@ -659,7 +668,7 @@ def tier_table(years: pd.DataFrame, attrs: pd.DataFrame, fit: pd.DataFrame | Non
     t.loc[reg, "q2_m3s"] = t.loc[reg, "regional_q2_m3s"]
     t.loc[reg, "q5_m3s"] = t.loc[reg, "regional_q5_m3s"]
     reason = pd.Series("", index=t.index, dtype=object)
-    reason[t["HUC02"].isna()] = "no_region"
+    reason[reg & t["HUC02"].isna()] = "no_region"   # the region is needed only for the regional estimate
     reason[(reason == "") & ~area_ok] = "no_valid_area"
     reason[(reason == "") & reg & ~t["HUC02"].isin(coef.index)] = "region_not_fitted"
     reason[(reason == "") & reg & (t["q5_m3s"] < t["q2_m3s"])] = "regional_q5_below_q2"
@@ -673,7 +682,28 @@ def tier_table(years: pd.DataFrame, attrs: pd.DataFrame, fit: pd.DataFrame | Non
         t[f"{c}_mmh"] = t[f"{c}_m3s"] * 3.6 / t["DRAIN_SQKM"]
     t["flag_record_below_q2"] = has & reg & ~(t["record_max_m3s"] >= t["q2_m3s"])
     tiered = t.reset_index()[TIERED_COLUMNS]
-    return {"tiered": tiered, "fit": fit, "loo": loo, "fitted_here": fitted_here}
+    return {"tiered": tiered, "fit": fit, "loo": loo, "fitted_here": fitted_here,
+            "area_extrapolation": area_extrapolation(t, coef, reg & in_fit)}
+
+
+EXTRAPOLATION_COLUMNS = ["STAID", "HUC02", "DRAIN_SQKM", "has_threshold", "log10_area",
+                         "fit_log10_area_min", "fit_log10_area_max", "side"]
+
+
+def area_extrapolation(t: pd.DataFrame, coef: pd.DataFrame, predicted: pd.Series) -> pd.DataFrame:
+    """Regional-estimate stations given a prediction whose log10 area lies outside the range of the
+    fitting stations' log10 areas in their region: side "below" or "above". A reused fit table without
+    that range gives side "range_unknown". Listed only; the prediction is kept."""
+    e = t.loc[predicted, ["HUC02", "DRAIN_SQKM", "has_threshold"]].copy()
+    e["log10_area"] = np.log10(e["DRAIN_SQKM"].astype(float))
+    for c in ("log10_area_min", "log10_area_max"):
+        e[f"fit_{c}"] = (e["HUC02"].map(coef[c]).astype(float) if c in coef.columns else np.nan)
+    lo, hi = e["fit_log10_area_min"], e["fit_log10_area_max"]
+    known = np.isfinite(lo) & np.isfinite(hi)
+    e["side"] = np.where(~known, "range_unknown",
+                         np.where(e["log10_area"] < lo, "below", np.where(e["log10_area"] > hi, "above", "")))
+    e = e[e["side"] != ""].reset_index()
+    return e.reindex(columns=EXTRAPOLATION_COLUMNS).sort_values("STAID", kind="stable").reset_index(drop=True)
 
 
 def tier_counts(tiered: pd.DataFrame) -> pd.DataFrame:
@@ -702,6 +732,9 @@ def write_tiered(out_dir: pathlib.Path, res: dict, population: str, fit_source: 
         outputs[FIT_NAME] = {"sha256": sha256_file(out_dir / FIT_NAME)}
         outputs[LOO_NAME] = {"sha256": sha256_file(out_dir / LOO_NAME)}
     n = {k: int((tiered["tier"] == k).sum()) for k in TIERS}
+    ext = res["area_extrapolation"]
+    outside = ext["side"].isin(["below", "above"])
+    n_out = int(outside.sum())
     manifest = {
         "artifact": "flood_thresholds_tiered",
         "created_utc": _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -721,7 +754,15 @@ def write_tiered(out_dir: pathlib.Path, res: dict, population: str, fit_source: 
                    "without_threshold_by_reason": {str(k): int(v) for k, v in
                                                    no["no_threshold_reason"].value_counts().items()},
                    "flagged": int(tiered["flag_record_below_q2"].sum()),
-                   "regions_fitted": int(fit["fitted"].sum())},
+                   "regions_fitted": int(fit["fitted"].sum()),
+                   "regional_area_outside_fit_range": n_out},
+        "regional_area_outside_fit_range": {
+            "rule": ("regional_estimate stations with a regional prediction whose log10 DRAIN_SQKM is below "
+                     "log10_area_min or above log10_area_max of their region's fitting stations; listed, not "
+                     "removed (the prediction is an extrapolation)"),
+            "n": n_out, "n_with_threshold": int(ext.loc[outside, "has_threshold"].sum()),
+            "n_range_unknown": int((ext["side"] == "range_unknown").sum()),
+            "stations": json.loads(ext.to_json(orient="records"))},
         "build_script": _script_identity(),
     }
     (out_dir / TIERED_MANIFEST).write_text(json.dumps(manifest, indent=1) + "\n", encoding="utf-8")
@@ -730,6 +771,13 @@ def write_tiered(out_dir: pathlib.Path, res: dict, population: str, fit_source: 
              f"without {manifest['counts']['without_threshold']}; flagged {manifest['counts']['flagged']}; "
              f"regions fitted {manifest['counts']['regions_fitted']} "
              f"({'fitted here' if res['fitted_here'] else 'reused frozen fit'})"]
+    if n_out:
+        lines.append(f"NOTE: {n_out} regional-estimate station(s) lie outside their region's fitted area range "
+                     f"(extrapolated; listed in {TIERED_MANIFEST} under regional_area_outside_fit_range): "
+                     f"{ext.loc[outside, 'STAID'].tolist()[:10]}")
+    if (ext["side"] == "range_unknown").any():
+        lines.append("NOTE: the reused fit table has no log10_area_min/max for some region(s); the area range "
+                     f"of {int((ext['side'] == 'range_unknown').sum())} regional station(s) was not checked")
     q5b = int((no["no_threshold_reason"] == "regional_q5_below_q2").sum())
     if q5b:
         lines.append(f"WARNING: {q5b} regional-estimate station(s) left without a threshold because the regional "
@@ -919,7 +967,8 @@ def _parser() -> argparse.ArgumentParser:
     src.add_argument("--group", nargs="+", action="append", metavar="NAME SITES_CSV ROOT",
                      help="NAME SITES_CSV ROOT [ROOT ...]; files are ROOT/shard_*/canonical/*_hourly.nc")
     src.add_argument("--canonical-dir", nargs="+", metavar="DIR",
-                     help="folders holding *_hourly.nc directly (frozen discovery, no membership check)")
+                     help="folders holding *_hourly.nc directly (frozen discovery, no membership check; "
+                          "TEST runs only, the final development run uses --group)")
     f = sub.add_parser("apply-floor", help="apply a decided floor and write the final table")
     f.add_argument("--thresholds", required=True, help="flood_thresholds_tiered.csv written by build")
     f.add_argument("--floor-mmh", required=True, type=float, help="floor in mm/h (required, no default)")

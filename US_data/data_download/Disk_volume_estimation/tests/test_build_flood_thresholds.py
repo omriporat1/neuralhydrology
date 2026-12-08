@@ -416,12 +416,37 @@ def test_floor_lift_check_is_loud_but_does_not_refuse(threshold_table, tmp_path,
     assert m["lift_check_3pct"]["above_limit"] is False
 
 
-def test_floor_lift_check_boundary_is_strict():
-    # exactly 3 % is not above the limit; one more lifted station is
-    def frame(n_lifted, n):
-        return pd.DataFrame({"has_threshold": [True] * n, "q2_lifted": [True] * n_lifted + [False] * (n - n_lifted)})
-    assert not (frame(3, 100).q2_lifted.sum() / 100 > bft.LIFT_CHECK_SHARE)
-    assert frame(4, 100).q2_lifted.sum() / 100 > bft.LIFT_CHECK_SHARE
+def _lift_table(path, n_lifted, n_with=100):
+    """n_with stations with a threshold (n_lifted of them with q2 below 0.02 mm/h) and one station without
+    a threshold, which must not enter the denominator; area 36 km2, so m3/s = mm/h * 10."""
+    q2 = [0.01] * n_lifted + [0.5] * (n_with - n_lifted)
+    df = pd.DataFrame({"STAID": [f"01{i:06d}" for i in range(n_with + 1)],
+                       "tier": ["standard"] * n_with + ["regional_estimate"],
+                       "has_threshold": [True] * n_with + [False],
+                       "q2_mmh": q2 + [np.nan], "q5_mmh": [2 * x for x in q2] + [np.nan]})
+    df["q_source"] = np.where(df.has_threshold, "at_site", "none")
+    df["no_threshold_reason"] = np.where(df.has_threshold, "", "region_not_fitted")
+    df["n_usable"] = np.where(df.has_threshold, 20, 3)
+    df["n_years_any_data"] = df["n_usable"]
+    df["DRAIN_SQKM"], df["HUC02"], df["area_cls"] = 36.0, "01", "10-100"
+    for c in ("q2", "q5"):
+        df[f"{c}_m3s"] = df[f"{c}_mmh"] * 10.0
+    df["record_max_m3s"] = 100.0
+    df["regional_q2_m3s"] = df["regional_q5_m3s"] = np.nan
+    df["flag_record_below_q2"] = False
+    df[bft.TIERED_COLUMNS].to_csv(path, index=False)
+    return path
+
+
+@pytest.mark.parametrize("n_lifted,above", [(3, False), (4, True)])
+def test_floor_lift_check_boundary_is_strict_in_apply_floor(tmp_path, capsys, n_lifted, above):
+    # exactly 3 % of the stations with a threshold is not above the limit; one more lifted station is
+    p = _lift_table(tmp_path / bft.TIERED_NAME, n_lifted)
+    m = bft.apply_floor(p, 0.02, tmp_path / "final")
+    assert m["counts"]["with_threshold"] == 100 and m["counts"]["q2_lifted"] == n_lifted
+    assert m["lift_check_3pct"]["share_q2_lifted"] == n_lifted / 100
+    assert m["lift_check_3pct"]["above_limit"] is above
+    assert ("LIFT CHECK" in capsys.readouterr().err) is above
     assert bft.LIFT_CHECK_SHARE == 0.03
 
 
@@ -612,11 +637,88 @@ def test_tiers_regional_estimate_and_no_fit(tier_inputs, tmp_path):
     man = json.loads((out / bft.TIERED_MANIFEST).read_text(encoding="utf-8"))
     assert man["counts"]["by_tier"] == {"standard": 29, "lower_confidence": 3, "regional_estimate": 5}
     assert man["counts"]["regions_fitted"] == 1 and man["method"]["min_valid_fraction"] == 0.8
+    assert man["counts"]["regional_area_outside_fit_range"] == 0 and man["regional_area_outside_fit_range"]["stations"] == []
     assert "regions fitted 1 (fitted here)" in lines[0]
     # the tiered table goes straight into the floor step at every decided floor
     for floor in (0.01, 0.02, 0.05):
         m = bft.apply_floor(out / bft.TIERED_NAME, floor, tmp_path / f"floor_{floor}")
         assert m["counts"]["with_threshold"] == 35
+
+
+def _std_frame(ids, areas, q2, q5, huc="01"):
+    return pd.DataFrame({"STAID": ids, "HUC02": huc, "DRAIN_SQKM": areas, "q2_m3s": q2,
+                         "q5_m3s": q5}).set_index("STAID")
+
+
+def test_zero_at_site_flood_is_kept_out_of_the_fit_but_counted_as_standard():
+    area = 10 ** np.linspace(1, 3, 15)
+    good = _std_frame([f"01{i:06d}" for i in range(15)], area, 2 * area ** 0.7, 4 * area ** 0.7)
+    zeros = _std_frame(["01Z00002", "01Z00005"], [100.0, 100.0], [0.0, 3.0], [3.0, 0.0])
+    fit, loo = bft.fit_regions(pd.concat([good, zeros]), ["01"])
+    ref, ref_loo = bft.fit_regions(good, ["01"])
+    f, r = fit.set_index("HUC02").loc["01"], ref.set_index("HUC02").loc["01"]
+    assert f["n_standard"] == 17 and f["n_standard_used"] == 15 and bool(f["fitted"])
+    for c in ("q2_intercept", "q2_slope", "q5_intercept", "q5_slope", "log10_area_min", "log10_area_max"):
+        assert f[c] == r[c]
+    assert not set(loo.STAID) & set(zeros.index) and loo.equals(ref_loo)
+    # with 14 usable stations the zeros do not make up the 15: no fit
+    fit14, _ = bft.fit_regions(pd.concat([good.iloc[:14], zeros]), ["01"])
+    f14 = fit14.set_index("HUC02").loc["01"]
+    assert f14["n_standard"] == 16 and f14["n_standard_used"] == 14 and not bool(f14["fitted"])
+    assert "14 standard station(s)" in f14["not_fitted_reason"]
+
+
+def test_missing_region_or_area_and_area_extrapolation(tier_inputs, tmp_path):
+    years, attrs, _ = tier_inputs
+    add = {
+        "XXS15": (_years("XXS15", 5.0 * _SPREAD), 40.0, None),         # standard, no region: keeps at-site
+        "XXL11": (_years("XXL11", np.arange(1, 12)), 40.0, None),      # lower, no region: keeps at-site
+        "01SNA": (_years("01SNA", 5.0 * _SPREAD), np.nan, "01"),       # standard, no area: dropped
+        "01RNO": (_years("01RNO", [1.0, 2.0]), np.nan, "01"),          # regional, no area: dropped
+        "01RLO": (_years("01RLO", [1.0]), 2.0, "01"),                  # regional, below the fitted area range
+        "01RHI": (_years("01RHI", [1.0]), 5000.0, "01"),               # regional, above it
+        "02RHI": (_years("02RHI", [1.0]), 5000.0, "02"),               # regional, region not fitted: not listed
+    }
+    years = pd.concat([years, pd.DataFrame([r for r, _, _ in add.values() for r in r])], ignore_index=True)
+    attrs = pd.concat([attrs, pd.DataFrame([(s, a, h) for s, (_, a, h) in add.items()],
+                                           columns=["STAID", "DRAIN_SQKM", "HUC02"]).assign(area_cls="x")
+                       .set_index("STAID")])
+    res = bft.tier_table(years, attrs)
+    t = res["tiered"].set_index("STAID")
+    # a missing region removes only a regional-estimate station (finding 3)
+    for sid, tier in (("XXS15", "standard"), ("XXL11", "lower_confidence")):
+        q2, q5 = bft.thresholds(years[(years.STAID == sid) & years.usable].qmax.to_numpy())
+        assert t.loc[sid, "tier"] == tier and t.loc[sid, "has_threshold"] and t.loc[sid, "q_source"] == "at_site"
+        assert t.loc[sid, "q2_m3s"] == q2 and t.loc[sid, "q5_m3s"] == q5
+        assert t.loc[sid, "q2_mmh"] == q2 * 3.6 / 40.0
+    assert t.loc["XXR03", "no_threshold_reason"] == "no_region"
+    # a missing area removes a station of any tier, a regional one included (finding 6c)
+    for sid, tier in (("01SNA", "standard"), ("01RNO", "regional_estimate")):
+        assert t.loc[sid, "tier"] == tier and not t.loc[sid, "has_threshold"]
+        assert t.loc[sid, "no_threshold_reason"] == "no_valid_area" and t.loc[sid, "q_source"] == "none"
+        assert np.isnan(t.loc[sid, "q2_m3s"]) and not t.loc[sid, "flag_record_below_q2"]
+    # the standard station without an area is counted but not used in the fit
+    f = res["fit"].set_index("HUC02").loc["01"]
+    assert f["n_standard"] == 16 and f["n_standard_used"] == 15
+    # extrapolation outside the fitting stations' area range: listed, prediction kept (finding 4)
+    ext = res["area_extrapolation"]
+    assert list(ext.columns) == bft.EXTRAPOLATION_COLUMNS
+    assert dict(zip(ext.STAID, ext.side)) == {"01RHI": "above", "01RLO": "below"}
+    assert f["log10_area_min"] == pytest.approx(1.0) and f["log10_area_max"] == pytest.approx(3.0)
+    for sid in ("01RHI", "01RLO"):
+        assert t.loc[sid, "has_threshold"] and t.loc[sid, "q_source"] == "regional_huc02_area_ols"
+    out = tmp_path / "tiered"
+    out.mkdir()
+    lines = bft.write_tiered(out, res, "development", {"fitted_here": True})
+    man = json.loads((out / bft.TIERED_MANIFEST).read_text(encoding="utf-8"))
+    assert man["counts"]["regional_area_outside_fit_range"] == 2
+    o = man["regional_area_outside_fit_range"]
+    assert o["n"] == 2 and o["n_with_threshold"] == 2 and o["n_range_unknown"] == 0
+    assert [x["STAID"] for x in o["stations"]] == ["01RHI", "01RLO"]
+    assert any(l.startswith("NOTE: 2 regional-estimate station(s) lie outside") for l in lines)
+    # the at-site station without a region passes the floor step
+    m = bft.apply_floor(out / bft.TIERED_NAME, 0.02, tmp_path / "final")
+    assert bool(_final(tmp_path / "final").loc["XXS15", "has_threshold"]) and m["counts"]["rows"] == len(t)
 
 
 def test_regional_fit_reused_not_refit(tier_inputs, tmp_path):
@@ -641,7 +743,11 @@ def test_regional_q5_below_q2_gets_no_threshold(tier_inputs, tmp_path):
     p = tmp_path / "fit.csv"
     pd.DataFrame({"HUC02": ["01", "02"], "fitted": [True, False], "q2_intercept": [0.0, np.nan],
                   "q2_slope": [1.0, np.nan], "q5_intercept": [-0.1, np.nan], "q5_slope": [1.0, np.nan]}).to_csv(p, index=False)
-    t = bft.tier_table(years, attrs, bft.read_regional_fit(p))["tiered"].set_index("STAID")
+    res = bft.tier_table(years, attrs, bft.read_regional_fit(p))
+    t = res["tiered"].set_index("STAID")
+    # this fit table has no log10_area_min/max: the area range of its regional stations is unknown
+    assert dict(zip(res["area_extrapolation"].STAID, res["area_extrapolation"].side)) == {
+        s: "range_unknown" for s in ("01R00", "01R09", "01RNA")}
     assert t.loc["01R09", "regional_q2_m3s"] == pytest.approx(100.0)
     assert not t.loc["01R09", "has_threshold"] and t.loc["01R09", "no_threshold_reason"] == "regional_q5_below_q2"
 
