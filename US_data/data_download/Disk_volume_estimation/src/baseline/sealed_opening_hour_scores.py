@@ -60,7 +60,7 @@ FACTS_NAME = "opening_flood_facts.json"
 RECON_NAME = "opening_eligibility_reconciliation.json"
 SUMMARY_TEMPLATE = "opening_hour_scores_c{cycle}.json"
 PER_BASIN_TEMPLATE = "{run_folder}/per_basin_epoch{epoch:03d}.json"
-VARIANCE_SIDECAR_NAME = "variance_thresholds_by_cycle.json"
+VARIANCE_SIDECAR_NAME = "s_variance_cutoff.json"
 
 
 class SealedOpeningHourScoresError(RuntimeError):
@@ -415,23 +415,92 @@ def _score_into(out: Path, *, slot, cycle, stage_id, run_dirs, roles, population
 
 # ----------------------------------------------------------------------------- comparison sidecar
 
-def variance_thresholds_by_cycle(score_paths: Sequence) -> dict[str, Any]:
-    """Per cycle, the S-variance threshold of the cycle's own base-NSE rows
-    (``wy_rotation_assessment._variance_thresholds`` on one cycle at a time).
-    ``compare_assessment`` keys these by water year, so in a single-year slot
-    the cycles share one key and the last cycle's value is the one it uses;
-    this record keeps every cycle's value and says whether they are equal."""
-    per_cycle = {}
+S_VARIANCE_METHOD = (
+    "one cut-off per water year of the slot, computed once (review O1; Omri 2026-12-08: \"Yes, one cut-off\"): "
+    "each basin's observed variance of that year (mm/h, ddof 0, as scored in the base-NSE rows) is taken once, "
+    "after checking that every cycle scored the same basins with the same value; the cut-off is the "
+    f"{wa.S_VARIANCE_PERCENTILE:g}th percentile (numpy default) of the finite values over those basins, by "
+    "wy_rotation_assessment._variance_thresholds; a basin-year strictly below it is out of the S-variance "
+    "variant. In a WY2026 slot all five cycles share the year, so all five use this one value. Every cycle's "
+    "own value is recomputed and must equal it, and the comparison record must carry it; otherwise the step "
+    "refuses")
+
+
+def _same_value(a, b) -> bool:
+    fa = float("nan") if a is None else float(a)
+    fb = float("nan") if b is None else float(b)
+    return fa == fb or (np.isnan(fa) and np.isnan(fb))
+
+
+def s_variance_cutoff(score_paths: Sequence) -> dict[str, Any]:
+    """The S-variance cut-off of a slot: one value per water year, computed
+    once from each basin's observed variance (review O1, decided 2026-12-08).
+
+    ``compare_assessment`` (frozen) computes a cut-off per cycle and keys it
+    by water year, so in a WY2026 slot, where the five cycles share the year,
+    it keeps the last cycle's value. That value is the single cut-off only
+    if every cycle scored the same basins with the same observed variance;
+    this function checks exactly that (refusing otherwise), so the result
+    does not depend on the order of the cycles. It reads the score files only
+    and writes nothing."""
+    by_year: dict[int, dict[str, Any]] = {}
     for p in score_paths:
         s, rows = wa._load_assessment(Path(p))
-        thr = wa._variance_thresholds({int(s["cycle"]): rows["base_nse"]})
-        per_cycle[str(int(s["cycle"]))] = {"water_year": int(s["water_year"]),
-                                           "threshold_mm2_per_h2": thr.get(int(s["water_year"]))}
-    by_year: dict[int, set] = {}
-    for v in per_cycle.values():
-        by_year.setdefault(v["water_year"], set()).add(v["threshold_mm2_per_h2"])
-    return {"schema": "flashnh_sealed_opening_variance_thresholds", "schema_version": 1,
-            "hour_scores_version": HOUR_SCORES_VERSION, "per_cycle": dict(sorted(per_cycle.items())),
-            "identical_across_cycles_of_each_year": all(len(v) == 1 for v in by_year.values()),
-            "note": "compare_assessment uses one threshold per water year (the last cycle's when cycles share a "
-                    "year); this record lists each cycle's own"}
+        cycle, wy_ = int(s["cycle"]), int(s["water_year"])
+        base = rows["base_nse"]
+        if any(int(r["water_year"]) != wy_ for r in base):
+            raise SealedOpeningHourScoresError(f"cycle {cycle}: base-NSE rows of another water year than {wy_}")
+        values = {}
+        for r in base:
+            if r["basin_id"] in values:
+                raise SealedOpeningHourScoresError(f"cycle {cycle}: basin {r['basin_id']} scored twice")
+            values[r["basin_id"]] = r.get("obs_var_mm_h")
+        y = by_year.setdefault(wy_, {"cycles": {}, "values": None})
+        if cycle in y["cycles"]:
+            raise SealedOpeningHourScoresError(f"two score files for cycle {cycle}")
+        own = wa._variance_thresholds({cycle: base}).get(wy_)
+        y["cycles"][cycle] = own
+        if y["values"] is None:
+            y["values"] = values
+            continue
+        if set(values) != set(y["values"]):
+            diff = sorted(set(values) ^ set(y["values"]))
+            raise SealedOpeningHourScoresError(f"water year {wy_}: cycle {cycle} scored other basins than an "
+                                               f"earlier cycle ({len(diff)} differ, first {diff[:5]}); one "
+                                               "S-variance cut-off cannot be computed")
+        off = sorted(b for b in values if not _same_value(values[b], y["values"][b]))
+        if off:
+            raise SealedOpeningHourScoresError(f"water year {wy_}: cycle {cycle} has another observed variance "
+                                               f"than an earlier cycle for {len(off)} basin(s), first {off[:5]}")
+    years = {}
+    for wy_, y in sorted(by_year.items()):
+        once = [{"basin_id": b, "water_year": wy_, "obs_var_mm_h": y["values"][b]} for b in sorted(y["values"])]
+        cutoff = wa._variance_thresholds({0: once}).get(wy_)
+        unequal = sorted(c for c, v in y["cycles"].items() if not _same_value(v, cutoff))
+        if unequal:  # cannot happen when the basins and values agree; kept as a guard against a slip
+            raise SealedOpeningHourScoresError(f"water year {wy_}: cycle(s) {unequal} give another cut-off")
+        finite = [v for v in y["values"].values() if v is not None and np.isfinite(v)]
+        years[str(wy_)] = {"cycles": sorted(y["cycles"]), "cutoff_mm2_per_h2": cutoff,
+                           "n_basins": len(y["values"]), "n_basins_finite_variance": len(finite),
+                           "basins_sha256": wa.population_sha256(sorted(y["values"])),
+                           "every_cycle_same_basins_and_values": True}
+    s_years_here = sorted(int(k) for k in years if int(k) in wa.S_YEARS)
+    return {"schema": "flashnh_sealed_opening_s_variance_cutoff", "schema_version": 1,
+            "hour_scores_version": HOUR_SCORES_VERSION, "method": S_VARIANCE_METHOD,
+            "percentile": wa.S_VARIANCE_PERCENTILE, "by_water_year": years,
+            "s_years_variant": {
+                "applicable": bool(s_years_here), "s_years": list(wa.S_YEARS),
+                "slot_water_years": sorted(int(k) for k in years),
+                "note": ("the S-years variant keeps basin-years of WY2021-2023 only" +
+                         ("" if s_years_here else "; none of this slot's water years is one, so the variant is "
+                          "empty in the comparison (n_pairs 0) and is not applicable here, not a result"))}}
+
+
+def check_comparison_cutoff(comparison: Mapping[str, Any], cutoff: Mapping[str, Any]) -> None:
+    """The comparison record must carry, for every water year, the slot's one
+    cut-off (so the S-variance variant used it in every cycle)."""
+    used = comparison.get("s_variance_thresholds_mm2_per_h2") or {}
+    want = {k: v["cutoff_mm2_per_h2"] for k, v in cutoff["by_water_year"].items()}
+    if set(used) != set(want) or any(not _same_value(used[k], want[k]) for k in want):
+        raise SealedOpeningHourScoresError(f"the comparison used S-variance cut-offs {used}, not the slot's "
+                                           f"single cut-off(s) {want}")

@@ -22,7 +22,8 @@ one before it is done:
    of :mod:`sealed_opening_hour_scores`.
 3. :func:`step_finalise` (CPU job after the array): HEAD is the claim commit
    plus the ledger commit; every cycle scored per slot; verify again; the per-slot comparison
-   (``wy_rotation_assessment.compare_assessment``) and its variance sidecar;
+   (``wy_rotation_assessment.compare_assessment``) with one S-variance
+   cut-off per slot and year, recorded in a sidecar (review O1);
    hash every staging file; ``finalise_scope_opening`` (staging -> opening/).
 4. :func:`run_event_scores_step` (separate CPU job per slot, later): a seam only. It
    checks the scope is finalised and no re-score is pending, then refuses:
@@ -554,8 +555,9 @@ def step_finalise(*, stage_id: str, scope_id: str, manifest: Mapping, scoring_pr
             if old.exists():  # an earlier finalise attempt that did not finish (D13)
                 wa.set_aside_staging(old)
         work = final.with_name(final.name + wa.STAGING_SUFFIX)
-        wa.compare_assessment(want, work, require_all_cycles=True)
-        sc._write_new(work / hs.VARIANCE_SIDECAR_NAME, hs.variance_thresholds_by_cycle(want))
+        cutoff = hs.s_variance_cutoff(want)  # refuses before anything is written (O1)
+        hs.check_comparison_cutoff(wa.compare_assessment(want, work, require_all_cycles=True), cutoff)
+        sc._write_new(work / hs.VARIANCE_SIDECAR_NAME, cutoff)
         sealed._rename_folder(work, final)
     outputs = staging_outputs(staging)
     final_dir = sealed.finalise_scope_opening(stage_id, scope_id, outputs=outputs)

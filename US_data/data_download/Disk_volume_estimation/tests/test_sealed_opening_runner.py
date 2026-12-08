@@ -638,16 +638,65 @@ def test_reconcile_flags_disagreement():
         hs.reconcile_opening_eligibility([_row("a"), _row("a")], _facts(["a"], eligible=["a"]))
 
 
-def test_variance_sidecar_keeps_each_cycle(monkeypatch):
-    thr = {1: 0.1, 2: 0.1, 3: 0.2}
-    monkeypatch.setattr(wa, "_load_assessment", lambda p: ({"cycle": int(p.name), "water_year": 2026},
-                                                           {"base_nse": [int(p.name)]}))
-    monkeypatch.setattr(wa, "_variance_thresholds", lambda d: {2026: thr[next(iter(d))]})
-    rec = hs.variance_thresholds_by_cycle(["1", "2"])
-    assert rec["identical_across_cycles_of_each_year"] and set(rec["per_cycle"]) == {"1", "2"}
-    rec = hs.variance_thresholds_by_cycle(["1", "2", "3"])
-    assert not rec["identical_across_cycles_of_each_year"]
-    assert rec["per_cycle"]["3"] == {"water_year": 2026, "threshold_mm2_per_h2": 0.2}
+def _cutoff_files(monkeypatch, per_cycle, water_year=None):
+    """Fake score files: cycle -> {basin: obs variance}; the real
+    _variance_thresholds is used."""
+    def load(p):
+        c = int(p.name)
+        wy_ = water_year(c) if water_year else 2026
+        rows = [{"basin_id": b, "water_year": wy_, "obs_var_mm_h": v} for b, v in per_cycle[c].items()]
+        return {"cycle": c, "water_year": wy_}, {"base_nse": rows}
+    monkeypatch.setattr(wa, "_load_assessment", load)
+
+
+def test_o1_one_s_variance_cutoff_for_all_five_cycles_whatever_the_order(monkeypatch):
+    rng = np.random.default_rng(7)
+    values = {f"b{i:02d}": float(v) for i, v in enumerate(rng.gamma(2.0, 0.3, size=40))}
+    values["b00"] = float("nan")  # a non-finite variance is left out of the percentile
+    _cutoff_files(monkeypatch, {c: dict(values) for c in range(1, 6)})
+    want = float(np.percentile([v for v in values.values() if np.isfinite(v)], wa.S_VARIANCE_PERCENTILE))
+    recs = [hs.s_variance_cutoff([str(c) for c in order])
+            for order in ([1, 2, 3, 4, 5], [5, 4, 3, 2, 1], [3, 1, 5, 2, 4])]
+    assert recs[0] == recs[1] == recs[2]
+    y = recs[0]["by_water_year"]["2026"]
+    assert y["cycles"] == [1, 2, 3, 4, 5] and y["cutoff_mm2_per_h2"] == want
+    assert y["n_basins"] == 40 and y["n_basins_finite_variance"] == 39
+    assert "Yes, one cut-off" in recs[0]["method"] and "computed once" in recs[0]["method"]
+    # every cycle on its own gives the same value, so the frozen comparison (last cycle wins) uses it
+    for c in range(1, 6):
+        rows = [{"basin_id": b, "water_year": 2026, "obs_var_mm_h": v} for b, v in values.items()]
+        assert wa._variance_thresholds({c: rows}) == {2026: want}
+    # the S-years variant is empty on a WY2026 slot, and the record says so
+    sv = recs[0]["s_years_variant"]
+    assert sv["applicable"] is False and sv["slot_water_years"] == [2026] and "not applicable" in sv["note"]
+    # the comparison must carry exactly that cut-off (under the key the frozen comparison writes)
+    import inspect
+    assert '"s_variance_thresholds_mm2_per_h2": {str(k): v' in inspect.getsource(wa.compare_assessment)
+    hs.check_comparison_cutoff({"s_variance_thresholds_mm2_per_h2": {"2026": want}}, recs[0])
+    with pytest.raises(hs.SealedOpeningHourScoresError, match="single cut-off"):
+        hs.check_comparison_cutoff({"s_variance_thresholds_mm2_per_h2": {"2026": want * 2}}, recs[0])
+
+
+def test_o1_cutoff_refuses_cycles_that_disagree(monkeypatch):
+    base = {"a": 0.1, "b": 0.2, "c": 0.3}
+    _cutoff_files(monkeypatch, {1: dict(base), 2: dict(base, c=0.31)})
+    with pytest.raises(hs.SealedOpeningHourScoresError, match="another observed variance"):
+        hs.s_variance_cutoff(["1", "2"])
+    with pytest.raises(hs.SealedOpeningHourScoresError, match="another observed variance"):
+        hs.s_variance_cutoff(["2", "1"])
+    _cutoff_files(monkeypatch, {1: dict(base), 2: {"a": 0.1, "b": 0.2}})
+    with pytest.raises(hs.SealedOpeningHourScoresError, match="other basins"):
+        hs.s_variance_cutoff(["1", "2"])
+
+
+def test_o1_cutoff_on_the_rotation_year_slot_is_one_per_year(monkeypatch):
+    # held-out rotation-year slot: each cycle its own year, so one cut-off per year from one cycle each
+    _cutoff_files(monkeypatch, {c: {"a": 0.1 * c, "b": 0.2 * c, "c": 0.3 * c} for c in range(1, 6)},
+                  water_year=lambda c: 2020 + c)
+    rec = hs.s_variance_cutoff([str(c) for c in range(1, 6)])
+    assert sorted(rec["by_water_year"]) == ["2021", "2022", "2023", "2024", "2025"]
+    assert all(len(v["cycles"]) == 1 for v in rec["by_water_year"].values())
+    assert rec["s_years_variant"]["applicable"] is True
 
 
 # ----------------------------------------------------------------------------- readiness (W7)
@@ -657,6 +706,52 @@ def _nc(path: Path, start: str, n: int, *, dim="time", step="h"):
     t = np.array(np.arange(np.datetime64(start), np.datetime64(start) + n * np.timedelta64(1, step),
                            np.timedelta64(1, step)), dtype="datetime64[ns]")
     xr.Dataset({"x": ((dim,), np.zeros(n))}, coords={dim: t}).to_netcdf(path)
+
+
+def _obs_nc(path: Path, start: str, values):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    n = len(values)
+    t = np.arange(np.datetime64(start), np.datetime64(start) + n * np.timedelta64(1, "h"), np.timedelta64(1, "h"))
+    xr.Dataset({"qobs_m3s": (("date",), np.asarray(values, dtype=np.float64))},
+               coords={"date": t.astype("datetime64[ns]")}).to_netcdf(path)
+
+
+def test_o6_training_windows_stop_before_wy2026():
+    wins = readiness.training_windows()
+    assert wins[0][0] == datetime(2020, 10, 14, 0) and wins[-1][1] == datetime(2025, 9, 30, 23)
+    assert all(a <= b for a, b in wins) and all(b < datetime(2025, 10, 1) for _, b in wins)
+
+
+def test_o6_training_window_flows_equal_changed_value_changed_nan(tmp_path):
+    # 48 h: 24 training hours (WY2025's last day) then 24 WY2026 hours; only the first 24 are compared
+    wins = [(datetime(2025, 9, 30, 0), datetime(2025, 9, 30, 23))]
+    base = np.arange(48, dtype=np.float64) + 0.5
+    base[[3, 30]] = np.nan
+    old, new = tmp_path / "train", tmp_path / "wy2026"
+    for b in ("00000001", "00000002", "00000003", "00000004"):
+        _obs_nc(old / "time_series" / f"{b}.nc", "2025-09-30T00:00", base)
+    _obs_nc(new / "time_series" / "00000001.nc", "2025-09-30T00:00", base)          # equal
+    wy26 = base.copy()
+    wy26[[25, 30]] = [99.0, 1.0]                                                      # WY2026 hours differ only
+    _obs_nc(new / "time_series" / "00000002.nc", "2025-09-30T00:00", wy26)
+    one = base.copy()
+    one[5] += 0.25                                                                    # one changed value
+    _obs_nc(new / "time_series" / "00000003.nc", "2025-09-30T00:00", one)
+    gap = base.copy()
+    gap[3], gap[7] = 3.5, np.nan                                                      # NaN moved
+    _obs_nc(new / "time_series" / "00000004.nc", "2025-09-30T00:00", gap)
+    cmp = lambda bs: readiness.compare_training_observations(new, old, bs, windows=wins)  # noqa: E731
+    assert cmp(["00000001"]) == [] and cmp(["00000002"]) == []
+    p = cmp(["00000003"])
+    assert len(p) == 1 and "00000003: 1 differing hour(s)" in p[0] and "(0 where only one is NaN)" in p[0]
+    assert "largest difference 0.25" in p[0]
+    p = cmp(["00000004"])
+    assert len(p) == 1 and "00000004: 2 differing hour(s)" in p[0] and "(2 where only one is NaN)" in p[0]
+    assert "largest difference nan" in p[0]
+    # a window the file does not hold, or a missing file, refuses
+    late = [(datetime(2025, 9, 29, 0), datetime(2025, 9, 30, 23))]
+    assert "not all in the file" in readiness.compare_training_observations(new, old, ["00000001"], windows=late)[0]
+    assert "no NetCDF in the WY2026 package" in cmp(["00000009"])[0]
 
 
 def test_training_span_is_every_cycles_training_windows():
