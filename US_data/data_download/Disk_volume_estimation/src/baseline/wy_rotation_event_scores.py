@@ -820,13 +820,18 @@ def load_thresholds(path, *, expected_sha256: str, floor_mm_h: float, basin_meta
             # groups'); a blank table HUC02 only on at-site rows
             t_huc = _huc02_text(t_["HUC02"])
             if t_huc is None:
-                if row["tier"] not in (TIER_STANDARD, TIER_LOWER):
+                # Omri 2026-12-09 (amends Q5): a regional_estimate row with no HUC02 has no threshold ("no_region"
+                # in the build) and is excluded with its reason; with a threshold the table is inconsistent
+                if row["tier"] not in (TIER_STANDARD, TIER_LOWER) and has:
                     raise WyRotationEventScoreError(
-                        f"basin {b}: the threshold table has no HUC02 on a {row['tier']} row; a blank HUC02 is "
-                        "allowed only on standard / lower_confidence rows")
+                        f"basin {b}: the threshold table has no HUC02 on a {row['tier']} row that has a "
+                        "threshold; a blank HUC02 is allowed only on at-site rows and on rows without a threshold")
             elif t_huc != huc:
+                pad = ""
+                if huc is not None and t_huc.lstrip("0") == huc.lstrip("0"):
+                    pad = " (the two differ only by zero-padding; make both two-character text, e.g. '02')"
                 raise WyRotationEventScoreError(
-                    f"basin {b}: the threshold table's HUC02 {t_huc!r} differs from basin_meta's {huc!r}; the "
+                    f"basin {b}: the threshold table's HUC02 {t_huc!r} differs from basin_meta's {huc!r}{pad}; the "
                     "regional value and the region group would come from different regions")
             if has:
                 ta = float(t_["DRAIN_SQKM"])

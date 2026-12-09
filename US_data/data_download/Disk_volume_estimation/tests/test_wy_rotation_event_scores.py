@@ -2098,12 +2098,29 @@ def test_final_table_huc02_must_equal_basin_metas_and_may_be_blank_only_on_at_si
     t = _load_final(thr, meta)
     assert t["rows"]["01010101"]["region"] == "northeast_mid_atlantic"
     assert t["rows"]["03030303"]["q2_excluded"] is None
-    for b in ("05050505", "07070707"):
-        f = base.copy()
-        f.loc[f.STAID == b, "HUC02"] = np.nan
-        f.to_csv(thr, index=False)
-        with pytest.raises(ev.WyRotationEventScoreError, match=b):
-            _load_final(thr, meta)
+    # a regional_estimate row WITH a threshold and no HUC02 is an inconsistent table: stop
+    f = base.copy()
+    f.loc[f.STAID == "05050505", "HUC02"] = np.nan
+    f.to_csv(thr, index=False)
+    with pytest.raises(ev.WyRotationEventScoreError, match="05050505"):
+        _load_final(thr, meta)
+    # one WITHOUT a threshold ("no_region" in the build) is excluded with its reason, not a stop (Omri 2026-12-09)
+    f = base.copy()
+    f.loc[f.STAID == "07070707", "HUC02"] = np.nan
+    f.to_csv(thr, index=False)
+    t = _load_final(thr, meta)
+    assert t["rows"]["07070707"]["q2_excluded"] == ev.EXCLUDED_NO_THRESHOLD
+    assert t["rows"]["07070707"]["tier"] == "regional_estimate"
+
+
+def test_a_huc02_that_differs_only_by_padding_stops_and_says_so(tmp_path):
+    _, meta = _write_inputs(tmp_path / "in")
+    thr = _write_final(tmp_path)
+    f = _read_final(thr)
+    f.loc[f.STAID == "01010101", "HUC02"] = "1"
+    f.to_csv(thr, index=False)
+    with pytest.raises(ev.WyRotationEventScoreError, match="01010101.*only by zero-padding"):
+        _load_final(thr, meta)
 
 
 def test_a_basin_without_a_huc02_in_basin_meta_is_in_no_region_group(tmp_path):
@@ -2140,6 +2157,17 @@ def test_final_table_lift_share_stops_above_3_percent_unless_accepted(tmp_path):
         ev.load_thresholds(thr_old, expected_sha256=_sha(thr_old), floor_mm_h=FLOOR, basin_meta=meta_old,
                            basin_meta_sha256=_sha(meta_old), population=POP, region_map=_region_map(),
                            accept_lift_share=0.1)
+
+
+def test_lift_share_exactly_3_percent_passes_and_just_above_stops(tmp_path):
+    """The rule is 'stop above 3 %': 3 of 100 passes, 4 of 100 stops (a pure function check on the table)."""
+    def table(n_lifted, n=100):
+        return pd.DataFrame({"STAID": [f"{i:08d}" for i in range(n)], "has_threshold": True,
+                             "q2_lifted": [i < n_lifted for i in range(n)]})
+    assert ev.lift_share_check(table(3), "t.csv", None)["share"] == pytest.approx(0.03)
+    assert not ev.lift_share_check(table(3), "t.csv", None)["above_limit"]
+    with pytest.raises(ev.WyRotationEventScoreError):
+        ev.lift_share_check(table(4), "t.csv", None)
 
 
 def test_final_table_tier_and_source_must_follow_n_usable_and_has_threshold(tmp_path):
