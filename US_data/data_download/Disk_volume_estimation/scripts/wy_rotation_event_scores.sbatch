@@ -87,6 +87,8 @@ freeze)
         FLASH_ARGS=(--flashiness "${FLASHINESS}" --flashiness-sha256 "${FLASHINESS_SHA}"
                     --flashiness-column "${FLASHINESS_COLUMN:-rbi}")
     fi
+    LIFT=()
+    [ -z "${LIFT_SHARE_ACCEPT:-}" ] || LIFT=(--accept-lift-share "${LIFT_SHARE_ACCEPT}")
     [ ! -e "${FROZEN_DIR}/freeze_manifest.json" ] || { echo "${FROZEN_DIR} already frozen; written once" >&2; exit 1; }
     echo "${THRESHOLDS_SHA}  ${THRESHOLDS}" | sha256sum -c - || { echo "threshold file is not the pinned one" >&2; exit 1; }
     echo "${BASIN_META_SHA}  ${BASIN_META}" | sha256sum -c - || { echo "basin_meta is not the pinned one" >&2; exit 1; }
@@ -95,7 +97,7 @@ freeze)
         --data-dir "${DATA_DIR}" --thresholds "${THRESHOLDS}" --thresholds-sha256 "${THRESHOLDS_SHA}" \
         --floor-mm-h "${FLOOR_MM_H}" --basin-meta "${BASIN_META}" --basin-meta-sha256 "${BASIN_META_SHA}" \
         --slope "${SLOPE}" --slope-sha256 "${SLOPE_SHA}" --slope-column "${SLOPE_COLUMN:-SLOPE_PCT}" \
-        ${FLASH_ARGS[@]+"${FLASH_ARGS[@]}"} --out-dir "${FROZEN_DIR}" --workers "${SLURM_CPUS_PER_TASK:-8}"
+        ${FLASH_ARGS[@]+"${FLASH_ARGS[@]}"} ${LIFT[@]+"${LIFT[@]}"} --out-dir "${FROZEN_DIR}" --workers "${SLURM_CPUS_PER_TASK:-8}"
     sha256sum "${FROZEN_DIR}"/*
     ;;
 score)

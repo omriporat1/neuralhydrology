@@ -734,9 +734,15 @@ def _write_final(d: Path, floor: float = FLOOR) -> Path:
     return d / "final" / bft.FINAL_NAME
 
 
-def _load_final(thr, meta, floor=FLOOR):
+# the fixture's final table lifts q2 at 1 of its 3 stations with a threshold: far above the 3 % limit, so the
+# helpers accept that share explicitly (the share check itself is tested below)
+FIXTURE_LIFT_SHARE = 1 / 3
+
+
+def _load_final(thr, meta, floor=FLOOR, population=POP, **kw):
+    kw.setdefault("accept_lift_share", FIXTURE_LIFT_SHARE)
     return ev.load_thresholds(thr, expected_sha256=_sha(thr), floor_mm_h=floor, basin_meta=meta,
-                              basin_meta_sha256=_sha(meta), population=POP, region_map=_region_map())
+                              basin_meta_sha256=_sha(meta), population=population, region_map=_region_map(), **kw)
 
 
 def _read_final(thr) -> pd.DataFrame:
@@ -863,7 +869,7 @@ def test_tier_subsets_are_groups_for_the_final_table_only(tmp_path):
 def test_freeze_on_the_final_table_records_its_format_and_carries_the_tiers(world):
     thr = _write_final(world["root"] / "final_inputs")
     out = world["root"] / "out" / "frozen_final"
-    r = _freeze(world, out, thresholds_path=thr, thresholds_sha256=_sha(thr))
+    r = _freeze(world, out, thresholds_path=thr, thresholds_sha256=_sha(thr), accept_lift_share=FIXTURE_LIFT_SHARE)
     c = r["manifest"]["constants"]
     assert c["threshold_format"] == ev.THRESHOLD_FORMAT_FINAL and c["table_floor_mm_h"] == FLOOR
     assert c["min_usable_years"] is None
@@ -2045,3 +2051,260 @@ def test_scripts_pin_the_attribute_files():
     assert 'echo "${FLASHINESS_SHA}  ${FLASHINESS}" | sha256sum -c -' in sb
     assert "FLASHINESS and FLASHINESS_SHA go together" in sub and "FLASHINESS and FLASHINESS_SHA go together" in sb
     assert '--slope "${SLOPE}" --slope-sha256 "${SLOPE_SHA}"' in sb
+
+
+# ============================================================================ Omri's answers of 2026-12-09
+# (Q2 standard-only versions per group, Q4 lift-share stop, Q5 HUC02 check, S1 missing row, review M1 and M4)
+
+def _edit_final(thr, edit):
+    f = _read_final(thr)
+    edit(f)
+    f.to_csv(thr, index=False)
+
+
+def _old_table(tmp_path):
+    thr_old, meta_old = _write_inputs(tmp_path)
+    return ev.load_thresholds(thr_old, expected_sha256=_sha(thr_old), floor_mm_h=FLOOR, basin_meta=meta_old,
+                              basin_meta_sha256=_sha(meta_old), population=POP, region_map=_region_map())
+
+
+def test_final_table_stops_on_a_development_basin_without_a_row_and_names_it(tmp_path):
+    _, meta = _write_inputs(tmp_path / "in")
+    thr = _write_final(tmp_path)
+    _edit_final(thr, lambda f: f.drop(f.index[f.STAID == "05050505"], inplace=True))
+    with pytest.raises(ev.WyRotationEventScoreError, match=r"05050505"):
+        _load_final(thr, meta, accept_lift_share=0.5)
+    # a basin with a row but has_threshold False is still excluded with its reason, not a stop
+    ok = _load_final(_write_final(tmp_path / "again"), meta)
+    assert ok["rows"]["07070707"]["q2_excluded"] == ev.EXCLUDED_NO_THRESHOLD
+    # the older by-site table keeps its behaviour: a basin without a row is excluded, not a stop
+    old = _old_table(tmp_path / "old")
+    assert any(r["q2_excluded"] == ev.EXCLUDED_NO_ROW for r in old["rows"].values())
+
+
+def test_final_table_huc02_must_equal_basin_metas_and_may_be_blank_only_on_at_site_rows(tmp_path):
+    _, meta = _write_inputs(tmp_path / "in")
+    thr = _write_final(tmp_path)
+    base = _read_final(thr)
+    for b, other in (("03030303", "04"), ("05050505", "07")):
+        f = base.copy()
+        f.loc[f.STAID == b, "HUC02"] = other
+        f.to_csv(thr, index=False)
+        with pytest.raises(ev.WyRotationEventScoreError, match=b):
+            _load_final(thr, meta)
+    f = base.copy()
+    f.loc[f.STAID.isin(["01010101", "03030303"]), "HUC02"] = np.nan
+    f.to_csv(thr, index=False)
+    t = _load_final(thr, meta)
+    assert t["rows"]["01010101"]["region"] == "northeast_mid_atlantic"
+    assert t["rows"]["03030303"]["q2_excluded"] is None
+    for b in ("05050505", "07070707"):
+        f = base.copy()
+        f.loc[f.STAID == b, "HUC02"] = np.nan
+        f.to_csv(thr, index=False)
+        with pytest.raises(ev.WyRotationEventScoreError, match=b):
+            _load_final(thr, meta)
+
+
+def test_a_basin_without_a_huc02_in_basin_meta_is_in_no_region_group(tmp_path):
+    _, meta = _write_inputs(tmp_path / "in")
+    thr = _write_final(tmp_path)
+    m = pd.read_csv(meta, dtype={"STAID": str, "HUC02": str})
+    m.loc[m.STAID == "03030303", "HUC02"] = np.nan
+    m.to_csv(meta, index=False)
+    _edit_final(thr, lambda f: f.__setitem__("HUC02", f["HUC02"].where(f.STAID != "03030303")))
+    t = _load_final(thr, meta)
+    assert t["rows"]["03030303"]["region"] is None
+    g = ev.group_members(t["rows"], ev.region_names(_region_map(), t["rows"]))
+    assert "03030303" in g["national"]
+    assert not any("03030303" in m_ for k, m_ in g.items() if k.startswith("region:"))
+
+
+def test_final_table_lift_share_stops_above_3_percent_unless_accepted(tmp_path):
+    _, meta = _write_inputs(tmp_path / "in")
+    thr = _write_final(tmp_path)                    # q2 lifted at 1 of 3 stations with a threshold
+    with pytest.raises(ev.WyRotationEventScoreError, match="3%|0.03|3 %"):
+        _load_final(thr, meta, accept_lift_share=None)
+    with pytest.raises(ev.WyRotationEventScoreError):
+        _load_final(thr, meta, accept_lift_share=0.05)
+    t = _load_final(thr, meta, accept_lift_share=0.3333)
+    lc = t["lift_check"]
+    assert (lc["n_with_threshold"], lc["n_q2_lifted"], lc["limit"]) == (3, 1, 0.03)
+    assert lc["above_limit"] and lc["accepted"] and lc["accepted_share"] == 0.3333
+    assert lc["share"] == pytest.approx(1 / 3)
+    low = _load_final(_write_final(tmp_path / "low", floor=0.001), meta, floor=0.001, accept_lift_share=None)
+    assert low["lift_check"]["n_q2_lifted"] == 0 and not low["lift_check"]["above_limit"]
+    assert not low["lift_check"]["accepted"]
+    thr_old, meta_old = _write_inputs(tmp_path / "old")
+    with pytest.raises(ev.WyRotationEventScoreError):
+        ev.load_thresholds(thr_old, expected_sha256=_sha(thr_old), floor_mm_h=FLOOR, basin_meta=meta_old,
+                           basin_meta_sha256=_sha(meta_old), population=POP, region_map=_region_map(),
+                           accept_lift_share=0.1)
+
+
+def test_final_table_tier_and_source_must_follow_n_usable_and_has_threshold(tmp_path):
+    _, meta = _write_inputs(tmp_path / "in")
+    thr = _write_final(tmp_path)
+    base = _read_final(thr)
+
+    def usable_too_low_for_standard(f):
+        f.loc[f.STAID == "01010101", "n_usable"] = 12
+
+    def usable_too_high_for_regional(f):
+        f.loc[f.STAID == "05050505", "n_usable"] = 11
+
+    def regional_source_on_at_site(f):
+        f.loc[f.STAID == "01010101", "q_source"] = "regional_huc02_area_ols"
+
+    def at_site_source_on_regional(f):
+        f.loc[f.STAID == "05050505", "q_source"] = "at_site"
+
+    def source_with_no_threshold(f):
+        f.loc[f.STAID == "07070707", "q_source"] = "regional_huc02_area_ols"
+
+    for edit in (usable_too_low_for_standard, usable_too_high_for_regional, regional_source_on_at_site,
+                 at_site_source_on_regional, source_with_no_threshold):
+        f = base.copy()
+        edit(f)
+        f.to_csv(thr, index=False)
+        with pytest.raises(ev.WyRotationEventScoreError):
+            _load_final(thr, meta)
+
+
+def test_final_table_refusal_paths_nan_values_floor_and_columns(tmp_path):
+    _, meta = _write_inputs(tmp_path / "in")
+    thr = _write_final(tmp_path)
+    base = _read_final(thr)
+
+    def nan_raw(f):
+        f.loc[f.STAID == "01010101", "q2_m3s_raw"] = np.nan
+
+    def nan_n_usable(f):
+        f.loc[f.STAID == "01010101", "n_usable"] = np.nan
+
+    def flag_without_threshold(f):
+        f.loc[f.STAID == "07070707", "flag_record_below_q2"] = True
+
+    def zero_floor(f):
+        f["floor_mmh"] = 0.0
+
+    def negative_floor(f):
+        f["floor_mmh"] = -FLOOR
+
+    for edit in (nan_raw, nan_n_usable, flag_without_threshold, zero_floor, negative_floor):
+        f = base.copy()
+        edit(f)
+        f.to_csv(thr, index=False)
+        with pytest.raises(ev.WyRotationEventScoreError):
+            _load_final(thr, meta)
+    for col in ("HUC02", "q2_lifted", "tier"):
+        base.drop(columns=[col]).to_csv(thr, index=False)
+        with pytest.raises(ev.WyRotationEventScoreError):
+            _load_final(thr, meta)
+
+
+def test_final_table_area_tolerance_sits_at_one_part_in_a_billion(tmp_path):
+    _, meta = _write_inputs(tmp_path / "in")
+    thr = _write_final(tmp_path)
+    m0 = pd.read_csv(meta, dtype={"STAID": str, "HUC02": str})
+
+    def with_meta_area(factor):
+        m = m0.copy()
+        m.loc[m.STAID == "01010101", "DRAIN_SQKM"] = AREAS["01010101"] * factor
+        m.to_csv(meta, index=False)
+
+    with_meta_area(1 + 5e-10)
+    _load_final(thr, meta)
+    with_meta_area(1 + 2e-9)
+    with pytest.raises(ev.WyRotationEventScoreError, match="01010101"):
+        _load_final(thr, meta)
+
+
+def test_standard_only_versions_per_region_and_snow_group_and_their_tier_counts(tmp_path):
+    _, meta = _write_inputs(tmp_path / "in")
+    t = _load_final(_write_final(tmp_path), meta)
+    rows = t["rows"]
+    regions = ev.region_names(_region_map(), rows)
+    g = ev.group_members(rows, regions)
+    assert g["region:northeast_mid_atlantic:standard_only"] == {"01010101"}
+    assert g["region:southeast:standard_only"] == set()      # basin 03 is lower_confidence
+    assert g["non_snow:standard_only"] == {"01010101"} and g["snow:standard_only"] == set()
+    assert g["national:standard_only"] == {"01010101"}
+    assert g["snow"] == {"05050505"}
+    extra = {k for k in g if k.endswith(ev.STANDARD_ONLY_SUFFIX) and not k.startswith("national")}
+    assert extra == {f"region:{r}:standard_only" for r in regions} | {"snow:standard_only", "non_snow:standard_only"}
+    c = ev.group_tier_counts(rows, g)
+    assert c["national"]["standard"]["n_stations"] == 1
+    assert c["national"]["regional_estimate"]["n_stations"] == 2
+    assert c["snow"]["regional_estimate"]["n_stations"] == 1 and c["snow"]["standard"]["n_stations"] == 0
+    assert c["non_snow:standard_only"]["standard"]["n_stations"] == 1
+    assert c["non_snow:standard_only"]["lower_confidence"]["n_stations"] == 0
+    assert c["region:southeast"]["lower_confidence"]["n_stations"] == 1
+    old = _old_table(tmp_path / "old")
+    go = ev.group_members(old["rows"], ["southeast"])
+    assert not any(k.endswith(ev.STANDARD_ONLY_SUFFIX) for k in go) and ev.group_tier_counts(old["rows"], go) is None
+
+
+def test_freeze_records_the_lift_share_acceptance_and_the_group_tier_counts(world):
+    thr = _write_final(world["root"] / "final_inputs_q4")
+    refused = world["root"] / "out" / "frozen_q4_refused"
+    with pytest.raises(ev.WyRotationEventScoreError):
+        _freeze(world, refused, thresholds_path=thr, thresholds_sha256=_sha(thr))
+    assert not refused.exists() or not any(refused.iterdir())   # nothing written before the stop
+    out = world["root"] / "out" / "frozen_q4"
+    r = _freeze(world, out, thresholds_path=thr, thresholds_sha256=_sha(thr), accept_lift_share=0.3333)
+    m = r["manifest"]
+    assert m["schema_version"] == 2 and m["event_scores_version"] == "wy_rotation_event_scores_v002"
+    assert m["lift_check"]["accepted"] and m["lift_check"]["accepted_share"] == 0.3333
+    assert m["constants"]["lift_share_limit"] == 0.03
+    assert m["group_tier_counts"]["non_snow:standard_only"]["standard"]["n_stations"] == 1
+    rec = json.loads((out / ev.FROZEN_THRESHOLDS_JSON).read_text(encoding="utf-8"))
+    assert rec["lift_check"] == m["lift_check"] and rec["group_tier_counts"] == m["group_tier_counts"]
+    counts = pd.read_csv(out / ev.FROZEN_COUNTS_CSV)
+    assert {"snow:standard_only", "non_snow:standard_only", "region:southeast:standard_only"} <= set(counts.group)
+
+
+def test_the_older_table_freeze_has_no_lift_check_and_no_tier_groups(frozen):
+    m = frozen["manifest"]
+    assert m["lift_check"] is None and m["group_tier_counts"] is None
+    counts = pd.read_csv(frozen["dir"] / ev.FROZEN_COUNTS_CSV)
+    assert not counts.group.str.endswith(ev.STANDARD_ONLY_SUFFIX).any()
+
+
+@pytest.fixture(scope="module")
+def compared_final(world):
+    """freeze -> five scores -> compare on the tiered, floored final table, so the new groups flow through the
+    scoring masks, the small-cell rule and the comparison outputs."""
+    thr = _write_final(world["root"] / "final_inputs_e2e")
+    out = world["root"] / "out" / "frozen_final_e2e"
+    r0 = _freeze(world, out, thresholds_path=thr, thresholds_sha256=_sha(thr), accept_lift_share=0.3333)
+    frozen_ = {"dir": out, **r0}
+    fake = FakeNH(world)
+    fake.frozen_area = {}
+    for k in range(1, 6):
+        rec = json.loads((out / ev.FROZEN_EVENTS_TEMPLATE.format(cycle=k)).read_text())
+        for b, e in rec["basins"].items():
+            if e["status"] == ev.STATUS_SCORED:
+                fake.frozen_area[(b, k)] = e["area_km2"]
+    mp = pytest.MonkeyPatch()
+    mp.setattr(sc, "sealed_period_series", fake)
+    mp.setattr(wa, "_load_assessment", lambda path: (json.loads(Path(path).read_text()), {}))
+    try:
+        scores = {k: _score(world, frozen_, k, world["root"] / "out" / "scores_final_e2e") for k in range(1, 6)}
+        r = ev.compare(frozen_dir=out, frozen_manifest_sha256=frozen_["manifest_sha256"],
+                       score_paths=[scores[k]["path"] for k in range(1, 6)],
+                       out_dir=world["root"] / "out" / "compare_final_e2e")
+    finally:
+        mp.undo()
+    return {"frozen": frozen_, **r}
+
+
+def test_compare_on_the_final_table_reports_the_standard_only_groups(compared_final):
+    rec = compared_final["record"]
+    new = {"snow:standard_only", "non_snow:standard_only", "region:southeast:standard_only",
+           "region:northeast_mid_atlantic:standard_only", "national:standard_only"}
+    for line in ("q2", "q5"):
+        assert new <= set(rec["comparisons"]["C1"]["lines"][line])
+        assert new <= set(rec["observed_event_counts"][line])
+    assert rec["group_tier_counts"]["non_snow:standard_only"]["standard"]["n_stations"] == 1
+    assert rec["group_tier_counts"]["snow:standard_only"]["standard"]["n_stations"] == 0

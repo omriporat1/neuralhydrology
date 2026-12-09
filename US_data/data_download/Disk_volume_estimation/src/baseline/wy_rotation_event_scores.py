@@ -108,7 +108,10 @@ from .units import runoff_mm_per_h_to_discharge_m3s
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
-EVENT_SCORES_VERSION = "wy_rotation_event_scores_v001"
+# v002 (2026-12-09, Omri's answers Q2/Q4/Q5/S1 to the reader-tiers review): per-group standard-only versions,
+# lift-share stop, HUC02 check, stop on a missing final-table row; frozen files carry schema_version 2
+EVENT_SCORES_VERSION = "wy_rotation_event_scores_v002"
+SCHEMA_VERSION = 2
 PERIOD = wa.PERIOD  # NH "test" = the cycle's assessment year
 
 # 2026-11-19 rule (unchanged) and 2026-12-03 gap rule
@@ -178,8 +181,8 @@ FIGURE_LINE = "q2"
 THRESHOLD_COLUMNS = ("STAID", "n_usable", "q2_m3s", "q5_m3s")   # flood_thresholds_by_site.csv (older form)
 # flood_thresholds_final.csv, written by `scripts/build_flood_thresholds.py apply-floor` (decisions 2026-12-08:
 # three tiers, floor on every tier, results with and without each of the two new tiers)
-FINAL_THRESHOLD_COLUMNS = ("STAID", "tier", "has_threshold", "q_source", "n_usable", "DRAIN_SQKM", "floor_mmh",
-                           "q2_m3s_raw", "q5_m3s_raw", "q2_lifted", "q5_lifted", "q2_m3s", "q5_m3s",
+FINAL_THRESHOLD_COLUMNS = ("STAID", "tier", "has_threshold", "q_source", "n_usable", "DRAIN_SQKM", "HUC02",
+                           "floor_mmh", "q2_m3s_raw", "q5_m3s_raw", "q2_lifted", "q5_lifted", "q2_m3s", "q5_m3s",
                            "flag_record_below_q2")
 THRESHOLD_FORMAT_FINAL = "final_floored_tiered"
 THRESHOLD_FORMAT_BY_SITE = "by_site_standard_only"
@@ -193,6 +196,20 @@ TABLE_AREA_RTOL = 1e-9
 TIER_GROUPS = {"national:without_lower_confidence": (TIER_LOWER,),
                "national:without_regional_estimate": (TIER_REGIONAL,),
                "national:standard_only": (TIER_LOWER, TIER_REGIONAL)}
+# DECIDED (Omri, 2026-12-09, Q2: "standard only per group"): each region group and the snow / non-snow groups get
+# one extra version with standard stations only (suffix below), under the usual small-group rule, plus a count of
+# their stations per tier (group_tier_counts). The three national versions stay as they are.
+STANDARD_ONLY_SUFFIX = ":standard_only"
+# tier and q_source of a final-table row follow from n_usable and has_threshold (build_flood_thresholds.py tier_of
+# and q_source; review M1): >= 15 usable years standard, 10-14 lower_confidence, < 10 regional_estimate
+TIER_MIN_USABLE = {TIER_STANDARD: 15, TIER_LOWER: 10}
+Q_SOURCE_AT_SITE, Q_SOURCE_REGIONAL, Q_SOURCE_NONE = "at_site", "regional_huc02_area_ols", "none"
+# DECIDED (Omri, 2026-12-09, Q4: "recompute and stop"): the reader recomputes the q2-lifted share (q2_lifted among
+# has_threshold rows, all tiers; rule A4's denominator) from the pinned final table and stops above 3 %, unless the
+# run passes an explicit acceptance of that share (recorded in the frozen manifest). The accepted value must equal
+# the recomputed share within LIFT_SHARE_ACCEPT_ATOL (the share to 4 decimals, as the refusal prints it).
+LIFT_SHARE_LIMIT = 0.03
+LIFT_SHARE_ACCEPT_ATOL = 5e-5
 BASIN_META_COLUMNS = ("STAID", "DRAIN_SQKM", "HUC02", "frac_snow")
 DEFAULT_SELECTION_POLICY = "config/stage1_compact_package_selection_v001.yaml"
 
@@ -654,28 +671,82 @@ def _check_final_table(thr, path, floor: float) -> float:
         problems.append("flagged stations without a threshold")
     if (thr["flag_record_below_q2"] & (thr["tier"] != TIER_REGIONAL)).any():
         problems.append("flagged stations outside the regional_estimate tier")
+    # review M1: tier from n_usable and q_source from tier and has_threshold, as the build sets them
+    nu = pd.to_numeric(thr["n_usable"], errors="coerce")
+    want_tier = np.where(nu >= TIER_MIN_USABLE[TIER_STANDARD], TIER_STANDARD,
+                         np.where(nu >= TIER_MIN_USABLE[TIER_LOWER], TIER_LOWER, TIER_REGIONAL))
+    off_tier = thr["tier"].astype(str) != want_tier
+    if off_tier.any():
+        problems.append(f"tier does not follow from n_usable (>= 15 standard, 10-14 lower_confidence, < 10 "
+                        f"regional_estimate): {thr.STAID[off_tier].tolist()[:5]}")
+    want_src = np.where(~has, Q_SOURCE_NONE,
+                        np.where(thr["tier"] == TIER_REGIONAL, Q_SOURCE_REGIONAL, Q_SOURCE_AT_SITE))
+    off_src = thr["q_source"].astype(str) != want_src
+    if off_src.any():
+        problems.append(f"q_source does not follow from tier and has_threshold (at_site / "
+                        f"regional_huc02_area_ols / none): {thr.STAID[off_src].tolist()[:5]}")
     if problems:
         raise WyRotationEventScoreError(f"threshold file {path} refused:\n  " + "\n  ".join(problems))
     return table_floor
 
 
+def lift_share_check(thr, path, accept_lift_share: Optional[float]) -> dict[str, Any]:
+    """Q4 (Omri, 2026-12-09): the q2-lifted share of the final table (q2_lifted among has_threshold rows, all
+    tiers), recomputed here from the pinned CSV. Above LIFT_SHARE_LIMIT it stops unless ``accept_lift_share``
+    equals the share (to 4 decimals); a given acceptance that does not equal the share stops too."""
+    has = thr["has_threshold"]
+    n_has = int(has.sum())
+    n_lift = int((has & thr["q2_lifted"]).sum())
+    share = (n_lift / n_has) if n_has else None
+    above = bool(share is not None and share > LIFT_SHARE_LIMIT)
+    acc = None if accept_lift_share is None else float(accept_lift_share)
+    if acc is not None and (share is None or not math.isfinite(acc)
+                            or abs(acc - share) > LIFT_SHARE_ACCEPT_ATOL):
+        raise WyRotationEventScoreError(
+            f"threshold file {path}: the accepted lift share {accept_lift_share!r} is not the table's q2-lifted "
+            f"share {('n/a' if share is None else f'{share:.4f}')} ({n_lift} of {n_has} stations with a threshold)")
+    if above and acc is None:
+        raise WyRotationEventScoreError(
+            f"threshold file {path}: q2 is lifted by the floor at {n_lift} of {n_has} stations with a threshold "
+            f"({share:.4f}), above the {LIFT_SHARE_LIMIT:.0%} limit (rule A4); the floor value goes back to Omri. "
+            f"To proceed with this table, pass the accepted share {share:.4f} explicitly (--accept-lift-share)")
+    return {"rule": "q2_lifted among has_threshold rows, all tiers (rule A4 denominator); recomputed from the "
+                    "pinned final table",
+            "n_with_threshold": n_has, "n_q2_lifted": n_lift, "share": share, "limit": LIFT_SHARE_LIMIT,
+            "above_limit": above, "accepted_share": acc,
+            "accepted": bool(above and acc is not None)}
+
+
+def _huc02_text(v) -> Optional[str]:
+    """A HUC02 cell as text; None when blank or missing."""
+    if v is None or (isinstance(v, float) and math.isnan(v)):
+        return None
+    t = str(v).strip()
+    return t if t and t.lower() != "nan" else None
+
+
 def load_thresholds(path, *, expected_sha256: str, floor_mm_h: float, basin_meta, basin_meta_sha256: str,
-                    population: Sequence[str], region_map: Mapping[str, str]) -> dict[str, Any]:
+                    population: Sequence[str], region_map: Mapping[str, str],
+                    accept_lift_share: Optional[float] = None) -> dict[str, Any]:
     """The frozen threshold table, one row per population basin. Two table forms (refuses any other):
 
     * ``flood_thresholds_final.csv`` (``build_flood_thresholds.py apply-floor``; decisions 2026-12-08): all three
       tiers are kept. The table is already floored: its floor must equal ``floor_mm_h`` and is not applied
       again. Per basin and line the reader verifies T = max(raw, floor_mm_h * DRAIN_SQKM / 3.6), with the
-      table's area equal to basin_meta's, so the floor in m3/s is the one this module would apply. A basin is
-      excluded from a line when it has no row or ``has_threshold`` is False. ``tier``, ``q_source`` and
-      ``flag_record_below_q2`` are carried to the row; ``{line}_floor_lifted`` is the table's lift.
+      table's area equal to basin_meta's, so the floor in m3/s is the one this module would apply. A development
+      basin without a row stops the run, named (S1, Omri 2026-12-09); a basin with ``has_threshold`` False is
+      excluded from both lines. ``tier``, ``q_source`` and ``flag_record_below_q2`` are carried to the row;
+      ``{line}_floor_lifted`` is the table's lift. The table's HUC02 must equal basin_meta's; a blank table
+      HUC02 is allowed only on standard / lower_confidence rows (Q5). The q2-lifted share is recomputed and
+      stops above 3 % unless ``accept_lift_share`` accepts it (Q4; ``lift_share_check``).
     * ``flood_thresholds_by_site.csv`` (older form, standard tier only): T = max(q_own, floor_mm_h *
       DRAIN_SQKM / 3.6) per line (2026-12-03 floor rule; the area is the basin_meta drainage area, the one the
       threshold producer uses for its mm/h columns). A basin is excluded from a line when it has no row, fewer
       than 15 usable water years, a non-finite own flood, or T <= 0. ``tier``, ``q_source`` and the flag are
       None (the table has none).
 
-    Region from HUC02 through the selection policy's macro-region map; snow = frac_snow >= 0.3."""
+    Region from basin_meta's HUC02 through the selection policy's macro-region map; a basin without a HUC02 in
+    basin_meta is in no region group (Q6, Omri 2026-12-09); snow = frac_snow >= 0.3."""
     import pandas as pd
 
     _check_sha(Path(path), expected_sha256, "threshold file")
@@ -696,6 +767,17 @@ def load_thresholds(path, *, expected_sha256: str, floor_mm_h: float, basin_meta
             f"threshold file {path} has {len(extra)} STAID row(s) not in the development population, "
             f"e.g. {extra[:5]}")
     table_floor = _check_final_table(thr, path, floor) if final else None
+    if final:
+        lift_check = lift_share_check(thr, path, accept_lift_share)
+        no_row = sorted(set(map(str, population)) - set(thr["STAID"].astype(str)))
+        if no_row:
+            raise WyRotationEventScoreError(
+                f"threshold file {path} has no row for {len(no_row)} development basin(s): {no_row[:20]}"
+                f"{' ...' if len(no_row) > 20 else ''}; the final table holds every development basin (S1)")
+    else:
+        if accept_lift_share is not None:
+            raise WyRotationEventScoreError("accept_lift_share applies to flood_thresholds_final.csv only")
+        lift_check = None
     meta = pd.read_csv(basin_meta, dtype={"STAID": str, "HUC02": str})
     missing_cols = [c for c in BASIN_META_COLUMNS if c not in meta.columns]
     if missing_cols:
@@ -716,10 +798,11 @@ def load_thresholds(path, *, expected_sha256: str, floor_mm_h: float, basin_meta
             raise WyRotationEventScoreError(f"basin {b}: basin_meta frac_snow is not finite")
         from .compact_selection import macro_region_for_huc02
 
-        region = macro_region_for_huc02(str(m["HUC02"]), dict(region_map))
+        huc = _huc02_text(m["HUC02"])
+        region = None if huc is None else macro_region_for_huc02(huc, dict(region_map))
         floor_m3s = float(runoff_mm_per_h_to_discharge_m3s(floor, area))
         row = {"STAID": b, "region": region, "snow": bool(snow >= SNOW_FRACTION_MIN), "frac_snow": snow,
-               "HUC02": str(m["HUC02"]), "DRAIN_SQKM": area, "floor_m3s": floor_m3s,
+               "HUC02": huc, "DRAIN_SQKM": area, "floor_m3s": floor_m3s,
                "tier": None, "q_source": None, "flag_record_below_q2": None}
         in_table = b in thr.index
         n_usable = None
@@ -733,6 +816,18 @@ def load_thresholds(path, *, expected_sha256: str, floor_mm_h: float, basin_meta
             has = bool(t_["has_threshold"])
             row.update({"tier": str(t_["tier"]), "q_source": str(t_["q_source"]),
                         "flag_record_below_q2": bool(t_["flag_record_below_q2"])})
+            # Q5 (Omri, 2026-12-09): the table's HUC02 (the regional fit's) must be basin_meta's (the region
+            # groups'); a blank table HUC02 only on at-site rows
+            t_huc = _huc02_text(t_["HUC02"])
+            if t_huc is None:
+                if row["tier"] not in (TIER_STANDARD, TIER_LOWER):
+                    raise WyRotationEventScoreError(
+                        f"basin {b}: the threshold table has no HUC02 on a {row['tier']} row; a blank HUC02 is "
+                        "allowed only on standard / lower_confidence rows")
+            elif t_huc != huc:
+                raise WyRotationEventScoreError(
+                    f"basin {b}: the threshold table's HUC02 {t_huc!r} differs from basin_meta's {huc!r}; the "
+                    "regional value and the region group would come from different regions")
             if has:
                 ta = float(t_["DRAIN_SQKM"])
                 if not (math.isfinite(ta) and math.isclose(ta, area, rel_tol=TABLE_AREA_RTOL, abs_tol=0.0)):
@@ -787,6 +882,7 @@ def load_thresholds(path, *, expected_sha256: str, floor_mm_h: float, basin_meta
                 k: sum(1 for r in scored if r["tier"] == k and r[f"{line}_floor_lifted"]) for k in TIERS}
             counts[line]["n_scored_flagged"] = sum(1 for r in scored if r["flag_record_below_q2"])
     return {"floor_mm_h": floor, "rows": rows, "counts": counts, "format": fmt, "table_floor_mm_h": table_floor,
+            "lift_check": lift_check,
             "floor_applied_by": ("threshold table (build_flood_thresholds.py apply-floor); verified here, not "
                                  "applied again") if final else "this module"}
 
@@ -884,7 +980,24 @@ def group_members(rows: Mapping[str, Mapping], regions: Sequence[str]) -> dict[s
     if any(v.get("tier") is not None for v in rows.values()):
         for g, drop in TIER_GROUPS.items():
             groups[g] = {b for b, v in rows.items() if v.get("tier") not in drop}
+        # Q2 (Omri, 2026-12-09): each region and the snow / non-snow groups, standard stations only
+        for g in [k for k in groups if k.startswith("region:") or k in ("snow", "non_snow")]:
+            groups[g + STANDARD_ONLY_SUFFIX] = {b for b in groups[g] if rows[b].get("tier") == TIER_STANDARD}
     return groups
+
+
+def group_tier_counts(rows: Mapping[str, Mapping], groups: Mapping[str, set]) -> Optional[dict[str, dict]]:
+    """Per group, its stations per tier and, of those, the ones with a threshold on each line (Q2: "a count of
+    their stations per tier"). None for a table without tiers."""
+    if not any(v.get("tier") is not None for v in rows.values()):
+        return None
+    out = {}
+    for g, mem in groups.items():
+        out[g] = {k: {"n_stations": sum(1 for b in mem if rows[b].get("tier") == k),
+                      **{f"n_scored_{line}": sum(1 for b in mem if rows[b].get("tier") == k
+                                                 and rows[b][f"{line}_excluded"] is None) for line in LINES}}
+                  for k in TIERS}
+    return out
 
 
 # ============================================================================ freeze (observations only)
@@ -1053,10 +1166,12 @@ def freeze(*, project_root, contract_path, data_dir, thresholds_path, thresholds
            basin_meta, basin_meta_sha256: str, out_dir, slope_path, slope_sha256: str,
            slope_column: str = DEFAULT_SLOPE_COLUMN, flashiness_path=None, flashiness_sha256: Optional[str] = None,
            flashiness_column: str = DEFAULT_FLASHINESS_COLUMN, selection_policy=None, workers: int = 1,
-           year_start_hours_are_gap: bool = YEAR_START_HOURS_ARE_GAP) -> dict[str, Any]:
+           year_start_hours_are_gap: bool = YEAR_START_HOURS_ARE_GAP,
+           accept_lift_share: Optional[float] = None) -> dict[str, Any]:
     """Write the frozen threshold table, observed event lists, counts and basin attributes, then the
     manifest (last). The slope file is required and pinned; the flashiness file is optional (it comes later
-    from the threshold session's observation-only step) but refuses unless pinned."""
+    from the threshold session's observation-only step) but refuses unless pinned. ``accept_lift_share``: the
+    explicit acceptance of a final table's q2-lifted share above 3 % (Q4), recorded in the manifest."""
     from .compact_selection import build_macro_region_map, load_selection_policy
 
     if (flashiness_path is None) != (flashiness_sha256 is None):
@@ -1075,9 +1190,10 @@ def freeze(*, project_root, contract_path, data_dir, thresholds_path, thresholds
     region_map = build_macro_region_map(load_selection_policy(policy_path))
     thr = load_thresholds(thresholds_path, expected_sha256=thresholds_sha256, floor_mm_h=floor_mm_h,
                           basin_meta=basin_meta, basin_meta_sha256=basin_meta_sha256, population=population,
-                          region_map=region_map)
+                          region_map=region_map, accept_lift_share=accept_lift_share)
     regions = region_names(region_map, thr["rows"])
     groups = group_members(thr["rows"], regions)
+    tier_counts = group_tier_counts(thr["rows"], groups)
     attr_values = {"area": {b: float(thr["rows"][b]["DRAIN_SQKM"]) for b in population},
                    "slope": load_attribute(slope_path, expected_sha256=slope_sha256, column=slope_column,
                                            population=population, label="slope")}
@@ -1115,11 +1231,12 @@ def freeze(*, project_root, contract_path, data_dir, thresholds_path, thresholds
     outputs = {}
     # the 15-year exclusion is this module's only for the older by-site table; the final table sets tiers
     min_usable = MIN_USABLE_YEARS if thr["format"] == THRESHOLD_FORMAT_BY_SITE else None
-    thr_record = {"schema": "flashnh_wy_rotation_event_thresholds", "schema_version": 1,
+    thr_record = {"schema": "flashnh_wy_rotation_event_thresholds", "schema_version": SCHEMA_VERSION,
                   "event_scores_version": EVENT_SCORES_VERSION, "floor_mm_h": thr["floor_mm_h"],
                   "threshold_format": thr["format"], "table_floor_mm_h": thr["table_floor_mm_h"],
                   "floor_applied_by": thr["floor_applied_by"],
                   "min_usable_years": min_usable, "snow_fraction_min": SNOW_FRACTION_MIN,
+                  "lift_check": thr["lift_check"], "group_tier_counts": tier_counts,
                   "regions": regions, "counts": thr["counts"], "rows": thr["rows"]}
     outputs[FROZEN_THRESHOLDS_JSON] = sc._write_new(out / FROZEN_THRESHOLDS_JSON, thr_record)
     outputs[FROZEN_THRESHOLDS_CSV] = sc._write_bytes_once(out / FROZEN_THRESHOLDS_CSV,
@@ -1130,7 +1247,7 @@ def freeze(*, project_root, contract_path, data_dir, thresholds_path, thresholds
         name = FROZEN_EVENTS_TEMPLATE.format(cycle=k)
         status = {b: e["status"] for b, e in per_cycle[k].items()}
         status_counts[str(k)] = _count_values(status.values())
-        record = {"schema": "flashnh_wy_rotation_observed_events", "schema_version": 1,
+        record = {"schema": "flashnh_wy_rotation_observed_events", "schema_version": SCHEMA_VERSION,
                   "event_scores_version": EVENT_SCORES_VERSION, "cycle": int(k),
                   "water_year": int(c["info"]["assessment_wy"]), "period": PERIOD, "sealing": c["info"],
                   "grid_first_utc": str(np.datetime_as_string(c["grid_first"], unit="s")),
@@ -1146,7 +1263,7 @@ def freeze(*, project_root, contract_path, data_dir, thresholds_path, thresholds
     outputs[FROZEN_ATTRIBUTES_CSV] = sc._write_bytes_once(out / FROZEN_ATTRIBUTES_CSV, _attributes_csv_bytes(attr_table))
     small = [{k: r[k] for k in ("line", "group", "cycle", "n_events")} for r in counts if r["below_min_events"]]
     manifest = {
-        "schema": "flashnh_wy_rotation_event_freeze_manifest", "schema_version": 1,
+        "schema": "flashnh_wy_rotation_event_freeze_manifest", "schema_version": SCHEMA_VERSION,
         "event_scores_version": EVENT_SCORES_VERSION, "module_sha256": _own_sha256(),
         "shared_files_sha256": shared_files_sha256(),
         "repo_commit": _repo_commit(root), "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
@@ -1168,6 +1285,7 @@ def freeze(*, project_root, contract_path, data_dir, thresholds_path, thresholds
                       "min_events_per_cell": MIN_EVENTS_PER_CELL,
                       "min_usable_years": min_usable, "snow_fraction_min": SNOW_FRACTION_MIN,
                       "threshold_format": thr["format"], "table_floor_mm_h": thr["table_floor_mm_h"],
+                      "lift_share_limit": LIFT_SHARE_LIMIT if thr["lift_check"] is not None else None,
                       "seq_length": SEQ_LENGTH, "target": sc.TARGET, "period": PERIOD, "lines": list(LINES),
                       "min_hits_timing": MIN_HITS_TIMING, "min_hits_basin_attribute": MIN_HITS_BASIN_ATTRIBUTE,
                       "min_hits_basin_attribute_cycle": MIN_HITS_BASIN_ATTRIBUTE_CYCLE,
@@ -1177,6 +1295,7 @@ def freeze(*, project_root, contract_path, data_dir, thresholds_path, thresholds
                       "area_source": "basin_meta DRAIN_SQKM (km2)"},
         "attribute_n_missing": attr_missing,
         "regions": regions, "status_counts_per_cycle": status_counts, "threshold_counts": thr["counts"],
+        "lift_check": thr["lift_check"], "group_tier_counts": tier_counts,
         "year_start": {str(k): ctx.cycles[k]["year_start"] for k in sorted(ctx.cycles)},
         "small_cells": small, "n_small_cells": len(small), "n_cells": len(counts),
         "outputs": outputs,
@@ -1399,7 +1518,7 @@ def score_cycle(*, cycle: int, frozen_dir, frozen_manifest_sha256: str, assessme
                                           "n_basins": len(per_basin), "n_obs_bit_identical": n_bit_identical,
                                           "max_obs_rel_diff": max_rel, "per_basin": per_basin}
     record = {
-        "schema": "flashnh_wy_rotation_event_scores", "schema_version": 1,
+        "schema": "flashnh_wy_rotation_event_scores", "schema_version": SCHEMA_VERSION,
         "event_scores_version": EVENT_SCORES_VERSION, "module_sha256": _own_sha256(),
         "shared_files_sha256": shared_sha,
         "repo_commit": _repo_commit(root), "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
@@ -2032,12 +2151,13 @@ def compare(*, frozen_dir, frozen_manifest_sha256: str, score_paths: Sequence, o
                 obs_counts.setdefault(line, {}).setdefault(g, {})[str(c)] = {"kept": n_k, "dropped_gap": n_d,
                                                                             "dropped_year_start": n_y}
     record = {
-        "schema": "flashnh_wy_rotation_event_comparison", "schema_version": 1,
+        "schema": "flashnh_wy_rotation_event_comparison", "schema_version": SCHEMA_VERSION,
         "event_scores_version": EVENT_SCORES_VERSION, "module_sha256": _own_sha256(),
         "shared_files_sha256": shared_sha,
         "frozen_manifest_sha256": frozen["manifest_sha256"], "cycles": cycles,
         "score_files": {str(c): {"path": str(p), "sha256": sc.sha256_file(p)} for c, (_, p) in loaded.items()},
         "population": frozen["manifest"]["population"], "groups": {g: len(m) for g, m in groups.items()},
+        "group_tier_counts": group_tier_counts(rows_thr, groups),
         "definitions": {
             "rates": "pooled over the basins of a group (and the cycles, for 'pooled'): CSI = H/(H+M+F), "
                      "recall = H/(H+M), precision = H/(H+F)",
@@ -2330,6 +2450,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     f.add_argument("--selection-policy", default=None)
     f.add_argument("--out-dir", required=True)
     f.add_argument("--workers", type=int, default=1)
+    f.add_argument("--accept-lift-share", type=float, default=None,
+                   help="final table only: explicit acceptance of a q2-lifted share above 3 %% (the share to 4 "
+                        "decimals, as the refusal prints it); recorded in the frozen manifest")
     s = sub.add_parser("score", help="one cycle's event scores from the kept stage-C result files")
     s.add_argument("--project-root", required=True)
     s.add_argument("--cycle", required=True, type=int)
@@ -2353,8 +2476,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                    basin_meta=a.basin_meta, basin_meta_sha256=a.basin_meta_sha256, out_dir=a.out_dir,
                    slope_path=a.slope, slope_sha256=a.slope_sha256, slope_column=a.slope_column,
                    flashiness_path=a.flashiness, flashiness_sha256=a.flashiness_sha256,
-                   flashiness_column=a.flashiness_column, selection_policy=a.selection_policy, workers=a.workers)
+                   flashiness_column=a.flashiness_column, selection_policy=a.selection_policy, workers=a.workers,
+                   accept_lift_share=a.accept_lift_share)
         print(json.dumps({"manifest_sha256": r["manifest_sha256"], "small_cells": r["manifest"]["n_small_cells"],
+                          "lift_check": r["manifest"]["lift_check"],
                           "status_counts": r["manifest"]["status_counts_per_cycle"]}, indent=1))
     elif a.cmd == "score":
         r = score_cycle(cycle=a.cycle, frozen_dir=a.frozen_dir, frozen_manifest_sha256=a.frozen_manifest_sha256,
