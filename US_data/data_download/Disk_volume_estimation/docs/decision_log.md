@@ -2,6 +2,77 @@
 
 # Decision Log
 
+## 2026-12-09 — Event-score reader on the tiered table: Omri's answers Q1-Q7 and S1, seven regions kept, regional rows without HUC02 excluded (020affa, a5bf0e9); long-context study: four-arm ablation and explanation analysis adopted, architecture deferred; 3 % floor check runs when the download lands — record only
+
+**Decisions (Omri, 2026-12-09, Day 2026-12-09 control session and session "lit review discussion").** Nothing sealed was opened. No real threshold or event score exists. The full drafts are:
+- `.scratch_local/review_packets/20261208_reader_tiers/DECISION_LOG_DRAFT_reader_tiers.md` (reader answers);
+- `.scratch_local/reader_q_answers_20261209/DECISION_LOG_DRAFT_reader_q_answers.md` (what was built);
+- `.scratch_local/lit_review_long_context_20261203/DECISION_LOG_DRAFT_lit_review.md` (literature review and answers).
+
+**Event-score reader on the final tiered threshold table.** The questions came from the review of 32389fb (`.scratch_local/review_packets/20261208_reader_tiers/REVIEW_20261209.md`).
+- **Q1: one area source, keep the stop.** basin_meta (STAID, HUC02, DRAIN_SQKM, frac_snow) is built from the same GAGES-II table as the threshold build, by `scripts/build_event_basin_meta.py`.
+  - It holds 2307 development basins, 175 of them snow (frac_snow ≥ 0.3).
+  - The reader's area stop stays as a guard.
+  - The training package's own area table is checked against it at the freeze, on Moriah; that check is still open.
+- **Q2: standard-only version per group.** Every region group and the snow and non-snow groups get a `:standard_only` version, under the small-group rule. Station counts per tier are recorded for each group.
+- **Regions: keep the seven macro-regions** of the 2026-12-03 decision. The "three regions" in the question's wording was a loose summary, not a new grouping.
+- **Q3: count only.** Flagged regional-estimate stations are counted (`n_scored_flagged`); no extra version.
+- **Q4: recompute and stop.**
+  - The reader recomputes the lifted share: `q2_lifted` among rows with a threshold, all tiers.
+  - It stops above 3 % unless the run passes an acceptance equal to the table's share (`--accept-lift-share`; sbatch `LIFT_SHARE_ACCEPT`). The acceptance is recorded in the manifest.
+  - Exactly 3 % passes.
+- **Q5: HUC02 from the same source, checked.** A table HUC02 that differs from basin_meta's stops the run. A blank HUC02 is allowed on at-site rows (standard, lower_confidence).
+  - **Amended after the review:** a regional-estimate row with a blank HUC02 and no threshold (reason "no_region") is excluded with its reason and does not stop the freeze.
+  - A blank HUC02 on a row that has a regional-estimate threshold still stops.
+- **Q6: confirmed.** An at-site station with no HUC02 counts in the national and snow / non-snow results, and in no region.
+- **Q7: null is fine.** `min_usable_years` is null for the final table; `threshold_format` and `table_floor_mm_h` are recorded beside it.
+- **S1: stop on a missing row.** On the final table, a development basin with no row stops the run and is named. The older by-site table is unchanged.
+- **Code and review.**
+  - 020affa: reader v002, the basin_meta builder and the sbatch flag.
+  - Review `.scratch_local/review_packets/20261209_reader_v002/REVIEW.md`: PASS WITH FIXES, no blocker.
+  - a5bf0e9 holds fixes 1-5 and the Q5 amendment:
+    1. the builder checks the development list against the split contract;
+    2. the builder gets its own tests;
+    3. a HUC02 made only of spaces counts as blank;
+    4. only development rows are read from the static parquet;
+    5. a clearer message for zero-padding mismatches.
+  - 118 tests pass. The builder output is unchanged (same sha256).
+  - The contract check was tested with a stubbed contract; the real contract is on Moriah.
+- **On the TEST rebuild (942 stations):** HUC02 is consistent, the lifted share is 1.06 %, and S1 stops on the full 2307 population, as intended.
+
+**3 % floor check: standing go.** Omri: "Let's start the 3% floor check whenever the data enables. Progress whatever we can, you don't need my approval of that if it's ready and waiting for a download."
+- The full threshold build, the floor-lift share and the reader's lift check run as soon as the development download finishes (expected 2026-12-10), with no new approval.
+- Above 3 %, the floor still goes back to Omri (2026-12-08 rule).
+
+**Long-context study (literature review of 2026-12-03, discussed today).** The full texts of 8 key papers were checked first (`fulltext_check_*.md`).
+- Corrections: MF-LSTM is in Hy2DL, not NeuralHydrology. The cost figures and the share of floods from older rain were restated. No paper removes the long-memory branch and measures what it adds.
+- Conclusion: a small or null gain at dry-basin peaks is more likely than first stated, so the study is planned so that a null result is a finding.
+- **Proposal A adopted, as a four-arm ablation:**
+  1. 120 h hourly (the stage-1 model);
+  2. 336 h hourly;
+  3. 120 h hourly plus about 9 days of daily steps (the same 14-day span as arm 2);
+  4. 120 h hourly plus about 360 days of daily steps.
+  - Comparisons: 2 vs 3 is resolution at the same span; 3 vs 4 is how far back; 1 vs the others is the value of each kind of history.
+  - Same basins, targets, lead, loss, checkpoint rule and seeds as the stage-1 model; the daily branch's parameter count is controlled.
+  - Several seeds per arm; event scores, not only NSE.
+  - The compute budget is relatively open.
+  - Daily inputs may come from sources the hourly model does not see (IMERG-late, GDAS, ERA5-Land, per proposal section 3.3.3). Which variables to use is open.
+  - Dry basins are not a goal in themselves; which basins and events gain is a later analysis.
+- **Proposal D adopted.** An analysis of which events and basins gain is planned:
+  - event types such as recent rain, wetness built up over weeks, and snowmelt; the event-type definition needs its own design and review;
+  - probing the memory cells against wetness or snow proxies is optional, decided after the architecture.
+- **Proposals B and C (MF-LSTM vs MTS-LSTM vs a custom design) are deferred** to a separate architecture discussion, after the science is agreed. That discussion covers fairness, the daily-hourly hand-over (day boundary, time zone, delay, bias at the seam) and the daily variables.
+- **Open checks:**
+  - Check 1 (model classes) and check 3 (baseline) are answered.
+  - Check 2 (the daily source) is partly answered: record length per source against every training year, basin-average extraction and consistency with MRMS remain.
+- **Follow-ups (named, not started):**
+  1. an architecture discussion (B/C);
+  2. a daily-data check: record lengths of IMERG-late, GDAS and ERA5-Land against the training years, the seam with MRMS, and the variable choice;
+  3. the event-type definition for the D analysis, with its own design and review.
+- **Next:** show the four-arm design to Efrat at the next biweekly meeting (2026-12-16).
+- The full texts are in `pdfs/short/` (19 PDFs) and `txt2/`, and in Omri's Zotero collection "Flash-NH long-context review".
+- No code, run or data download is authorized by this entry.
+
 ## 2026-12-08 — Flood thresholds: 80 % usable year, three tiers, regional estimate with flag, floor 0.02 mm/h and the five build rules; sealed event-score choices 1-6; step-runner review fixes, O1 and O6; development download restarted faster — record only
 
 **Decisions (Omri, 2026-12-08, Day 2026-12-08 control session).** Nothing sealed was opened. No real threshold or event score exists. The full drafts, with evidence and the strongest argument against each, are:

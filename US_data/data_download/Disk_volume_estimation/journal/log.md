@@ -2,6 +2,36 @@
 
 Format: date, 3-5 lines (did / output links / tomorrow). Written by `/eod`.
 
+## 2026-12-09 (Wed)
+- **Event-score reader on the tiered table:**
+  - the review of 32389fb led to the questions Q1-Q7 and S1, which Omri answered one by one;
+  - reader v002 and the basin_meta builder: 020affa;
+  - review `.scratch_local/review_packets/20261209_reader_v002/`: pass with fixes;
+  - fixes and the Q5 amendment (a regional row with no HUC02 is excluded with a reason): a5bf0e9. 118 tests pass;
+  - the seven regions are kept;
+  - decision-log entry 2026-12-09.
+- **Long-context literature review discussed:**
+  - 8 key papers checked against their full text;
+  - adopted: a four-arm ablation (120 h, 336 h, 120 h + 9 d daily, 120 h + 360 d daily) and an analysis of which events and basins gain;
+  - the architecture is deferred;
+  - draft: `.scratch_local/lit_review_long_context_20261203/DECISION_LOG_DRAFT_lit_review.md`.
+- **Other work:**
+  - **IMS radar (Liron's INCA handover):**
+    - checked on h2o: a 1 km ITM grid, 10-min rain depth, the hourly-file conventions, and the disagr files are ICON forecasts;
+    - process note for Liron and a Hebrew email draft to the IMS in `Experiments/Calculate_mean_basin_rain_from_gauges/IMS_2026_handover/`; Omri will revise the email himself.
+  - **Groundwater course:** classes 2 onward are pending; the course session will convert class 2 right after class 3.
+  - **h2o** `/home` showed a "full" warning.
+- **Standing go:** the 3 % floor check runs as soon as the development download lands, without new approval.
+- **Waiting on Omri:**
+  - pushing 32389fb, 020affa and a5bf0e9;
+  - the go to build the sealed event-score entry;
+  - the four-arm design for Efrat (meeting 12-16);
+  - the IMS email;
+  - deleting the literature-review leftovers.
+- **Tomorrow (Thu 12-10):**
+  - when the development download finishes (about 15:00-18:00 local), run the full threshold build and the 3 % floor-lift check;
+  - groundwater class 2.
+- **Scheduled:** personal 13:00-13:30; personal 14:00-16:00. The IGS abstract (due 12-31) waits for the event scores.
 ## 2026-12-08 (Tue)
 - **Flood thresholds re-decided and rebuilt.**
   - The rules: a year is usable at 80 % valid hours; tiers standard (15+), lower confidence (10-14) and regional estimate (<10, flagged); floor 0.02 mm/h; held-out stations use the frozen development fit; plus five build rules.
@@ -23,7 +53,8 @@ Format: date, 3-5 lines (did / output links / tomorrow). Written by `/eod`.
   - check the usage reset (about 12:00);
   - take the `reader-tiers` result to its review gate;
   - decide whether to start the sealed-entry build;
-  - check the h2o download.
+  - check the h2o download;
+  - book time this week to go through the long-vs-short-context literature review with Omri (`.scratch_local/lit_review_long_context_20261203/READING_LIST.md` + `DECISION_LOG_DRAFT_lit_review.md`), in a fresh session; Omri wants it soon.
 - **Scheduled:**
   - personal 08:45-09:00;
   - lab meeting 09:30-10:45;
