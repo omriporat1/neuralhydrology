@@ -151,38 +151,80 @@ def test_point_a_refuses_finalised_or_rescore_pending(proj, marker, match):
         runner.check_no_rescore_path_needed(STAGE, WY)
 
 
-def test_event_score_seam_refuses_in_every_state(proj):
+def _seam_kwargs(tmp_path, **extra):
+    """The seam's arguments: a fake manifest and procedure (nothing past the
+    seam's own checks is reached in these tests) and a development freeze pin."""
+    kw = {"stage_id": STAGE, "manifest": {}, "scoring_procedure": {}, "dev_freeze_dir": tmp_path / "devfreeze",
+          "dev_freeze_sha256": "0" * 64}
+    kw.update(extra)
+    return kw
+
+
+def test_event_score_seam_refuses_in_every_state(proj, tmp_path, monkeypatch):
+    from src.baseline import sealed_event_scores as se
     root = sealed.scope_root(STAGE, WY)
     root.mkdir(parents=True)
-    step = lambda: runner.run_event_scores_step(stage_id=STAGE, scope_id=WY, slot="dev_wy2026")  # noqa: E731
+    step = lambda sub, **x: runner.run_event_scores_step(  # noqa: E731
+        **_seam_kwargs(tmp_path, scope_id=WY, slot="dev_wy2026", substep=sub, **x))
+    with pytest.raises(runner.SealedOpeningRunnerError, match="unknown event-score sub-step"):
+        step("both")
     with pytest.raises(runner.SealedOpeningRunnerError, match="not finalised"):
-        step()
+        step("freeze")
     (root / sealed.FINAL_NAME).mkdir()
-    with pytest.raises(runner.SealedOpeningRunnerError, match="not built"):
-        step()
+    monkeypatch.setattr(se, "SLOPE_FLASHINESS_EDGES", None)
+    with pytest.raises(se.SealedEventScoresError, match="open point C"):  # Omri's bins question, before any read
+        step("freeze")
+    with pytest.raises(runner.SealedOpeningRunnerError, match="takes no acknowledgement"):
+        step("freeze", ack_counts_sha256="1" * 64)
+    with pytest.raises(se.SealedEventScoresError, match="interface point A"):  # no finalised-opening reader yet
+        step("score", ack_counts_sha256="1" * 64)
     (root / sealed.RESCORE_NAME).write_text("{}")
     with pytest.raises(runner.SealedOpeningRunnerError, match="re-score marker"):
-        step()
+        step("freeze")
 
 
-def test_event_score_seam_is_one_folder_per_slot(proj):
+def test_event_score_seam_calls_the_sealed_entry(proj, tmp_path, monkeypatch):
+    """Interface point B: ``freeze`` calls ``freeze_slot`` and ``score`` calls
+    ``score_slot`` with the acknowledgement and the reader."""
+    from src.baseline import sealed_event_scores as se
+    (sealed.scope_root(STAGE, WY) / sealed.FINAL_NAME).mkdir(parents=True)
+    calls = []
+    monkeypatch.setattr(se, "freeze_slot", lambda **k: calls.append(("freeze", k)) or {"ok": "freeze"})
+    monkeypatch.setattr(se, "score_slot", lambda **k: calls.append(("score", k)) or {"ok": "score"})
+    reader = object()
+    kw = _seam_kwargs(tmp_path, scope_id=WY, slot="dev_wy2026")
+    assert runner.run_event_scores_step(**kw, substep="freeze", workers=3) == {"ok": "freeze"}
+    assert runner.run_event_scores_step(**kw, substep="score", ack_counts_sha256="1" * 64,
+                                        series_reader=reader) == {"ok": "score"}
+    common = {k: kw[k] for k in ("stage_id", "slot", "manifest", "scoring_procedure", "dev_freeze_dir",
+                                  "dev_freeze_sha256")}
+    assert calls == [("freeze", {**common, "workers": 3}),
+                     ("score", {**common, "ack_counts_sha256": "1" * 64, "series_reader": reader})]
+
+
+def test_event_score_seam_is_one_folder_per_slot(proj, tmp_path, monkeypatch):
     """Choice 3 (Omri 2026-12-08): each slot has its own event-score folder and
     is refused only when its own final folder exists."""
+    from src.baseline import sealed_event_scores as se
+    calls = []
+    monkeypatch.setattr(se, "freeze_slot", lambda **k: calls.append(k["slot"]) or {})
     ho = w.HOLDOUT_SCOPE_ID
     root = sealed.scope_root(STAGE, ho)
     (root / sealed.FINAL_NAME).mkdir(parents=True)
+    step = lambda slot: runner.run_event_scores_step(  # noqa: E731
+        **_seam_kwargs(tmp_path, scope_id=ho, slot=slot, substep="freeze"))
     with pytest.raises(runner.SealedOpeningRunnerError, match="does not belong to scope"):
-        runner.run_event_scores_step(stage_id=STAGE, scope_id=ho, slot="dev_wy2026")
+        step("dev_wy2026")
     dirs = {s: w.event_scores_slot_dir(STAGE, s) for s in runner.scope_slots(ho)}
     assert len(dirs) == 2 and len(set(dirs.values())) == 2
     assert all(d.parent == root / w.EVENT_SCORES_DIR for d in dirs.values())
     done, other = sorted(dirs)
     dirs[done].mkdir(parents=True)  # this slot's event scores are written; the other's are not
     with pytest.raises(runner.SealedOpeningRunnerError, match="already written"):
-        runner.run_event_scores_step(stage_id=STAGE, scope_id=ho, slot=done)
+        step(done)
     (dirs[done].parent / f"{dirs[other].name}{w.EVENT_SCORES_TEMP_SUFFIX}").mkdir()  # a failed attempt's leftover
-    with pytest.raises(runner.SealedOpeningRunnerError, match="not built"):  # the other slot still goes ahead
-        runner.run_event_scores_step(stage_id=STAGE, scope_id=ho, slot=other)
+    step(other)  # the other slot still goes ahead
+    assert calls == [other]
     m = runner.load_manifest(COMMITTED_MANIFEST)
     specs = {s: w.event_score_inputs(m, stage_id=STAGE, slot=s) for s in dirs}
     assert {s: sp["event_scores_dir"] for s, sp in specs.items()} == {s: d.as_posix() for s, d in dirs.items()}
@@ -190,11 +232,21 @@ def test_event_score_seam_is_one_folder_per_slot(proj):
     assert all("choice 3" in sp["rerun_rule"] for sp in specs.values())
 
 
-def test_cli_event_scores_refuses_with_exit_2(proj, capsys):
-    assert cli.main(["event-scores", "--stage-id", STAGE, "--scope", WY, "--slot", "dev_wy2026"]) == 2
+def test_cli_event_scores_refuses_with_exit_2(proj, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(runner, "load_manifest", lambda p: {})
+    monkeypatch.setattr(runner, "load_scoring_procedure", lambda p: {})
+    base = ["--stage-id", STAGE, "--scope", WY, "--manifest", str(tmp_path / "m.json"),
+            "--scoring-procedure", str(tmp_path / "p.json"), "--dev-freeze-dir", str(tmp_path / "devfreeze"),
+            "--dev-freeze-sha256", "0" * 64]
+    assert cli.main(["event-scores", "freeze", *base, "--slot", "dev_wy2026"]) == 2  # not finalised
     assert capsys.readouterr().out.startswith("REFUSE:")
+    (sealed.scope_root(STAGE, WY) / sealed.FINAL_NAME).mkdir(parents=True)
+    assert cli.main(["event-scores", "score", *base, "--slot", "dev_wy2026", "--ack", "1" * 64]) == 2  # point A
+    assert "interface point A" in capsys.readouterr().out
     with pytest.raises(SystemExit):  # the slot is required: one job per slot
-        cli.main(["event-scores", "--stage-id", STAGE, "--scope", WY])
+        cli.main(["event-scores", "freeze", *base])
+    with pytest.raises(SystemExit):  # the sub-step is required
+        cli.main(["event-scores", *base, "--slot", "dev_wy2026"])
 
 
 # ----------------------------------------------------------------------------- manifest facts

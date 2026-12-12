@@ -136,6 +136,8 @@ SCORING_PROCEDURE_ID = "flashnh_sealed_scope_scoring_procedure"
 # code the hour-based scores run through for area, masking, eligibility and
 # the split -- nh_seed_evaluation, wy_rotation_runs, validity_mask,
 # gap_mask_io and wy_rotation_split.
+# Omri, 2026-12-08 (sealed event-score step; build plan interface point D):
+# also the sealed event-score entry, before any claim freezes the list.
 MIN_SCORING_FILES = (
     "src/baseline/wy_rotation_event_scores.py",                 # event scores
     "src/baseline/wy_rotation_scoring.py",                      # hour-based scores
@@ -147,6 +149,7 @@ MIN_SCORING_FILES = (
     "src/baseline/validity_mask.py",                            # validity masks
     "src/baseline/gap_mask_io.py",                              # gap masks
     "src/baseline/wy_rotation_split.py",                        # split periods
+    "src/baseline/sealed_event_scores.py",                      # sealed event-score entry (2026-12-08, point D)
 )
 SCORING_PROCEDURE_KEYS = ("procedure_id", "stage_id", "scoring_commit", "scoring_files", "threshold_method",
                           "threshold_method_sha256", "metric_spec", "event_rule", "comparisons", "presentation")

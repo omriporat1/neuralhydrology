@@ -13,8 +13,12 @@ reviewed, pushed commit, through scripts/sealed_opening_submit.sh.
         --manifest <...> --scoring-procedure <...>
     python scripts/sealed_opening_run.py finalise --stage-id stage1 --scope wy2026_development
         --manifest <...> --scoring-procedure <...>
-    python scripts/sealed_opening_run.py event-scores --stage-id stage1 --scope wy2026_development
-        --slot dev_wy2026
+    python scripts/sealed_opening_run.py event-scores freeze --stage-id stage1 --scope wy2026_development
+        --slot dev_wy2026 --manifest <...> --scoring-procedure <...>
+        --dev-freeze-dir <WY2021-25 event freeze> --dev-freeze-sha256 <its freeze_manifest.json sha256>
+    python scripts/sealed_opening_run.py event-scores score --stage-id stage1 --scope wy2026_development
+        --slot dev_wy2026 --manifest <...> --scoring-procedure <...>
+        --dev-freeze-dir <...> --dev-freeze-sha256 <...> --ack <observed_counts.csv sha256 Omri saw>
     (one command line each; shown split here)
 
 Prints identities, paths, counts and timings only -- never a metric value.
@@ -34,14 +38,16 @@ if str(PROJECT_ROOT) not in sys.path:
 from src.baseline import nh_raw_space_evaluation as nre  # noqa: E402
 from src.baseline import sealed_opening_hour_scores as hs  # noqa: E402
 from src.baseline import sealed_opening_runner as runner  # noqa: E402
+from src.baseline import sealed_event_scores as se  # noqa: E402
 from src.baseline import sealed_scope_opening as sealed  # noqa: E402
 from src.baseline import wy2026_opening as w  # noqa: E402
+from src.baseline import wy_rotation_event_scores as ev  # noqa: E402
 from src.baseline import wy_rotation_runs as rot  # noqa: E402
 from src.baseline import wy_rotation_scoring as sc  # noqa: E402
 
 REFUSALS = (runner.SealedOpeningRunnerError, sealed.SealedScopeOpeningError, w.Wy2026OpeningError,
             hs.SealedOpeningHourScoresError, sc.WyRotationScoringError, nre.RawSpaceEvaluationError,
-            rot.WyRotationRunsError)
+            rot.WyRotationRunsError, se.SealedEventScoresError, ev.WyRotationEventScoreError)
 
 
 def _common(p: argparse.ArgumentParser, *, launch: bool = True) -> None:
@@ -70,22 +76,43 @@ def build_parser() -> argparse.ArgumentParser:
     k.add_argument("--cycle", type=int, required=True, choices=list(runner.CYCLES))
     f = sub.add_parser("finalise", help="comparison per slot, then staging -> opening/ (CPU)")
     _common(f)
-    e = sub.add_parser("event-scores", help="seam only, one slot per job: refuses (not built)")
-    _common(e, launch=False)
+    e = sub.add_parser("event-scores", help="event scores of one slot after finalise, two sub-steps (CPU)")
+    e.add_argument("substep", choices=list(runner.EVENT_SCORE_SUBSTEPS),
+                   help="freeze (frozen floods and observed counts; then the pause) or score (after Omri's "
+                        "acknowledgement)")
+    _common(e)
     e.add_argument("--slot", required=True, choices=sorted(w.EVALUATION_SLOTS),
                    help="the evaluation slot whose event scores to write (one folder per slot)")
+    e.add_argument("--dev-freeze-dir", type=Path, required=True,
+                   help="the WY2021-25 development event freeze (area-bin edges, floor, inputs)")
+    e.add_argument("--dev-freeze-sha256", required=True, help="sha256 of that freeze's freeze_manifest.json")
+    e.add_argument("--ack", help="score only: the observed_counts.csv sha256 Omri acknowledged (choice 6)")
+    e.add_argument("--workers", type=int, default=1, help="freeze only: worker processes")
     return ap
 
 
 def main(argv=None) -> int:
     a = build_parser().parse_args(argv)
     try:
-        if a.step == "event-scores":
-            runner.run_event_scores_step(stage_id=a.stage_id, scope_id=a.scope, slot=a.slot)
-            return 0  # unreachable while the seam refuses
         manifest = runner.load_manifest(a.manifest)
         proc = runner.load_scoring_procedure(a.scoring_procedure)
-        if a.step == "claim":
+        if a.step == "event-scores":
+            out = runner.run_event_scores_step(
+                stage_id=a.stage_id, scope_id=a.scope, slot=a.slot, substep=a.substep, manifest=manifest,
+                scoring_procedure=proc, dev_freeze_dir=a.dev_freeze_dir, dev_freeze_sha256=a.dev_freeze_sha256,
+                ack_counts_sha256=a.ack, workers=a.workers)
+            rec = out["scoring_record"]
+            print(f"event scores {a.substep} {a.slot}: scoring record {rec['entry_point']} head {rec['head']} at "
+                  f"{rec['verified_at_utc']}")
+            if a.substep == "freeze":
+                print(f"  frozen: {Path(out['frozen_dir']).as_posix()} manifest {out['manifest_sha256']}")
+                print(f"  observed counts sha256 (give it as --ack after reading the counts): {out['counts_sha256']}")
+                print(f"  cells {out['n_cells']}, under the minimum {out['n_small_cells']}; set aside: "
+                      f"{out['set_aside']}")
+            else:
+                print(f"  written: {Path(out['final']).as_posix()} ({out['n_outputs']} files hashed); comparison "
+                      f"{out['comparison_sha256']}; set aside: {out['set_aside']}")
+        elif a.step == "claim":
             names = [p[0] for p in a.package]
             if len(set(names)) != len(names):
                 raise runner.SealedOpeningRunnerError(f"package names repeat: {names}")

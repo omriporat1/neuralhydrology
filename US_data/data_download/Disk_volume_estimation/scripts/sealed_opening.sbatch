@@ -17,6 +17,12 @@
 #                record and the hour-based scores (gates G1-G4).
 #   finalise  -- after the array (afterok): comparison per slot, hash every
 #                staging file, staging -> opening/.
+#   event-scores-freeze -- after finalise, one slot (SLOT): the slot's frozen
+#                floods and observed counts (sealed_event_scores.freeze_slot);
+#                then the pause: Omri reads the counts (choice 6).
+#   event-scores-score  -- one slot, with Omri's acknowledgement ACK (the
+#                observed counts' sha256): the five cycles, the comparison and
+#                the slot's folder moved into place (score_slot).
 # Every step needs the catfish GPU header (a cpu-light job without --gres is
 # tagged cpuonly and dies BadConstraints, 2026-09-27); the claim and finalise
 # use it only to get scheduled. The log carries identities, counts and timings
@@ -27,17 +33,21 @@
 #
 # Required environment:
 #   EXPECTED_COMMIT  full 40-hex commit (HEAD of the checkout, on origin/master)
-#   STEP             claim | cycle | finalise
+#   STEP             claim | cycle | finalise | event-scores-freeze | event-scores-score
 #   STAGE_ID SCOPE   e.g. stage1 wy2026_development
 #   MANIFEST PROCEDURE   checkpoint manifest and frozen scoring-procedure record
 #   CLAIM_ARGS       (claim only) the rest of the claim's command line
+#   SLOT DEV_FREEZE_DIR DEV_FREEZE_SHA256   (event-scores-* only) the slot, the
+#                    WY2021-25 development event freeze and its manifest sha256
+#   ACK              (event-scores-score only) the acknowledged counts sha256
 set -euo pipefail
 
 : "${EXPECTED_COMMIT:?set the full 40-hex git commit this launch is pinned to}"
 [[ "${EXPECTED_COMMIT}" =~ ^[0-9a-f]{40}$ ]] || { echo "EXPECTED_COMMIT is not a 40-hex commit" >&2; exit 1; }
-: "${STEP:?claim|cycle|finalise}" "${STAGE_ID:?}" "${SCOPE:?}" "${MANIFEST:?}" "${PROCEDURE:?}"
+: "${STEP:?claim|cycle|finalise|event-scores-freeze|event-scores-score}" "${STAGE_ID:?}" "${SCOPE:?}" "${MANIFEST:?}" "${PROCEDURE:?}"
 case "${STEP}" in
-    claim|finalise) [[ -z "${SLURM_ARRAY_TASK_ID:-}" ]] || { echo "${STEP} is not an array job" >&2; exit 1; } ;;
+    claim|finalise|event-scores-freeze|event-scores-score)
+        [[ -z "${SLURM_ARRAY_TASK_ID:-}" ]] || { echo "${STEP} is not an array job" >&2; exit 1; } ;;
     cycle) [[ "${SLURM_ARRAY_TASK_ID:-}" =~ ^[1-5]$ ]] || { echo "cycle needs --array=1-5" >&2; exit 1; } ;;
     *) echo "unknown STEP ${STEP}" >&2; exit 1 ;;
 esac
@@ -70,7 +80,12 @@ git fetch --quiet origin master || echo "WARN: git fetch failed on the node; che
 git merge-base --is-ancestor "${EXPECTED_COMMIT}" origin/master \
     || { echo "EXPECTED_COMMIT is not on origin/master; refusing" >&2; exit 1; }
 
-RUN=(scripts/sealed_opening_run.py "${STEP}" --stage-id "${STAGE_ID}" --scope "${SCOPE}"
+case "${STEP}" in
+    event-scores-freeze) SUB=(event-scores freeze) ;;
+    event-scores-score) SUB=(event-scores score) ;;
+    *) SUB=("${STEP}") ;;
+esac
+RUN=(scripts/sealed_opening_run.py "${SUB[@]}" --stage-id "${STAGE_ID}" --scope "${SCOPE}"
      --manifest "${MANIFEST}" --scoring-procedure "${PROCEDURE}")
 case "${STEP}" in
     claim)
@@ -81,6 +96,18 @@ case "${STEP}" in
         RUN+=(${CLAIM_ARGS} --job-id "${SLURM_JOB_ID}")
         set +f ;;
     cycle) RUN+=(--cycle "${SLURM_ARRAY_TASK_ID}") ;;
+    event-scores-*)
+        : "${SLOT:?}" "${DEV_FREEZE_DIR:?}" "${DEV_FREEZE_SHA256:?}"
+        [[ "${DEV_FREEZE_SHA256}" =~ ^[0-9a-f]{64}$ ]] || { echo "DEV_FREEZE_SHA256 is not a sha256" >&2; exit 1; }
+        RUN+=(--slot "${SLOT}" --dev-freeze-dir "${DEV_FREEZE_DIR}" --dev-freeze-sha256 "${DEV_FREEZE_SHA256}")
+        if [[ "${STEP}" == event-scores-score ]]; then
+            : "${ACK:?the observed counts sha256 Omri acknowledged}"
+            [[ "${ACK}" =~ ^[0-9a-f]{64}$ ]] || { echo "ACK is not a sha256" >&2; exit 1; }
+            RUN+=(--ack "${ACK}")
+        else
+            [[ -z "${ACK:-}" ]] || { echo "the freeze takes no ACK" >&2; exit 1; }
+            RUN+=(--workers "${SLURM_CPUS_PER_TASK:-1}")
+        fi ;;
 esac
 T0=$(date +%s)
 "${CANONICAL_PYTHON}" "${RUN[@]}"

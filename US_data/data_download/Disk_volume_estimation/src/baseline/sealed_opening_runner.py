@@ -25,9 +25,13 @@ one before it is done:
    (``wy_rotation_assessment.compare_assessment``) with one S-variance
    cut-off per slot and year, recorded in a sidecar (review O1);
    hash every staging file; ``finalise_scope_opening`` (staging -> opening/).
-4. :func:`run_event_scores_step` (separate CPU job per slot, later): a seam only. It
-   checks the scope is finalised and no re-score is pending, then refuses:
-   the event-score step on a sealed set awaits Omri's decision.
+4. :func:`run_event_scores_step` (separate CPU jobs per slot, after finalise):
+   checks the scope is finalised and no re-score is pending, then runs one of
+   the slot's two sub-steps in :mod:`sealed_event_scores` (Omri 2026-12-08,
+   sealed event-score choices 1-6): ``freeze`` (frozen floods and observed
+   counts, then the pause for Omri's acknowledgement, choice 6) or ``score``
+   (the five cycles, the comparison and the move into place). Both call
+   ``verify_scope_for_scoring`` first.
 
 Nothing here reads an observation or prediction except through the sealed
 readers the hour-based scorer uses; NH's evaluation reads the opened test
@@ -566,23 +570,36 @@ def step_finalise(*, stage_id: str, scope_id: str, manifest: Mapping, scoring_pr
 
 # ----------------------------------------------------------------------------- step 4: event scores (seam)
 
-def run_event_scores_step(*, stage_id: str, scope_id: str, slot: str) -> None:
-    """Seam for the event scores of one slot of a finalised opening (decision
-    draft D7, D22).
+EVENT_SCORE_SUBSTEPS = ("freeze", "score")
 
-    Assumed, not built: a separate CPU job per slot after finalise; its first
-    call is ``verify_scope_for_scoring(entry_point=ENTRY_EVENT_SCORES)``; it
-    reads only the checksummed predictions and the frozen threshold table of
-    the finalised ``opening/`` folder (``wy2026_opening.event_score_inputs``).
-    Each slot has its own folder ``<scope>/event_scores/<slot folder>/`` with
-    its own closing record, and runs, fails and reruns on its own (Omri
-    2026-12-08, sealed event-score design choice 3). It writes into the
-    temporary ``<slot folder>.staging`` and moves it into place at the end; it
-    refuses if that slot's final folder exists (choice 2). The event-score
-    step on a sealed set is a design proposal awaiting Omri, so this refuses."""
+
+def run_event_scores_step(*, stage_id: str, scope_id: str, slot: str, substep: str, manifest: Mapping,
+                          scoring_procedure: Mapping, dev_freeze_dir, dev_freeze_sha256: str,
+                          ack_counts_sha256: Optional[str] = None, workers: int = 1,
+                          series_reader: Optional[Callable] = None) -> dict:
+    """The event scores of one slot of a finalised opening (decision draft D7,
+    D22; Omri 2026-12-08, sealed event-score choices 1-6), as two sub-steps
+    (build plan BUILD_PLAN_sealed_entry.md, interface point B):
+
+    - ``freeze``: :func:`sealed_event_scores.freeze_slot`, the frozen floods
+      and observed counts in ``<scope>/event_scores/<slot folder>.staging``;
+    - ``score`` (after Omri has seen the counts and given their sha256 as
+      ``ack_counts_sha256``, choice 6): :func:`sealed_event_scores.score_slot`,
+      the five cycles, the comparison, the slot's closing record and the move
+      into place as ``<scope>/event_scores/<slot folder>/``.
+
+    Each slot has its own folder and runs, fails and reruns on its own (choices
+    2 and 3). The first call of each sub-step that reads the scope is
+    ``verify_scope_for_scoring``; before it, this checks only the slot, the
+    sub-step and that the scope is finalised, has no re-score marker and no
+    final folder for this slot. ``series_reader``: the reader of the finalised
+    opening's result files (interface point A, not settled: the score sub-step
+    refuses without one)."""
     if slot not in scope_slots(scope_id):
         raise SealedOpeningRunnerError(f"slot {slot!r} does not belong to scope {scope_id!r} "
                                        f"(its slots: {scope_slots(scope_id)})")
+    if substep not in EVENT_SCORE_SUBSTEPS:
+        raise SealedOpeningRunnerError(f"unknown event-score sub-step {substep!r} (sub-steps: {EVENT_SCORE_SUBSTEPS})")
     root = sealed.scope_root(stage_id, scope_id)
     if not (root / sealed.FINAL_NAME).is_dir():
         raise SealedOpeningRunnerError(f"scope {scope_id} of {stage_id} is not finalised; event scores run after "
@@ -593,5 +610,12 @@ def run_event_scores_step(*, stage_id: str, scope_id: str, slot: str) -> None:
     if out_dir.exists():
         raise SealedOpeningRunnerError(f"slot {slot}: event scores already written ({out_dir}); a slot's event "
                                        "scores are written once")
-    raise SealedOpeningRunnerError("the event-score step on a sealed set is not built (design proposal awaiting "
-                                   "Omri's decision)")
+    from . import sealed_event_scores as se  # imported here: it is not part of steps 1-3
+    common = {"stage_id": stage_id, "slot": slot, "manifest": manifest, "scoring_procedure": scoring_procedure,
+              "dev_freeze_dir": dev_freeze_dir, "dev_freeze_sha256": dev_freeze_sha256}
+    if substep == "freeze":
+        if ack_counts_sha256 is not None:
+            raise SealedOpeningRunnerError("the freeze sub-step takes no acknowledgement; it is given to the score "
+                                           "sub-step after the counts were seen")
+        return se.freeze_slot(**common, workers=workers)
+    return se.score_slot(**common, ack_counts_sha256=ack_counts_sha256, series_reader=series_reader)
