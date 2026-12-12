@@ -1957,7 +1957,7 @@ def test_freeze_refuses_a_basin_outside_the_development_population_before_readin
     a held-out (non-development) basin before it looks up or reads any package file; held-out basins wait for
     the sealed-set check of the sealed-entry wiring."""
     ctx = ev._FreezeContext(world["root"], world["contract"], world["data_dir"])
-    assert ctx.development_basins == frozenset(POP)
+    assert ctx.admitted_basins == frozenset(POP)
     rows = json.loads((frozen["dir"] / ev.FROZEN_THRESHOLDS_JSON).read_text())["rows"]
     held_out = "09090909"
     assert held_out not in POP
@@ -2379,3 +2379,430 @@ def test_compare_on_the_final_table_reports_the_standard_only_groups(compared_fi
         assert new <= set(rec["observed_event_counts"][line])
     assert rec["group_tier_counts"]["non_snow:standard_only"]["standard"]["n_stations"] == 1
     assert rec["group_tier_counts"]["snow:standard_only"]["standard"]["n_stations"] == 0
+
+
+# ============================================================================ sealed slot (sealed_event_scores)
+# The inputs a sealed slot hands this module (build plan BUILD_PLAN_sealed_entry.md, section 3), on the fixture
+# world: the slot's cycles carry the development sealings, so every frozen list and score must equal the
+# development one, and only the slot entries, the labels and the receipt checks differ. No sealed scope exists
+# here; the "receipt" is a dict of the fixture package's own sha256.
+
+SLOT_RECORD = {"slot": "holdout_rotation_year", "scope_id": "fixture_scope", "receipt_sha256": "e" * 64}
+
+
+def _package_files(data_dir, edit=None) -> "ev.PackageFiles":
+    files = {p.relative_to(data_dir).as_posix(): _sha(p) for p in sorted(Path(data_dir).rglob("*")) if p.is_file()}
+    if edit:
+        files = edit(files)
+    return ev.PackageFiles(data_dir, files)
+
+
+def _slot(world, frozen, **over):
+    ctx = ev._FreezeContext(world["root"], world["contract"], world["data_dir"])
+    s = {"population": list(POP),
+         "cycles": {k: {"sealing": c["sealing"], "identity": c["info"], "water_year": c["water_year"]}
+                    for k, c in ctx.cycles.items()},
+         "package_files": _package_files(world["data_dir"]),
+         "scoring_record": {"receipt_sha256": "e" * 64},
+         "attribute_bin_edges": {"area": frozen["manifest"]["constants"]["attribute_bin_edges"]["area"]},
+         "record": dict(SLOT_RECORD)}
+    s.update(over)
+    return s
+
+
+def _slot_ctx(world, frozen, *, admitted=POP, **over):
+    s = _slot(world, frozen, **over)
+    return ev._FreezeContext(world["root"], world["contract"], world["data_dir"], admitted_basins=admitted,
+                             slot_cycles=s["cycles"], package_files=s["package_files"],
+                             scoring_record=s["scoring_record"])
+
+
+def _slot_stage_c(world, cycle: int) -> Path:
+    """The development stage-C stand-in of one cycle, carrying the slot (what the opening's hour-based
+    summary of the slot and cycle carries)."""
+    src = _stage_c(world, cycle)
+    summary = json.loads(src.read_text())
+    summary["slot"] = SLOT_RECORD["slot"]
+    path = src.parent / "slot_assessment_scores.json"
+    if not path.is_file():
+        path.write_text(json.dumps(summary), encoding="utf-8")
+    return path
+
+
+@pytest.fixture(scope="module")
+def slot_run(world, frozen, fake_nh, scored, compared):
+    """freeze -> five scores -> compare of a sealed slot on the development cycles (one_year set, so the
+    relabel of choice 4 shows); the development fixtures run first, so both sets of outputs exist."""
+    out = world["root"] / "out" / "slot"
+    mp = pytest.MonkeyPatch()
+    mp.setattr(sc, "sealed_period_series", lambda *a, **k: pytest.fail("a sealed slot read through the "
+                                                                       "development reader"))
+    try:
+        fr = _freeze(world, out / "frozen", slot=_slot(world, frozen))
+        slot_frozen = {"dir": out / "frozen", **fr}
+        pf = _package_files(world["data_dir"])
+        scores = {}
+        for k in range(1, 6):
+            stage_c = _slot_stage_c(world, k)
+            summary = json.loads(stage_c.read_text())
+            run_dirs = {rid: r["nh_run_dir"] for rid, r in summary["run_receipts"].items()}
+            sl = {"water_year": 2020 + k, "run_dirs": run_dirs, "package_files": pf, "series_reader": fake_nh,
+                  "sealing_identity": (lambda s, _k=k: wa.check_assessment_sealing(s, cycle=_k,
+                                                                                   project_root=world["root"])),
+                  "record": {kk: v for kk, v in fr["manifest"]["slot"].items() if kk != "water_years"}}
+            scores[k] = _score(world, slot_frozen, k, out / "scores", assessment_scores=stage_c, slot=sl)
+        cmp_ = ev.compare(frozen_dir=out / "frozen", frozen_manifest_sha256=fr["manifest_sha256"],
+                          score_paths=[scores[k]["path"] for k in range(1, 6)], out_dir=out / "compare",
+                          slot={"record": scores[1]["record"]["slot"], "one_year": True,
+                                "water_years": {k: 2020 + k for k in range(1, 6)}})
+    finally:
+        mp.undo()
+    return {"frozen": slot_frozen, "scores": scores, "compare": cmp_, "out": out}
+
+
+def test_slot_freeze_writes_the_development_lists_and_a_slot_entry(frozen, slot_run):
+    d_dev, d_slot = frozen["dir"], slot_run["frozen"]["dir"]
+    m_dev, m_slot = frozen["manifest"], slot_run["frozen"]["manifest"]
+    assert set(m_slot["outputs"]) == set(m_dev["outputs"])
+    for name in m_dev["outputs"]:
+        assert (d_slot / name).read_bytes() == (d_dev / name).read_bytes(), name
+    assert m_slot["slot"] == {**SLOT_RECORD, "water_years": {str(k): 2020 + k for k in range(1, 6)}}
+    assert "slot" not in m_dev
+    assert {k: v for k, v in m_slot.items() if k != "slot"} == m_dev
+    assert m_slot["constants"]["attribute_bin_edges"]["area"] == m_dev["constants"]["attribute_bin_edges"]["area"]
+
+
+def test_parallel_slot_freeze_writes_the_same_files(world, frozen, slot_run):
+    """The sealed entry passes its workers on: the slot's inputs reach every worker process."""
+    r = _freeze(world, world["root"] / "out" / "slot_parallel", slot=_slot(world, frozen), workers=2)
+    assert r["manifest"]["outputs"] == slot_run["frozen"]["manifest"]["outputs"]
+
+
+def test_slot_freeze_takes_the_area_edges_it_is_given(world, frozen, tmp_path_factory):
+    """Choice 5: the sealed freeze uses the development area edges, not its own basins' quintiles; a bin
+    with fewer than 30 basins reports counts only, as in development (compare)."""
+    out = world["root"] / "out" / "slot_edges"
+    given = [50.0, 100.0, 500.0, 1000.0]
+    r = _freeze(world, out, slot=_slot(world, frozen, attribute_bin_edges={"area": given}))
+    edges = r["manifest"]["constants"]["attribute_bin_edges"]
+    assert edges["area"] == given and edges["area"] != frozen["manifest"]["constants"]["attribute_bin_edges"]["area"]
+    assert edges["slope"] == frozen["manifest"]["constants"]["attribute_bin_edges"]["slope"]  # not given: own
+    t = pd.read_csv(out / ev.FROZEN_ATTRIBUTES_CSV, dtype={"STAID": str}).set_index("STAID")
+    assert t["area_bin"].tolist() == [ev.attribute_bin(AREAS[b], given) for b in POP]
+
+
+@pytest.mark.parametrize("edit,match", [
+    (lambda s: s.pop("attribute_bin_edges"), "area-bin edges from the development freeze"),
+    (lambda s: s.update(attribute_bin_edges={"slope": [1, 2, 3, 4]}), "area-bin edges"),
+    (lambda s: s.update(population=[]), "admitted population"),
+    (lambda s: s.update(population=POP + POP[:1]), "lists a basin twice"),
+    (lambda s: s["attribute_bin_edges"].update(snow=[1, 2, 3, 4]), "unknown attribute"),
+])
+def test_slot_freeze_refuses_incomplete_slot_inputs_before_writing(world, frozen, edit, match):
+    s = _slot(world, frozen)
+    s["attribute_bin_edges"] = dict(s["attribute_bin_edges"])
+    edit(s)
+    out = world["root"] / "out" / "slot_bad"
+    with pytest.raises(ev.WyRotationEventScoreError, match=match):
+        _freeze(world, out, slot=s)
+    assert not (out / ev.FROZEN_MANIFEST).exists()
+
+
+def test_slot_context_needs_the_scoring_record_the_receipt_files_and_every_cycle(world, frozen):
+    s = _slot(world, frozen)
+    base = dict(admitted_basins=POP, slot_cycles=s["cycles"], package_files=s["package_files"],
+                scoring_record=s["scoring_record"])
+    new = lambda **kw: ev._FreezeContext(world["root"], world["contract"], world["data_dir"],  # noqa: E731
+                                         **{**base, **kw})
+    with pytest.raises(ev.WyRotationEventScoreError, match="verify_scope_for_scoring"):
+        new(scoring_record=None)
+    with pytest.raises(ev.WyRotationEventScoreError, match="verify_scope_for_scoring"):
+        new(scoring_record={"receipt_sha256": ""})
+    with pytest.raises(ev.WyRotationEventScoreError, match="package files"):
+        new(package_files=None)
+    with pytest.raises(ev.WyRotationEventScoreError, match="every cycle"):
+        new(slot_cycles={k: v for k, v in s["cycles"].items() if k != 3})
+    with pytest.raises(ev.WyRotationEventScoreError, match="only in a sealed slot"):
+        ev._FreezeContext(world["root"], world["contract"], world["data_dir"], package_files=s["package_files"])
+    assert new().admitted_basins == frozenset(POP)
+
+
+def test_a_basin_outside_the_development_population_is_read_only_in_a_slot_that_admits_it(world, frozen,
+                                                                                         monkeypatch):
+    """Plan test 3: in development the c9cb6ed refusal still fires (no package file is looked up); a slot
+    admits its own population, and even then a basin file is read only once it matches the receipt."""
+    held_out = "09090909"
+    rows = json.loads((frozen["dir"] / ev.FROZEN_THRESHOLDS_JSON).read_text())["rows"]
+    rows = dict(rows, **{held_out: rows[POP[0]]})
+    dev = ev._FreezeContext(world["root"], world["contract"], world["data_dir"])
+    slot = _slot_ctx(world, frozen, admitted=POP + [held_out])
+    assert held_out in slot.admitted_basins and held_out not in dev.admitted_basins
+    for mod, name in ((ev.rot, "read_admissible_period_targets"), (nre, "rotation_basin_area")):
+        monkeypatch.setattr(mod, name, lambda *a, **k: pytest.fail("a package file was read"))
+    with pytest.raises(ev.WyRotationEventScoreError, match="sealed-set check"):
+        ev._derive_area(dev, held_out, dev.cycles[1]["sealing"])
+    with pytest.raises(ev.WyRotationEventScoreError, match="not listed in the receipt's package files"):
+        ev._derive_area(slot, held_out, slot.cycles[1]["sealing"])
+
+
+@pytest.mark.parametrize("what", ["basin", "gap"])
+def test_slot_refuses_a_package_file_that_differs_from_the_receipt_before_reading_it(world, frozen, monkeypatch,
+                                                                                    what):
+    def edit(files):
+        key = next(k for k in files if (k.endswith(".nc") if what == "basin" else
+                                        k == Path(sc.GAP_TIMESTAMPS_RELATIVE).as_posix()))
+        return dict(files, **{key: "0" * 64})
+
+    pf = _package_files(world["data_dir"], edit)
+    if what == "gap":
+        s = _slot(world, frozen)
+        monkeypatch.setattr(sc, "load_package_gap_timestamps", lambda *a, **k: pytest.fail("gap file read"))
+        with pytest.raises(ev.WyRotationEventScoreError, match=r"gap-hour file \(receipt\)"):
+            ev._FreezeContext(world["root"], world["contract"], world["data_dir"], admitted_basins=POP,
+                              slot_cycles=s["cycles"], package_files=pf, scoring_record=s["scoring_record"])
+        return
+    ctx = _slot_ctx(world, frozen, package_files=pf)
+    rows = json.loads((frozen["dir"] / ev.FROZEN_THRESHOLDS_JSON).read_text())["rows"]
+    for mod, name in ((ev.rot, "read_admissible_period_targets"), (nre, "rotation_basin_area")):
+        monkeypatch.setattr(mod, name, lambda *a, **k: pytest.fail("a package file was read"))
+    bad = [b for b in POP if any(Path(ev.basin_netcdf_path(world["data_dir"], b)).resolve()
+                                 == (Path(world["data_dir"]) / k).resolve()
+                                 for k, v in pf.files.items() if v == "0" * 64)]
+    assert len(bad) == 1
+    with pytest.raises(ev.WyRotationEventScoreError, match=r"package file \(receipt\)"):
+        ev.freeze_basin(bad[0], ctx, rows)
+
+
+def test_package_files_refuse_a_path_outside_the_package_and_hash_once(world, tmp_path, monkeypatch):
+    pf = _package_files(world["data_dir"])
+    with pytest.raises(ev.WyRotationEventScoreError, match="not below the receipt's package"):
+        pf.check(tmp_path / "x.nc", "basin file")
+    nc = next(p for p in sorted(Path(world["data_dir"]).rglob("*.nc")))
+    assert pf.check(nc, "basin file") == nc.resolve()
+    monkeypatch.setattr(sc, "sha256_file", lambda *a, **k: pytest.fail("hashed twice"))
+    assert pf.check(nc, "basin file") == nc.resolve()
+
+
+def test_slot_area_is_the_hour_scorers_area_with_the_slots_sealing(world, frozen, monkeypatch):
+    """Plan test 4 (design section 4a), as far as the fixture goes: in a slot the event area is
+    nh_raw_space_evaluation.rotation_basin_area on the hour scorer's .nc lookup with the slot cycle's own
+    sealing object, after the receipt check of that file."""
+    from src.baseline.nh_seed_evaluation import basin_netcdf_path
+    ctx = _slot_ctx(world, frozen)
+    calls, real = [], nre.rotation_basin_area
+    checked = []
+    real_check = ctx.package_files.check
+
+    def check(path, what):
+        checked.append(Path(path).resolve())
+        return real_check(path, what)
+
+    monkeypatch.setattr(ctx.package_files, "check", check)
+    monkeypatch.setattr(nre, "rotation_basin_area", lambda nc, **kw: calls.append((Path(nc), kw)) or real(nc, **kw))
+    for k, c in ctx.cycles.items():
+        area, reason = ev._derive_area(ctx, POP[1], c["sealing"])
+        nc, kw = calls[-1]
+        assert reason is None and kw["sealing"] is c["sealing"]
+        assert nc == Path(basin_netcdf_path(world["data_dir"], POP[1])) and checked[-1] == nc.resolve()
+        result, none = real(nc, basin_id=POP[1], target_variable=sc.TARGET, sealing=c["sealing"])
+        assert none is None and area == float(result.area_km2)
+
+
+def test_year_start_on_wy2026_is_the_first_lead_hours():
+    """Plan test 5: WY2026 has no package-start clipping, so its year start is the first lead hours."""
+    first, n = ev.water_year_grid(2026)
+    assert str(np.datetime_as_string(first, unit="h")) == "2025-10-01T00" and n == 365 * 24
+    end, rec = ev.year_start_end_from_history(_history("01/10/2025", "30/09/2026"), first, n, 6)
+    assert end == 6 and rec["rule"] == "first lead hours"
+
+
+def test_slot_scores_equal_the_development_scores_apart_from_the_slot_entries(scored, slot_run):
+    for k in range(1, 6):
+        dev, got = scored[k]["record"], slot_run["scores"][k]["record"]
+        assert got["slot"] == SLOT_RECORD
+        assert got["frozen_manifest_sha256"] == slot_run["frozen"]["manifest_sha256"]
+        same = lambda r: {kk: v for kk, v in r.items()  # noqa: E731
+                          if kk not in ("slot", "frozen_manifest_sha256", "assessment_scores")}
+        assert same(got) == same(dev)
+
+
+def test_one_year_relabel_changes_labels_only(compared, slot_run):
+    """Plan test 9 (choice 4): the WY2026 slots relabel k and add a note; every number is the development
+    one."""
+    dev, got = compared["record"], slot_run["compare"]["record"]
+    differ = {k for k in set(dev) | set(got) if dev.get(k) != got.get(k)}
+    assert differ <= {"frozen_manifest_sha256", "score_files", "slot", "water_years", "one_year", "count_label",
+                      "definitions", "figures"}
+    assert got["one_year"] is True and got["count_label"] == ev.ONE_YEAR_COUNT_LABEL
+    assert got["water_years"] == {str(k): 2020 + k for k in range(1, 6)}
+    d_dev, d_got = dev["definitions"], got["definitions"]
+    assert {k for k in set(d_dev) | set(d_got) if d_dev.get(k) != d_got.get(k)} == {"k5", "one_year"}
+    assert d_got["k5"].startswith(ev.ONE_YEAR_COUNT_LABEL) and d_got["one_year"] == ev.ONE_YEAR_NOTE
+    md = (slot_run["out"] / "compare" / ev.COMPARISON_MD).read_text(encoding="utf-8")
+    assert "sealed slot holdout_rotation_year" in md and ev.ONE_YEAR_NOTE in md
+    dev_md = (compared["out"] / ev.COMPARISON_MD).read_text(encoding="utf-8")
+    assert dev_md.splitlines()[4:] == md.splitlines()[4:]   # the tables are the development tables
+
+
+def test_score_and_compare_refuse_a_freeze_of_the_other_kind(world, frozen, fake_nh, slot_run):
+    with pytest.raises(ev.WyRotationEventScoreError, match="disagree on the sealed slot"):
+        _score(world, slot_run["frozen"], 1, world["root"] / "out" / "slot_mixed")       # slot freeze, dev score
+    with pytest.raises(ev.WyRotationEventScoreError, match="disagree on the sealed slot"):
+        _score(world, frozen, 1, world["root"] / "out" / "slot_mixed2",
+               slot={"record": {"slot": "dev_wy2026"}, "water_year": 2021})              # dev freeze, slot score
+    with pytest.raises(ev.WyRotationEventScoreError, match="disagree on the sealed slot"):
+        ev.compare(frozen_dir=slot_run["frozen"]["dir"], frozen_manifest_sha256=slot_run["frozen"]["manifest_sha256"],
+                   score_paths=[slot_run["scores"][k]["path"] for k in range(1, 6)],
+                   out_dir=world["root"] / "out" / "slot_mixed3")
+
+
+# ============================================================================ development regression (sealed entry)
+
+# Normalised sha256 of every development output of the fixture world (freeze, five scores and the comparison,
+# on the older table and on the tiered final table), captured on commit 8090743, before the sealed
+# event-score entry (src/baseline/sealed_event_scores.py) refactored this module: the development path must
+# keep writing the same bytes. Normalisation replaces only what differs between checkouts and temporary
+# folders, each by a named placeholder: the world and project root paths, the code fingerprints
+# (module_sha256, the shared_files_sha256 values, repo_commit), and every sha256 of a file of the world, which
+# becomes that file's own normalised sha256. Binary files (PNG figures, pickles, NetCDF) are hashed raw, so a
+# different matplotlib version can change the PNG entries.
+DEV_OUTPUT_GOLDEN = {
+    "out/compare/area_vs_peak_lag_C1_q2.png":
+        "c6835d7a4545a18887ba77b217dd65bb18972b834e9bb1903bc3b71cc5ac5be8",
+    "out/compare/event_score_comparison.json":
+        "64080e59c9c316301f4f357e9158bf4d076ccd71991b0d9c5560aaa0052972fc",
+    "out/compare/event_score_comparison.md":
+        "d3fe875265c758f175f2e69f0bde1d97b4da38c54d60f46de3958167ac3e66f8",
+    "out/compare/slope_vs_peak_lag_C1_q2.png":
+        "333646b50f41192a3f545b27d8a8e34db16ea096b6fde8ed93e011bd51624a84",
+    "out/compare_final_e2e/area_vs_peak_lag_C1_q2.png":
+        "c6835d7a4545a18887ba77b217dd65bb18972b834e9bb1903bc3b71cc5ac5be8",
+    "out/compare_final_e2e/event_score_comparison.json":
+        "5b7fccfdd80379b0a05186aac1304b26fbd0fc463e7de15916b38edd52b421a5",
+    "out/compare_final_e2e/event_score_comparison.md":
+        "457dddbf8f26be7d0a169935faa042a843dbf5ae2bcc4afbc36be00991b5a7df",
+    "out/compare_final_e2e/slope_vs_peak_lag_C1_q2.png":
+        "333646b50f41192a3f545b27d8a8e34db16ea096b6fde8ed93e011bd51624a84",
+    "out/frozen/basin_attributes.csv":
+        "c9e04b61ffa8bc9ece51c9faef715fb26ee938141c043a375eef80e6257d2013",
+    "out/frozen/event_thresholds.csv":
+        "a76831ac5887176416f01be917a607e26d54d10d7b575204645456f7fa847c1b",
+    "out/frozen/event_thresholds.json":
+        "78ed8cbdc79f517bb75b24dc418df458817627608feb5bd60cd887853621767b",
+    "out/frozen/freeze_manifest.json":
+        "4a53984f4f4da2b403e3f02bc99a261bb80069a521c04ec730d671bc33bfe5db",
+    "out/frozen/observed_counts.csv":
+        "e38881a8f69c116d01dd4edaebc0d65d4954fe720ba7c872afa5fc304f553910",
+    "out/frozen/observed_events_cycle1.json":
+        "18cccba999ccf49f3ce174928332e076e5e3457f8bc4181122b2d3c0daab2168",
+    "out/frozen/observed_events_cycle2.json":
+        "edfcc69382f7c069ad52d5df7b4e0be180ac3382e8c273cfeac9d88bce3f7d1d",
+    "out/frozen/observed_events_cycle3.json":
+        "db645f50aec0d37e0def211f281efc654d5b56930c569cf84926990d5e58c6ca",
+    "out/frozen/observed_events_cycle4.json":
+        "a4772c235b3e355bee975ba1cd4f3f068b4b71c9bcc6ddc874f53282df0d9f67",
+    "out/frozen/observed_events_cycle5.json":
+        "52939ff549ed216873dd4591d68fbf9c6250a889a097a3a34014dfa9d3ef4002",
+    "out/frozen_final_e2e/basin_attributes.csv":
+        "c9e04b61ffa8bc9ece51c9faef715fb26ee938141c043a375eef80e6257d2013",
+    "out/frozen_final_e2e/event_thresholds.csv":
+        "cb8fef9ea450e3a2f48bbe9aebff850f87fa75929c446fb4097ffc3309c545b7",
+    "out/frozen_final_e2e/event_thresholds.json":
+        "c384c33e371d1d743e5d68c497fb1b436677b26eb441a0d0e10086d389258b30",
+    "out/frozen_final_e2e/freeze_manifest.json":
+        "2918f1def9aa14a45488636ee5c9a76fac6f84a95a6e1b2312b0ae4c81db054d",
+    "out/frozen_final_e2e/observed_counts.csv":
+        "ad1f96b9977a00d1a71b55e3607cbbcff4a4c8195172d657873bff6e508b6c7d",
+    "out/frozen_final_e2e/observed_events_cycle1.json":
+        "18cccba999ccf49f3ce174928332e076e5e3457f8bc4181122b2d3c0daab2168",
+    "out/frozen_final_e2e/observed_events_cycle2.json":
+        "edfcc69382f7c069ad52d5df7b4e0be180ac3382e8c273cfeac9d88bce3f7d1d",
+    "out/frozen_final_e2e/observed_events_cycle3.json":
+        "db645f50aec0d37e0def211f281efc654d5b56930c569cf84926990d5e58c6ca",
+    "out/frozen_final_e2e/observed_events_cycle4.json":
+        "a4772c235b3e355bee975ba1cd4f3f068b4b71c9bcc6ddc874f53282df0d9f67",
+    "out/frozen_final_e2e/observed_events_cycle5.json":
+        "52939ff549ed216873dd4591d68fbf9c6250a889a097a3a34014dfa9d3ef4002",
+    "out/scores/cycle1_event_scores.json":
+        "ea90b237dc6e81f0b9da53173b87d802d8ade3b43ebede87bc70d1e28df69168",
+    "out/scores/cycle2_event_scores.json":
+        "b0ad50659fd5fd1df3b5d44a79c08fd813f12745993cfa5ee7f9fd7efb5b3e38",
+    "out/scores/cycle3_event_scores.json":
+        "209bbf76d7bc7fdb511c2d4f4845c07661b6c2892ac05cd06c64e4849c5a63f8",
+    "out/scores/cycle4_event_scores.json":
+        "1e07329185fd39a8f8aa6c3e065a7cce64a3a548f0d3ac06d104836c88e5b6d7",
+    "out/scores/cycle5_event_scores.json":
+        "1260b3b12ddeebdf1ec25af080ac86a253b3e69e4935e28ade0e44a49a48c444",
+    "out/scores_final_e2e/cycle1_event_scores.json":
+        "7033c385186cfe334078ed0417f412052b9af8097fa05a38db6ebece360d0c8d",
+    "out/scores_final_e2e/cycle2_event_scores.json":
+        "9e26bfa4313883e355babcfafb3b67ed5f82d2b0dc68ddf55b6e07f3515a4623",
+    "out/scores_final_e2e/cycle3_event_scores.json":
+        "acf96fe369a2ef2ca5623f44e3442db97bf52d6c5642ecdf82e1789dbab717dd",
+    "out/scores_final_e2e/cycle4_event_scores.json":
+        "b7a3cbca043d25feef95a205476249aae1bb91d095b862c85fa50551476f43df",
+    "out/scores_final_e2e/cycle5_event_scores.json":
+        "ce04fbf0cf8726f8ef35410a2c473edd258213ae3f25c3618696ab2a1ed6acd9",
+}
+_TEXT_SUFFIXES = {".json", ".csv", ".md", ".yml", ".yaml", ".txt"}
+
+
+def _normalised_shas(world, files) -> dict[str, str]:
+    import re
+
+    root = Path(world["root"])
+    index = {}
+    for p in sorted(root.rglob("*")):
+        if p.is_file():
+            index.setdefault(_sha(p), p)
+    volatile = {ev._own_sha256(): "<module_sha256>"}
+    volatile.update({v: f"<shared:{k}>" for k, v in ev.shared_files_sha256().items()})
+    commit = ev._repo_commit(root)
+    paths = set()
+    for base, tag in ((root, "<WORLD>"), (ROOT, "<PROJECT>")):
+        for b in (base, base.resolve()):
+            paths |= {(str(b), tag), (b.as_posix(), tag), (json.dumps(str(b))[1:-1], tag)}
+    paths = sorted(paths, key=lambda x: (-len(x[0]), x))
+    memo = {}
+
+    def norm(p: Path) -> str:
+        if p in memo:
+            return memo[p]
+        if p.suffix not in _TEXT_SUFFIXES:
+            memo[p] = _sha(p)
+            return memo[p]
+        text = p.read_text(encoding="utf-8")
+        for s, tag in paths:
+            text = text.replace(s, tag)
+        text = text.replace("\\\\", "/")
+        if commit:
+            text = text.replace(commit, "<repo_commit>")
+
+        def sub(m):
+            tok = m.group(0)
+            if tok in volatile:
+                return volatile[tok]
+            if tok in index and index[tok] != p:
+                return "<file:" + norm(index[tok]) + ">"
+            return tok
+
+        memo[p] = hashlib.sha256(re.sub(r"[0-9a-f]{64}", sub, text).encode("utf-8")).hexdigest()
+        return memo[p]
+
+    return {Path(f).relative_to(root).as_posix(): norm(Path(f)) for f in files}
+
+
+def test_development_outputs_are_unchanged_by_the_sealed_refactor(world, frozen, scored, compared, compared_final):
+    root = Path(world["root"])
+    files = [p for d in ("frozen", "compare", "frozen_final_e2e", "scores_final_e2e", "compare_final_e2e")
+             for p in sorted((root / "out" / d).rglob("*")) if p.is_file()]
+    files += [Path(scored[k]["path"]) for k in range(1, 6)]
+    got = _normalised_shas(world, files)
+    if DEV_OUTPUT_GOLDEN is None:
+        import os
+
+        dump = os.environ.get("FLASHNH_DEV_GOLDEN_DUMP")
+        if dump:
+            Path(dump).write_text(json.dumps(got, indent=1, sort_keys=True), encoding="utf-8")
+        pytest.fail("no golden recorded")
+    assert got == DEV_OUTPUT_GOLDEN

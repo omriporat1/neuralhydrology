@@ -1018,53 +1018,113 @@ def group_tier_counts(rows: Mapping[str, Mapping], groups: Mapping[str, set]) ->
 
 # ============================================================================ freeze (observations only)
 
+class PackageFiles:
+    """The sealed entry's check that a package file equals the claim receipt before it is read (Omri,
+    2026-12-08, sealed event-score choice 1). ``files``: {relative path (posix) below ``package_dir``:
+    sha256}, the receipt's ``package_files[<package>]`` entries (basin files and package-level files such as
+    the gap-hour file). A file outside the list refuses. Each file is hashed once per process, before its
+    first read; the development path has no such object (``None``) and reads as before."""
+
+    def __init__(self, package_dir, files: Mapping[str, str]):
+        self.package_dir = Path(package_dir).resolve()
+        self.files = {str(k).replace("\\", "/"): str(v).lower() for k, v in files.items()}
+        self._checked: set[str] = set()
+
+    def check(self, path, what: str) -> Path:
+        p = Path(path).resolve()
+        try:
+            rel = p.relative_to(self.package_dir).as_posix()
+        except ValueError:
+            raise WyRotationEventScoreError(f"{what}: {p} is not below the receipt's package {self.package_dir}")
+        if rel in self._checked:
+            return p
+        if rel not in self.files:
+            raise WyRotationEventScoreError(f"{what}: {rel} is not listed in the receipt's package files")
+        _check_sha(p, self.files[rel], f"{what} (receipt)")
+        self._checked.add(rel)
+        return p
+
+
 class _FreezeContext:
-    """Per-cycle sealing, history mask and grid; built once per worker. Also holds the development basin
-    population of the split contract: the only basins whose package record this step reads. The freeze
-    passes the population it verified, so a worker uses the same list without reading it again; without
-    it, the population is verified here."""
+    """Per-cycle sealing, history mask and grid; built once per worker. Also holds the admitted basins:
+    the only basins whose package record this step reads. In development they are the development basin
+    population of the split contract; the freeze passes the population it verified, so a worker uses the
+    same list without reading it again; without it, the population is verified here.
+
+    A sealed slot (``slot_cycles``; built only by ``sealed_event_scores`` after ``verify_scope_for_scoring``
+    has passed, whose scoring record is ``scoring_record``) gives, per cycle, the opening-mode sealing read
+    from the slot's run folder, its identity (what the frozen record stores) and the slot's water year; the
+    admitted basins are then the sealing's test population, and ``package_files`` checks every package
+    file and the gap file against the claim receipt before it is read. The history mask, the year-start
+    rule and the gap rule are computed from these exactly as in development (build plan, section 3.1)."""
 
     def __init__(self, project_root, contract_path, data_dir,
                  year_start_hours_are_gap: bool = YEAR_START_HOURS_ARE_GAP,
-                 development_basins: Optional[Sequence[str]] = None):
+                 admitted_basins: Optional[Sequence[str]] = None, *,
+                 slot_cycles: Optional[Mapping[int, Mapping[str, Any]]] = None,
+                 package_files: Optional[PackageFiles] = None,
+                 scoring_record: Optional[Mapping[str, Any]] = None):
         self.root = Path(project_root)
         self.data_dir = Path(data_dir)
-        if development_basins is None:
-            development_basins = wy.verify_basin_population(wy.load_split_contract(contract_path), self.root)
-        self.development_basins = frozenset(str(b) for b in development_basins)
+        self.slot = slot_cycles is not None
+        if self.slot:
+            if not scoring_record or not scoring_record.get("receipt_sha256"):
+                raise WyRotationEventScoreError("a sealed slot is read only after verify_scope_for_scoring has "
+                                                "written its scoring record; none was given")
+            if admitted_basins is None or package_files is None:
+                raise WyRotationEventScoreError("a sealed slot needs its admitted basins and the receipt's "
+                                                "package files")
+        elif package_files is not None:
+            raise WyRotationEventScoreError("package files are checked against a receipt only in a sealed slot")
+        if admitted_basins is None:
+            admitted_basins = wy.verify_basin_population(wy.load_split_contract(contract_path), self.root)
+        self.admitted_basins = frozenset(str(b) for b in admitted_basins)
+        self.package_files = package_files
         self.year_start_hours_are_gap = bool(year_start_hours_are_gap)
+        if package_files is not None:
+            package_files.check(self.data_dir / sc.GAP_TIMESTAMPS_RELATIVE, "gap-hour file")
         gaps, self.gap_sha256 = sc.load_package_gap_timestamps(self.data_dir)
         self.cycles = {}
-        for row in wy.ROTATION_TABLE_V001:
-            k = int(row.cycle)
-            sealing = nre.parse_rotation_sealing({nre.SPLIT_CONTRACT_CONFIG_KEY: str(contract_path),
-                                                  nre.ROTATION_CYCLE_CONFIG_KEY: k}, project_root=self.root)
-            info = wa.check_assessment_sealing(sealing, cycle=k, project_root=self.root)
+        if self.slot:
+            if sorted(int(k) for k in slot_cycles) != [int(r.cycle) for r in wy.ROTATION_TABLE_V001]:
+                raise WyRotationEventScoreError(f"a sealed slot needs every cycle; got {sorted(slot_cycles)}")
+            items = [(int(k), v["sealing"], v["identity"], int(v["water_year"]))
+                     for k, v in sorted(slot_cycles.items())]
+        else:
+            items = []
+            for row in wy.ROTATION_TABLE_V001:
+                k = int(row.cycle)
+                sealing = nre.parse_rotation_sealing({nre.SPLIT_CONTRACT_CONFIG_KEY: str(contract_path),
+                                                      nre.ROTATION_CYCLE_CONFIG_KEY: k}, project_root=self.root)
+                info = wa.check_assessment_sealing(sealing, cycle=k, project_root=self.root)
+                items.append((k, sealing, info, int(info["assessment_wy"])))
+        for k, sealing, info, water_year in items:
             history = sc.history_valid_mask(sealing, gaps, seq_length=SEQ_LENGTH, period=PERIOD)
-            first, n = water_year_grid(info["assessment_wy"])
+            first, n = water_year_grid(water_year)
             ys_end, ys_rec = year_start_end_from_history(history, first, n, sealing.lead_hours)
             self.cycles[k] = {"sealing": sealing, "info": info, "history": history, "grid_first": first,
-                              "n_hours": n, "year_start_end": ys_end, "year_start": ys_rec}
+                              "n_hours": n, "year_start_end": ys_end, "year_start": ys_rec,
+                              "water_year": water_year}
 
 
 _CTX: dict[str, Any] = {}
 
 
 def _init_worker(project_root, contract_path, data_dir, thresholds_rows,
-                 year_start_hours_are_gap=YEAR_START_HOURS_ARE_GAP, development_basins=None):
+                 year_start_hours_are_gap=YEAR_START_HOURS_ARE_GAP, admitted_basins=None, slot_kwargs=None):
     _CTX["ctx"] = _FreezeContext(project_root, contract_path, data_dir, year_start_hours_are_gap,
-                                 development_basins)
+                                 admitted_basins, **(slot_kwargs or {}))
     _CTX["rows"] = thresholds_rows
 
 
 def _check_development_basin(ctx: _FreezeContext, basin: str) -> None:
     """Refuse a basin outside the development population before its package record is read (review of
     e24837b, S1). The shared area function reads any NetCDF it is given; a held-out basin's record (its
-    training years included) may be read only after the sealed-set check, and that path is not wired here.
-    NOTE for the sealed-entry wiring (DESIGN_sealed_entry.md, sections 3 and 4a, awaiting Omri's decision):
-    admit the held-out basins here only after ``verify_scope_for_scoring`` has passed for the claimed set,
-    and add the parity test of section 4a for a held-out slot in the opening mode."""
-    if str(basin) not in ctx.development_basins:
+    training years included) may be read only after the sealed-set check. The sealed entry
+    (``sealed_event_scores``) admits a sealed slot's test population into ``ctx.admitted_basins`` only after
+    ``verify_scope_for_scoring`` has passed for the claimed set (build plan, section 3.2); in development the
+    admitted basins are the development population and the refusal below keeps its development wording."""
+    if str(basin) not in ctx.admitted_basins:
         raise WyRotationEventScoreError(
             f"basin {basin} is not in the development population of the split contract; a held-out basin's "
             "record is read only after the sealed-set check, which this step does not run")
@@ -1076,8 +1136,11 @@ def _derive_area(ctx: _FreezeContext, basin: str, sealing) -> tuple[Optional[flo
     hour-based scorer's lookup) and the cycle's sealing. Returns (area, None) or (None, reason) for an
     area-excluded basin; refuses a basin outside the development population."""
     _check_development_basin(ctx, basin)
+    nc = basin_netcdf_path(ctx.data_dir, basin)
+    if ctx.package_files is not None:
+        ctx.package_files.check(nc, f"basin {basin} package file")
     result, reason = nre.rotation_basin_area(
-        basin_netcdf_path(ctx.data_dir, basin), basin_id=basin, target_variable=sc.TARGET, sealing=sealing,
+        nc, basin_id=basin, target_variable=sc.TARGET, sealing=sealing,
         min_samples=DEFAULT_MIN_AREA_SAMPLES, max_relative_mad=DEFAULT_MAX_RELATIVE_MAD)
     if reason is not None:
         return None, reason
@@ -1093,6 +1156,8 @@ def freeze_basin(basin: str, ctx: Optional[_FreezeContext] = None,
     path = rot.package_series_path(ctx.data_dir, basin)
     if path is None:
         raise WyRotationEventScoreError(f"basin {basin}: no package NetCDF in {ctx.data_dir / 'time_series'}")
+    if ctx.package_files is not None:
+        ctx.package_files.check(path, f"basin {basin} package file")
     out = {}
     for k, c in ctx.cycles.items():
         sealing = c["sealing"]
@@ -1132,9 +1197,11 @@ def freeze_basin(basin: str, ctx: Optional[_FreezeContext] = None,
     return out
 
 
-def observed_counts(per_cycle: Mapping[int, Mapping[str, Mapping]], groups: Mapping[str, set]) -> list[dict]:
+def observed_counts(per_cycle: Mapping[int, Mapping[str, Mapping]], groups: Mapping[str, set],
+                    water_years: Optional[Mapping[int, int]] = None) -> list[dict]:
     """Counts per (line, group, cycle): basins scored on the line, kept events, gap-dropped events and, of
-    those, the events the year-start gaps alone removed."""
+    those, the events the year-start gaps alone removed. ``water_years``: {cycle: water year} of a sealed
+    slot; by default the cycle's assessment year."""
     rows = []
     for line in LINES:
         for gname, members in groups.items():
@@ -1148,8 +1215,9 @@ def observed_counts(per_cycle: Mapping[int, Mapping[str, Mapping]], groups: Mapp
                     n_ev += int(e["lines"][line]["n_kept"])
                     n_dr += int(e["lines"][line]["n_dropped"])
                     n_ys += int(e["lines"][line]["n_dropped_year_start"])
+                wy_k = wa.assessment_wy(k) if water_years is None else water_years[k]
                 rows.append({"line": line, "group": gname, "cycle": int(k),
-                             "water_year": int(wa.assessment_wy(k)), "n_basins": n_b, "n_events": n_ev,
+                             "water_year": int(wy_k), "n_basins": n_b, "n_events": n_ev,
                              "n_dropped_gap": n_dr, "n_dropped_year_start": n_ys,
                              "below_min_events": bool(n_ev < MIN_EVENTS_PER_CELL)})
     return rows
@@ -1183,13 +1251,27 @@ def freeze(*, project_root, contract_path, data_dir, thresholds_path, thresholds
            slope_column: str = DEFAULT_SLOPE_COLUMN, flashiness_path=None, flashiness_sha256: Optional[str] = None,
            flashiness_column: str = DEFAULT_FLASHINESS_COLUMN, selection_policy=None, workers: int = 1,
            year_start_hours_are_gap: bool = YEAR_START_HOURS_ARE_GAP,
-           accept_lift_share: Optional[float] = None) -> dict[str, Any]:
+           accept_lift_share: Optional[float] = None,
+           slot: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
     """Write the frozen threshold table, observed event lists, counts and basin attributes, then the
     manifest (last). The slope file is required and pinned; the flashiness file is optional (it comes later
     from the threshold session's observation-only step) but refuses unless pinned. ``accept_lift_share``: the
-    explicit acceptance of a final table's q2-lifted share above 3 % (Q4), recorded in the manifest."""
+    explicit acceptance of a final table's q2-lifted share above 3 % (Q4), recorded in the manifest.
+
+    ``slot``: a sealed slot's inputs, built only by ``sealed_event_scores.freeze_slot`` after
+    ``verify_scope_for_scoring`` (build plan, section 3): ``population`` (the sealing's test population),
+    ``cycles`` ({cycle: {sealing, identity, water_year}}), ``package_files`` (:class:`PackageFiles`),
+    ``scoring_record``, ``attribute_bin_edges`` ({attribute: edges} fixed elsewhere, at least the area edges
+    of the development freeze, choice 5; an attribute not given gets edges from its own basins) and
+    ``record`` (written as the manifest's ``slot`` entry). Without it, the development path runs unchanged."""
     from .compact_selection import build_macro_region_map, load_selection_policy
 
+    if slot is not None:
+        if "area" not in (slot.get("attribute_bin_edges") or {}):
+            raise WyRotationEventScoreError("a sealed slot takes its area-bin edges from the development freeze "
+                                            "(choice 5); none were given")
+        if not slot.get("population"):
+            raise WyRotationEventScoreError("a sealed slot needs its admitted population")
     if (flashiness_path is None) != (flashiness_sha256 is None):
         raise WyRotationEventScoreError("the flashiness file and its sha256 go together: give both or neither")
     if not slope_sha256:
@@ -1201,7 +1283,12 @@ def freeze(*, project_root, contract_path, data_dir, thresholds_path, thresholds
     if (out / FROZEN_MANIFEST).exists():
         raise WyRotationEventScoreError(f"{out / FROZEN_MANIFEST} exists; the frozen lists are written once")
     contract = wy.load_split_contract(contract_path)
-    population = [str(b) for b in wy.verify_basin_population(contract, root)]
+    if slot is None:
+        population = [str(b) for b in wy.verify_basin_population(contract, root)]
+    else:
+        population = sorted(str(b) for b in slot["population"])
+        if len(set(population)) != len(population):
+            raise WyRotationEventScoreError("the sealed slot's population lists a basin twice")
     policy_path = Path(selection_policy) if selection_policy else root / DEFAULT_SELECTION_POLICY
     region_map = build_macro_region_map(load_selection_policy(policy_path))
     thr = load_thresholds(thresholds_path, expected_sha256=thresholds_sha256, floor_mm_h=floor_mm_h,
@@ -1218,6 +1305,11 @@ def freeze(*, project_root, contract_path, data_dir, thresholds_path, thresholds
                                                 label="flashiness")
                                  if flashiness_path is not None else None)
     attr_edges = {a: (attribute_bin_edges(v) if v is not None else None) for a, v in attr_values.items()}
+    if slot is not None:
+        for a, e in slot["attribute_bin_edges"].items():
+            if a not in attr_edges:
+                raise WyRotationEventScoreError(f"unknown attribute {a!r} in the slot's bin edges")
+            attr_edges[a] = None if (e is None or attr_values[a] is None) else [float(x) for x in e]
     attr_table = {b: {"STAID": b} for b in population}
     for a, vals in attr_values.items():
         for b in population:
@@ -1228,13 +1320,16 @@ def freeze(*, project_root, contract_path, data_dir, thresholds_path, thresholds
 
     basins = sorted(population)
     # also checks every cycle's sealing up front
-    ctx = _FreezeContext(root, contract_path, data_dir, year_start_hours_are_gap, population)
+    slot_kwargs = (None if slot is None else
+                   {"slot_cycles": slot["cycles"], "package_files": slot["package_files"],
+                    "scoring_record": slot["scoring_record"]})
+    ctx = _FreezeContext(root, contract_path, data_dir, year_start_hours_are_gap, population, **(slot_kwargs or {}))
     if workers and workers > 1:
         from multiprocessing import Pool
 
         with Pool(int(workers), initializer=_init_worker,
                   initargs=(root, str(contract_path), str(data_dir), thr["rows"],
-                            bool(year_start_hours_are_gap), list(population))) as pool:
+                            bool(year_start_hours_are_gap), list(population), slot_kwargs)) as pool:
             results = pool.map(freeze_basin, basins, chunksize=8)
     else:
         results = [freeze_basin(b, ctx, thr["rows"]) for b in basins]
@@ -1265,7 +1360,7 @@ def freeze(*, project_root, contract_path, data_dir, thresholds_path, thresholds
         status_counts[str(k)] = _count_values(status.values())
         record = {"schema": "flashnh_wy_rotation_observed_events", "schema_version": SCHEMA_VERSION,
                   "event_scores_version": EVENT_SCORES_VERSION, "cycle": int(k),
-                  "water_year": int(c["info"]["assessment_wy"]), "period": PERIOD, "sealing": c["info"],
+                  "water_year": int(c["water_year"]), "period": PERIOD, "sealing": c["info"],
                   "grid_first_utc": str(np.datetime_as_string(c["grid_first"], unit="s")),
                   "n_grid_hours": c["n_hours"], "lead_hours": int(c["sealing"].lead_hours),
                   "year_start_end_h": int(c["year_start_end"]), "year_start": c["year_start"],
@@ -1274,7 +1369,8 @@ def freeze(*, project_root, contract_path, data_dir, thresholds_path, thresholds
                   "area_excluded": sorted(b for b, s in status.items() if s == STATUS_AREA_EXCLUDED),
                   "basins": per_cycle[k]}
         outputs[name] = sc._write_new(out / name, record)
-    counts = observed_counts(per_cycle, groups)
+    counts = observed_counts(per_cycle, groups,
+                             None if slot is None else {k: c["water_year"] for k, c in ctx.cycles.items()})
     outputs[FROZEN_COUNTS_CSV] = sc._write_bytes_once(out / FROZEN_COUNTS_CSV, _counts_csv_bytes(counts))
     outputs[FROZEN_ATTRIBUTES_CSV] = sc._write_bytes_once(out / FROZEN_ATTRIBUTES_CSV, _attributes_csv_bytes(attr_table))
     small = [{k: r[k] for k in ("line", "group", "cycle", "n_events")} for r in counts if r["below_min_events"]]
@@ -1317,6 +1413,9 @@ def freeze(*, project_root, contract_path, data_dir, thresholds_path, thresholds
         "small_cells": small, "n_small_cells": len(small), "n_cells": len(counts),
         "outputs": outputs,
     }
+    if slot is not None:
+        manifest["slot"] = {**dict(slot.get("record") or {}),
+                            "water_years": {str(k): int(c["water_year"]) for k, c in sorted(ctx.cycles.items())}}
     sha = sc._write_new(out / FROZEN_MANIFEST, manifest)
     return {"manifest": manifest, "manifest_sha256": sha}
 
@@ -1371,13 +1470,17 @@ def _run_config(nh_run_dir: Path) -> dict:
 
 
 def _frozen_package_obs(b: str, f: Mapping[str, Any], package_root: Path, sealing, history,
-                        grid_first: np.datetime64, n_hours: int, lead: int, year_start_gap: bool):
+                        grid_first: np.datetime64, n_hours: int, lead: int, year_start_gap: bool,
+                        package_files: Optional[PackageFiles] = None):
     """Re-read the package observations of one frozen basin-cycle as the freeze did and check that they
     give exactly the frozen fingerprint, admitted hours, gap runs and observed events (the frozen events
-    stay authoritative). Returns (grid, gap runs, admitted observations)."""
+    stay authoritative). Returns (grid, gap runs, admitted observations). In a sealed slot the package file
+    is checked against the claim receipt before it is read (``package_files``)."""
     path = rot.package_series_path(package_root, b)
     if path is None:
         raise WyRotationEventScoreError(f"basin {b}: no package NetCDF in {package_root / 'time_series'}")
+    if package_files is not None:
+        package_files.check(path, f"basin {b} package file")
     dates, obs, idx, grid = _package_obs(path, sealing, history, f["area_km2"], grid_first, n_hours)
     if sc.series_fingerprint(dates, obs) != f["obs_fingerprint"] or _index_sha256(idx) != f["admitted_index_sha256"]:
         raise WyRotationEventScoreError(f"basin {b}: package observations differ from the frozen ones")
@@ -1396,17 +1499,31 @@ def _frozen_package_obs(b: str, f: Mapping[str, Any], package_root: Path, sealin
 
 def score_cycle(*, cycle: int, frozen_dir, frozen_manifest_sha256: str, assessment_scores,
                 assessment_scores_sha256: str, out_dir, project_root=None, small_cells_ack: Optional[str] = None,
-                expected_floor_mm_h: Optional[float] = None) -> dict[str, Any]:
+                expected_floor_mm_h: Optional[float] = None,
+                slot: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
     """Event scores of every stage-C evaluation of one cycle; written once.
 
     ``assessment_scores_sha256`` pins the stage-C score file (the canonical evidence set); it is checked
-    before anything is read. ``expected_floor_mm_h``, if given, must equal the frozen floor."""
+    before anything is read. ``expected_floor_mm_h``, if given, must equal the frozen floor.
+
+    ``slot``: a sealed slot's inputs, built only by ``sealed_event_scores.score_slot`` after
+    ``verify_scope_for_scoring`` and the outputs-manifest checks (build plan, section 3.6):
+    ``assessment_scores`` is then the opening's hour-based score file of the slot and cycle; ``slot`` gives
+    ``water_year``, ``run_dirs`` ({run_id: the finalised run folder}; the hour-based summary has no run
+    receipts), ``sealing_identity`` (the hour scorer's identity of an opening-mode sealing, which the
+    frozen record stores), ``series_reader`` (the reader of the result files, in place of
+    :func:`wy_rotation_scoring.sealed_period_series`; interface point A), ``package_files``
+    (:class:`PackageFiles`) and ``record`` (written as the score file's ``slot`` entry). Without it, the
+    development path runs unchanged."""
     root = Path(project_root or _PROJECT_ROOT)
     cycle = int(cycle)
-    awy = wa.assessment_wy(cycle)
+    awy = wa.assessment_wy(cycle) if slot is None else int(slot["water_year"])
     stagec_sha = _check_sha(Path(assessment_scores), assessment_scores_sha256, "stage-C score file")
     frozen = load_frozen(frozen_dir, frozen_manifest_sha256)
     m = frozen["manifest"]
+    if (slot is None) != ("slot" not in m) or (slot is not None and m["slot"].get("slot") != slot["record"].get("slot")):
+        raise WyRotationEventScoreError("the frozen manifest and the score step disagree on the sealed slot "
+                                        f"({m.get('slot', {}).get('slot')!r} frozen)")
     shared_sha = check_code_matches_freeze(m, "the scores")   # before any result file is read (re-review O2)
     if expected_floor_mm_h is not None and float(expected_floor_mm_h) != float(m["constants"]["floor_mm_h"]):
         raise WyRotationEventScoreError(f"the frozen floor is {m['constants']['floor_mm_h']} mm/h, not the "
@@ -1414,11 +1531,16 @@ def score_cycle(*, cycle: int, frozen_dir, frozen_manifest_sha256: str, assessme
     year_start_gap = bool(m["constants"].get("year_start_hours_are_gap", YEAR_START_HOURS_ARE_GAP))
     gate = small_cell_gate(frozen, small_cells_ack)
     fz = _frozen_cycle(frozen, cycle)
+    if slot is not None and int(fz["water_year"]) != awy:
+        raise WyRotationEventScoreError(f"the frozen cycle {cycle} is water year {fz['water_year']}, not {awy}")
     summary, _rows = wa._load_assessment(Path(assessment_scores))
     if sc.sha256_file(assessment_scores) != stagec_sha:
         raise WyRotationEventScoreError(f"{assessment_scores} changed while it was read")
     if int(summary["cycle"]) != cycle or int(summary["water_year"]) != awy:
         raise WyRotationEventScoreError(f"{assessment_scores} is cycle {summary['cycle']}, not {cycle}")
+    if slot is not None and summary.get("slot") != slot["record"].get("slot"):
+        raise WyRotationEventScoreError(f"{assessment_scores} is slot {summary.get('slot')!r}, not "
+                                        f"{slot['record'].get('slot')!r}")
     population = list(summary["population_basin_ids"])
     if wa.population_sha256(population) != summary["population_sha256"] \
             or summary["population_sha256"] != m["population"]["sha256"]:
@@ -1451,8 +1573,15 @@ def score_cycle(*, cycle: int, frozen_dir, frozen_manifest_sha256: str, assessme
     evals_out = {}
     history = None          # built once per cycle from the first evaluation's (frozen-equal) sealing
     pkg_cache: dict[str, tuple] = {}   # basin -> (package grid, gap runs, package obs)
+    package_files = None if slot is None else slot["package_files"]
+    reader = sc.sealed_period_series if slot is None else slot["series_reader"]
     for run_id, epoch in evaluations:
-        nh_run_dir = Path(summary["run_receipts"][run_id]["nh_run_dir"])
+        if slot is None:
+            nh_run_dir = Path(summary["run_receipts"][run_id]["nh_run_dir"])
+        else:
+            if run_id not in slot["run_dirs"]:
+                raise WyRotationEventScoreError(f"no run folder given for run {run_id}")
+            nh_run_dir = Path(slot["run_dirs"][run_id])
         pkl = period_results_path(nh_run_dir, PERIOD, epoch)
         if not pkl.is_file():
             raise WyRotationEventScoreError(f"{pkl}: result file not found")
@@ -1471,10 +1600,15 @@ def score_cycle(*, cycle: int, frozen_dir, frozen_manifest_sha256: str, assessme
         if package_root is None or Path(str(package_root)).resolve() != Path(m["inputs"]["data_dir"]):
             raise WyRotationEventScoreError(f"{nh_run_dir}: data_dir {package_root!r} is not the frozen "
                                             f"{m['inputs']['data_dir']}")
+        if package_files is not None:
+            package_files.check(Path(str(package_root)) / sc.GAP_TIMESTAMPS_RELATIVE, "gap-hour file")
         if sc.sha256_file(Path(str(package_root)) / sc.GAP_TIMESTAMPS_RELATIVE) != m["inputs"]["gap_timestamps_sha256"]:
             raise WyRotationEventScoreError("the package gap file differs from the frozen one")
         sealing = nre.read_run_rotation_sealing(nh_run_dir, project_root=root)
-        info = wa.check_assessment_sealing(sealing, cycle=cycle, project_root=root)
+        if slot is None:
+            info = wa.check_assessment_sealing(sealing, cycle=cycle, project_root=root)
+        else:
+            info = slot["sealing_identity"](sealing)
         if info != fz["sealing"]:
             raise WyRotationEventScoreError(f"{nh_run_dir}: sealing differs from the frozen cycle-{cycle} sealing")
         if history is None:
@@ -1482,8 +1616,8 @@ def score_cycle(*, cycle: int, frozen_dir, frozen_manifest_sha256: str, assessme
             history = sc.history_valid_mask(sealing, gap_ts, seq_length=SEQ_LENGTH, period=PERIOD)
             if history.info != fz["history_mask"]:
                 raise WyRotationEventScoreError("the history mask rebuilt from the package differs from the frozen")
-        got = sc.sealed_period_series(run_dir=nh_run_dir, period=PERIOD, epoch=epoch, package_root=package_root,
-                                      basin_ids=expected, target_variable=sc.TARGET, lead_hours=lead)
+        got = reader(run_dir=nh_run_dir, period=PERIOD, epoch=epoch, package_root=package_root,
+                     basin_ids=expected, target_variable=sc.TARGET, lead_hours=lead)
         series = got["series"]
         if set(got["results_keys"]) != set(expected):
             raise WyRotationEventScoreError(f"G1 {run_id} epoch {epoch}: results keys differ from the population "
@@ -1510,7 +1644,7 @@ def score_cycle(*, cycle: int, frozen_dir, frozen_manifest_sha256: str, assessme
                 raise WyRotationEventScoreError(f"basin {b}: admitted hours differ from the frozen ones")
             if b not in pkg_cache:
                 pkg_cache[b] = _frozen_package_obs(b, f, Path(str(package_root)), sealing, history, grid_first,
-                                                   n_hours, lead, year_start_gap)
+                                                   n_hours, lead, year_start_gap, package_files)
             pkg_grid, gaps, pkg_obs = pkg_cache[b]
             sobs = np.asarray(s.obs_m3s, dtype=np.float64)
             atol_m3s = float(runoff_mm_per_h_to_discharge_m3s(OBS_GRID_ATOL_MM_H, f["area_km2"]))
@@ -1555,6 +1689,8 @@ def score_cycle(*, cycle: int, frozen_dir, frozen_manifest_sha256: str, assessme
                   for role, i in sorted(summary["roles"].items())},
         "evaluations": evals_out,
     }
+    if slot is not None:
+        record["slot"] = dict(slot["record"])
     out = Path(out_dir) / SCORE_TEMPLATE.format(cycle=cycle)
     sha = sc._write_new(out, record)
     return {"path": out, "sha256": sha, "record": record}
@@ -1689,7 +1825,8 @@ def _paired_stats(d_abs: np.ndarray, d_sgn: np.ndarray, show: bool) -> dict[str,
             "n_candidate_further": int(np.sum(d_abs > 0))}
 
 
-def paired_timing_comparison(ref_hits, cand_hits, *, cycles: Sequence[int], mask, weights: np.ndarray) -> dict:
+def paired_timing_comparison(ref_hits, cand_hits, *, cycles: Sequence[int], mask, weights: np.ndarray,
+                             water_years: Optional[Mapping[int, int]] = None) -> dict:
     """Timing of a candidate model against a reference model on their common hits (Omri, 2026-12-06, timing
     addendum item 4). Generic: any two models scored against the same frozen manifest. ``ref_hits`` /
     ``cand_hits``: rows (cycle index, basin pos, frozen observed event number, peak lag, crossing lag); a
@@ -1727,7 +1864,7 @@ def paired_timing_comparison(ref_hits, cand_hits, *, cycles: Sequence[int], mask
     for i, c in enumerate(cycles):
         sel = ci == i
         n_cyc.append(int(sel.sum()))
-        per_cycle[str(c)] = {"water_year": int(wa.assessment_wy(c)),
+        per_cycle[str(c)] = {"water_year": int(wa.assessment_wy(c) if water_years is None else water_years[c]),
                              **cell(sel, timing_counts_only_reason(int(sel.sum()), what="common hits"),
                                     n_in(ref, i), n_in(cand, i))}
     reason = timing_counts_only_reason(len(keys), n_cyc, cycles, what="common hits")
@@ -1799,7 +1936,8 @@ def weighted_spearman(x, y, w=None) -> float:
 
 
 def attribute_lag_summary(rows: np.ndarray, attr: np.ndarray, bins: np.ndarray, edges: Optional[Sequence[float]], *,
-                          cycles: Sequence[int], weights: np.ndarray) -> tuple[dict[str, Any], np.ndarray]:
+                          cycles: Sequence[int], weights: np.ndarray,
+                          water_years: Optional[Mapping[int, int]] = None) -> tuple[dict[str, Any], np.ndarray]:
     """Basin attribute against the per-basin median signed peak lag (national; descriptive). ``rows``:
     (cycle index, basin pos, peak lag) of one model and line; ``attr``: per population basin, NaN without a
     value; ``bins``: per basin 0-4, -1 without a value. Pooled: basins with >= MIN_HITS_BASIN_ATTRIBUTE hits
@@ -1835,7 +1973,8 @@ def attribute_lag_summary(rows: np.ndarray, attr: np.ndarray, bins: np.ndarray, 
         if why is None:
             val = weighted_spearman(attr[u], mc[u])
             val = None if math.isnan(val) else val
-        per_cycle[str(c)] = {"water_year": int(wa.assessment_wy(c)), "n_basins": int(u.sum()),
+        per_cycle[str(c)] = {"water_year": int(wa.assessment_wy(c) if water_years is None else water_years[c]),
+                             "n_basins": int(u.sum()),
                              "counts_only_reason": why, "spearman": val}
     ds = [v["spearman"] for v in per_cycle.values() if v["spearman"] is not None]
     k5 = {"k_sign_agrees_with_pooled": None if rho is None else int(sum(np.sign(d) == np.sign(rho) for d in ds)),
@@ -1923,10 +2062,28 @@ def _read_frozen_attributes(frozen: Mapping[str, Any], population: Sequence[str]
     return vals, bins
 
 
+ONE_YEAR_COUNT_LABEL = "training cycles that agree on the same floods"
+ONE_YEAR_NOTE = ("the five models (one per training cycle) see the same floods of one water year, so the pooled "
+                 "rate is a five-model average on one year, and k counts training cycles that agree on the same "
+                 "floods, not years (Omri, 2026-12-08, sealed event-score choice 4)")
+
+
 def compare(*, frozen_dir, frozen_manifest_sha256: str, score_paths: Sequence, out_dir,
-            expected_floor_mm_h: Optional[float] = None) -> dict[str, Any]:
-    """Pool the five cycles' counts and write the comparison (numbers only, no verdict)."""
+            expected_floor_mm_h: Optional[float] = None, slot: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
+    """Pool the five cycles' counts and write the comparison (numbers only, no verdict).
+
+    ``slot``: a sealed slot (``sealed_event_scores.score_slot``): ``record`` (the slot entry every score
+    file carries; written as the comparison's ``slot`` entry), ``water_years`` ({cycle: water year}) and
+    ``one_year`` (the WY2026 slots, choice 4: the k count is relabelled and a note added; labels only, the
+    numbers and the procedure are unchanged). Without it, the development path runs unchanged."""
     frozen = load_frozen(frozen_dir, frozen_manifest_sha256)
+    m_slot = frozen["manifest"].get("slot")
+    if (slot is None) != (m_slot is None) or (slot is not None and m_slot.get("slot") != slot["record"].get("slot")):
+        raise WyRotationEventScoreError("the frozen manifest and the comparison disagree on the sealed slot")
+
+    def wy_of(c: int) -> int:
+        return int(wa.assessment_wy(c) if slot is None else slot["water_years"][c])
+    water_years = None if slot is None else {int(c): int(v) for c, v in slot["water_years"].items()}
     shared_sha = check_code_matches_freeze(frozen["manifest"], "the comparison")   # re-review O2
     fl_ = frozen["manifest"]["constants"]["floor_mm_h"]
     if expected_floor_mm_h is not None and float(expected_floor_mm_h) != float(fl_):
@@ -1958,6 +2115,9 @@ def compare(*, frozen_dir, frozen_manifest_sha256: str, score_paths: Sequence, o
                     f"{p} has {key} {rec.get(key)!r}, but the freeze has {frozen['manifest'].get(key)!r}: "
                     "freeze and scores must come from one version of the scoring module")
         c = int(rec["cycle"])
+        if slot is not None and (rec.get("slot") != dict(slot["record"]) or int(rec["water_year"]) != wy_of(c)):
+            raise WyRotationEventScoreError(f"{p} is not a score file of slot {slot['record'].get('slot')!r} "
+                                            f"on water year {wy_of(c)}")
         if c in loaded:
             raise WyRotationEventScoreError(f"two score files for cycle {c}")
         loaded[c] = (rec, Path(p))
@@ -2059,7 +2219,7 @@ def compare(*, frozen_dir, frozen_manifest_sha256: str, score_paths: Sequence, o
             A, R, K = counts[cdef["arm"]][line], counts[cdef["base"]][line], kept[line]
             lres = {}
             for g, mask in masks.items():
-                per_cycle = {str(c): {"water_year": int(wa.assessment_wy(c)), **cell(A[ci], R[ci], K[ci], mask)}
+                per_cycle = {str(c): {"water_year": wy_of(c), **cell(A[ci], R[ci], K[ci], mask)}
                              for ci, c in enumerate(cycles)}
                 pooled = cell(A.sum(axis=0), R.sum(axis=0), K.sum(axis=0), mask, (K * mask).sum(axis=1))
                 k5 = {}
@@ -2126,7 +2286,7 @@ def compare(*, frozen_dir, frozen_manifest_sha256: str, score_paths: Sequence, o
         for line in LINES:
             entry["lines"][line] = {g: paired_timing_comparison(timing[ref_role][line]["lags"],
                                                                 timing[cand_role][line]["lags"], cycles=cycles,
-                                                                mask=gm, weights=weights)
+                                                                mask=gm, weights=weights, water_years=water_years)
                                     for g, gm in in_group.items()}
         timing_cmp[cname] = entry
     attr_vals, attr_bins = _read_frozen_attributes(frozen, population)
@@ -2144,7 +2304,7 @@ def compare(*, frozen_dir, frozen_manifest_sha256: str, score_paths: Sequence, o
                     attributes_out[role][line][a] = None
                     continue
                 summ, med = attribute_lag_summary(rows3, attr_vals[a], attr_bins[a], edges_all[a], cycles=cycles,
-                                                  weights=weights)
+                                                  weights=weights, water_years=water_years)
                 attributes_out[role][line][a] = {"official": a in OFFICIAL_ATTRIBUTES, **summ}
                 basin_meds[(role, line, a)] = med
     figures = {}
@@ -2256,6 +2416,16 @@ def compare(*, frozen_dir, frozen_manifest_sha256: str, score_paths: Sequence, o
                              "bin_edges": edges_all},
         "figures": figures,
     }
+    if slot is not None:
+        record["slot"] = dict(slot["record"])
+        record["water_years"] = {str(c): wy_of(c) for c in cycles}
+        record["one_year"] = bool(slot.get("one_year"))
+        if record["one_year"]:
+            record["definitions"]["k5"] = (f"{ONE_YEAR_COUNT_LABEL}: cycles whose difference has the sign of the "
+                                           "pooled difference (np.sign; 0 matches only 0), over the cycles with a "
+                                           "value (stage-C convention)")
+            record["definitions"]["one_year"] = ONE_YEAR_NOTE
+            record["count_label"] = ONE_YEAR_COUNT_LABEL
     out = Path(out_dir)
     sha = sc._write_new(out / COMPARISON_JSON, record)
     sc._write_bytes_once(out / COMPARISON_MD, render_markdown(record).encode("utf-8"))
@@ -2373,11 +2543,19 @@ def _attribute_md(record: Mapping[str, Any], line: str) -> list[str]:
 
 def render_markdown(record: Mapping[str, Any]) -> str:
     """Numbers only, C1 first with C2 beside it; no verdict."""
-    out = ["# Event scores WY2021-2025 (rotation assessment years): numbers only, no verdict", "",
+    title = "# Event scores WY2021-2025 (rotation assessment years): numbers only, no verdict"
+    k_text = "k = cycles of 5 agreeing in sign."
+    if "slot" in record:
+        years = sorted(set(record["water_years"].values()))
+        title = (f"# Event scores, sealed slot {record['slot'].get('slot')} (water year"
+                 f"{'s' if len(years) > 1 else ''} {', '.join(str(y) for y in years)}): numbers only, no verdict")
+    if record.get("one_year"):
+        k_text = f"k = {ONE_YEAR_COUNT_LABEL} (of 5) agreeing in sign. Note: {ONE_YEAR_NOTE}."
+    out = [title, "",
            f"Frozen manifest sha256 `{record['frozen_manifest_sha256']}`. Differences are arm minus reference "
            "on the same frozen observed events, less those dropped with a gap-touching predicted partner (this can "
            "differ by model: the number each model is evaluated on is given beside); 95% interval from a basin "
-           "bootstrap; k = cycles of 5 agreeing in sign.",
+           "bootstrap; " + k_text,
            ""]
     for line in LINES:
         label = "2-year flood (main line)" if line == "q2" else "5-year flood (secondary line)"
