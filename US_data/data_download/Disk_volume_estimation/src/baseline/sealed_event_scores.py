@@ -1,0 +1,486 @@
+"""Event scores on a sealed evaluation slot (build plan BUILD_PLAN_sealed_entry.md; design
+DESIGN_sealed_entry.md, its six choices decided by Omri on 2026-12-08, decision log entry
+"Sealed event-score step").
+
+The development steps of :mod:`wy_rotation_event_scores` (freeze, score each cycle, compare) run on one
+sealed slot at a time, after the scope's opening is finalised. The code, rules and constants are the
+development ones; only the inputs change. Because of choice 6 (the pause) each slot has two jobs:
+
+1. :func:`freeze_slot` writes the frozen floods and the observed counts per group and cycle into the
+   slot's temporary folder ``<scope>/event_scores/<slot folder>.staging/frozen/``. Omri sees the counts
+   (observations only) and acknowledges them.
+2. :func:`score_slot`, started with that acknowledgement (the counts file's sha256), scores the five
+   cycles, writes the comparison, the slot's closing record, and moves the temporary folder into place as
+   ``<scope>/event_scores/<slot folder>/`` in one step.
+
+Order of checks in each job (build plan, section 4): an unknown slot refuses before anything; the first
+call that reads the scope is ``sealed_scope_opening.verify_scope_for_scoring`` (it writes the job's
+scoring record); then the opening is finalised (``opening/`` present, ``opening.staging`` absent, no
+re-score marker), the receipt names the checkpoint manifest, the slot's final folder is absent, the
+outputs manifest names this receipt and threshold record, every file read from ``opening/`` (run
+configs, prediction files, hour-based score files, eligibility tables) is checked by sha256 against the
+outputs manifest before it is read, and every package file and the gap file against the receipt
+(:class:`wy_rotation_event_scores.PackageFiles`). Then the freeze, or the scores and the comparison.
+
+Folder rule (choices 2 and 3, with the pause of choice 6; build plan, section 5):
+
+=============================================  ===========================  =====================================
+State                                          freeze job                   score job
+=============================================  ===========================  =====================================
+final folder exists                            refuse                       refuse
+no temporary folder                            create it, freeze            refuse (nothing frozen)
+temporary folder, frozen manifest complete     refuse (already frozen)      score if the acknowledgement matches
+temporary folder, no frozen manifest (crash)   set it aside, freeze again   refuse
+temporary folder with partial scores (crash)   refuse                       set ``scores`` aside, score again
+=============================================  ===========================  =====================================
+
+Open points this module does not settle (it refuses instead):
+
+- interface point A: reading the prediction files of a finalised opening. The reviewed reader
+  (``wy_rotation_scoring.sealed_period_series``) refuses a run folder outside an open staging folder.
+  :func:`score_slot` takes the reader as ``series_reader`` and refuses without one.
+- open point C: whether the slope and flashiness bins of a sealed slot use the development edges
+  (:data:`SLOPE_FLASHINESS_EDGES`; ``None`` refuses the freeze until Omri decides).
+"""
+from __future__ import annotations
+
+import json
+import re
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, Mapping, Optional, Sequence
+
+from . import nh_raw_space_evaluation as nre
+from . import sealed_opening_hour_scores as hs
+from . import sealed_scope_opening as sealed
+from . import wy2026_opening as w
+from . import wy_rotation_event_scores as ev
+from .atomic_shard_store import sha256_path
+
+SEALED_EVENT_SCORES_VERSION = "sealed_event_scores_v001"
+ENTRY_FREEZE = "src.baseline.sealed_event_scores.freeze_slot"
+ENTRY_SCORE = "src.baseline.sealed_event_scores.score_slot"
+CYCLES = (1, 2, 3, 4, 5)
+FROZEN_DIR = "frozen"
+SCORES_DIR = "scores"
+COMPARE_DIR = "compare"
+FAILED_SUFFIX = ".failed_attempt"
+FAILED_RECORD_NAME = "FAILED_ATTEMPT.json"
+
+#: Open point C (build plan, section 3.4): the slope and flashiness bins of a sealed slot. ``"development"``
+#: takes them from the development freeze, like the area bins (choice 5); ``"own"`` computes them from the
+#: slot's own basins. ``None``: not decided by Omri, so the freeze refuses.
+SLOPE_FLASHINESS_EDGES: Optional[str] = None
+SLOPE_FLASHINESS_CHOICES = ("development", "own")
+
+
+class SealedEventScoresError(RuntimeError):
+    """A refused event-score job on a sealed slot."""
+
+
+# ----------------------------------------------------------------------------- slot facts
+
+def _check_slot(slot: str) -> str:
+    if slot not in w.EVALUATION_SLOTS:
+        raise SealedEventScoresError(f"unknown evaluation slot {slot!r} (slots: {sorted(w.EVALUATION_SLOTS)})")
+    return w.EVALUATION_SLOTS[slot]["scope_id"]
+
+
+def one_year(slot: str) -> bool:
+    """Whether the slot scores one water year for every cycle (the WY2026 slots; choice 4)."""
+    return w.EVALUATION_SLOTS[slot]["period"] == "wy2026"
+
+
+def slot_paths(stage_id: str, slot: str) -> dict[str, Path]:
+    """The slot's folders: the final folder, its temporary folder and the parts of the temporary folder."""
+    final = w.event_scores_slot_dir(stage_id, slot)
+    temp = final.parent / f"{final.name}{w.EVENT_SCORES_TEMP_SUFFIX}"
+    return {"final": final, "temp": temp, "frozen": temp / FROZEN_DIR, "scores": temp / SCORES_DIR,
+            "compare": temp / SCORES_DIR / COMPARE_DIR}
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _set_aside(folder: Path, *, reason: str, job: str) -> Path:
+    """Move a crashed attempt's folder aside as ``<name>.failed_attemptNN`` (never read as output) and write
+    its failure record inside it."""
+    pat = re.compile(re.escape(folder.name + FAILED_SUFFIX) + r"(\d{2})$")
+    taken = [int(m.group(1)) for p in folder.parent.iterdir() if (m := pat.match(p.name))]
+    dst = folder.parent / f"{folder.name}{FAILED_SUFFIX}{max(taken, default=0) + 1:02d}"
+    sealed._rename_folder(folder, dst)
+    sealed._exclusive_write(dst / FAILED_RECORD_NAME,
+                            {"set_aside_from": folder.name, "reason": reason, "job": job,
+                             "set_aside_at_utc": _utc_now()}, "failure record")
+    return dst
+
+
+# ----------------------------------------------------------------------------- the opening's checks
+
+def _check_opening(stage_id: str, slot: str, manifest: Mapping, record: Mapping) -> dict[str, Any]:
+    """After ``verify_scope_for_scoring``: the opening is finalised, no re-score is pending, the receipt
+    names the checkpoint manifest and the procedure, the slot's final folder is absent and the outputs
+    manifest names this receipt and threshold record. Returns the receipt, the outputs and the paths."""
+    scope = w.EVALUATION_SLOTS[slot]["scope_id"]
+    root = sealed.scope_root(stage_id, scope)
+    final = root / sealed.FINAL_NAME
+    if not final.is_dir():
+        raise SealedEventScoresError(f"scope {scope} of {stage_id} is not finalised; event scores run after "
+                                     "finalise")
+    if (root / sealed.STAGING_NAME).exists():
+        raise SealedEventScoresError(f"scope {scope} of {stage_id} still has a staging folder")
+    if (root / sealed.RESCORE_NAME).exists() or record.get("rescore"):
+        raise SealedEventScoresError(f"scope {scope} of {stage_id} has a pending re-score marker")
+    receipt = sealed.claimed_receipt(stage_id, scope)
+    inputs = w.event_score_inputs(manifest, stage_id=stage_id, slot=slot)
+    if receipt.get("manifest_sha256") != inputs["manifest_sha256"]:
+        raise SealedEventScoresError(f"the receipt names manifest {receipt.get('manifest_sha256')}, not "
+                                     f"{inputs['manifest_sha256']}")
+    if record.get("procedure_sha256") != receipt.get("scoring_procedure_sha256"):
+        raise SealedEventScoresError("the scoring record's procedure is not the receipt's")
+    if record.get("receipt_sha256") != sha256_path(root / sealed.RECEIPT_NAME):
+        raise SealedEventScoresError("the receipt changed after verify_scope_for_scoring")
+    paths = slot_paths(stage_id, slot)
+    if paths["final"].exists():
+        raise SealedEventScoresError(f"slot {slot}: event scores already written ({paths['final']}); a slot's "
+                                     "event scores are written once")
+    om = sealed._read_json(final / sealed.OUTPUTS_MANIFEST_NAME, "outputs manifest")
+    if (om.get("scope_id") != scope or om.get("receipt_sha256") != record["receipt_sha256"]
+            or om.get("thresholds_sha256") != record.get("thresholds_sha256")):
+        raise SealedEventScoresError("the outputs manifest does not name this scope's receipt and threshold record")
+    return {"scope": scope, "root": root, "final": final, "receipt": receipt, "inputs": inputs,
+            "outputs": dict(om["outputs_sha256"]), "paths": paths}
+
+
+def _check_output(op: Mapping[str, Any], rel: str, what: str) -> Path:
+    """One file of ``opening/``, checked by sha256 against the outputs manifest before it is read."""
+    if rel not in op["outputs"]:
+        raise SealedEventScoresError(f"{what}: {rel} is not in the outputs manifest")
+    path = op["final"] / rel
+    if not path.is_file() or sha256_path(path) != op["outputs"][rel]:
+        raise SealedEventScoresError(f"{what}: {rel} differs from the outputs manifest (or is missing)")
+    return path
+
+
+def _check_slot_outputs(op: Mapping[str, Any], slot: str, manifest: Mapping) -> dict[str, Any]:
+    """Every file the job reads from ``opening/`` for this slot, checked before it is read: per cycle the
+    hour-based score folder (summary, eligibility table, per-basin files) and per run its ``config.yml``
+    and the prediction files of the manifest. Returns the paths per cycle."""
+    sd = w.SLOT_DIRS[slot]
+    runs = w.runs_from_manifest(manifest)
+    out: dict[int, dict[str, Any]] = {}
+    for k in CYCLES:
+        prefix = f"{sd}/{hs.SCORES_DIR}/c{k}/"
+        summary_rel = prefix + hs.SUMMARY_TEMPLATE.format(cycle=k)
+        elig_rel = prefix + hs.ELIGIBILITY_NAME
+        for rel in (summary_rel, elig_rel):
+            _check_output(op, rel, f"slot {slot} cycle {k} hour-based score folder")
+        for rel in sorted(r for r in op["outputs"] if r.startswith(prefix)):
+            _check_output(op, rel, f"slot {slot} cycle {k} hour-based score folder")
+        run_dirs = {}
+        for r in runs:
+            if int(r["cycle"]) != k:
+                continue
+            rel_dir = f"{sd}/runs/{w.run_folder_name(r)}"
+            _check_output(op, f"{rel_dir}/config.yml", f"run {r['run_id']} config")
+            run_dirs[r["run_id"]] = op["final"] / rel_dir
+        out[k] = {"summary": op["final"] / summary_rel, "summary_sha256": op["outputs"][summary_rel],
+                  "eligibility_sha256": op["outputs"][elig_rel], "run_dirs": run_dirs}
+    for p in op["inputs"]["predictions"]:
+        rel = Path(p["path"]).relative_to(op["final"]).as_posix()
+        _check_output(op, rel, f"prediction file of {p['evaluation_id']}")
+    return out
+
+
+def _read_summaries(slot: str, per_cycle: Mapping[int, Mapping[str, Any]]) -> dict[int, dict]:
+    out = {}
+    for k, c in per_cycle.items():
+        s = sealed._read_json(c["summary"], "hour-based score file")
+        if (s.get("slot") != slot or int(s.get("cycle", -1)) != k
+                or int(s.get("water_year", -1)) != hs.slot_water_year(slot, k)):
+            raise SealedEventScoresError(f"{c['summary']} is not the hour-based score file of slot {slot} cycle {k}")
+        if s.get("eligibility_sha256") != c["eligibility_sha256"]:
+            raise SealedEventScoresError(f"{c['summary']}: its eligibility table is not the outputs manifest's")
+        out[k] = s
+    return out
+
+
+def _population(op: Mapping[str, Any], summaries: Mapping[int, Mapping]) -> list[str]:
+    """The slot's population: the hour-based score files' basin list (equal in every cycle), which must be
+    the receipt's population (count and membership sha256)."""
+    lists = {k: sorted(str(b) for b in s["population_basin_ids"]) for k, s in summaries.items()}
+    first = lists[CYCLES[0]]
+    if any(v != first for v in lists.values()):
+        raise SealedEventScoresError("the hour-based score files list different populations across cycles")
+    if len(set(first)) != len(first):
+        raise SealedEventScoresError("the hour-based score files list a basin twice")
+    pop = op["receipt"].get("basin_population") or {}
+    if int(pop.get("count", -1)) != len(first) or pop.get("membership_sha256") != sealed._membership_sha256(first):
+        raise SealedEventScoresError("the hour-based score files' population is not the receipt's")
+    return first
+
+
+def _sealings(slot: str, per_cycle: Mapping[int, Mapping[str, Any]], summaries: Mapping[int, Mapping],
+              population: Sequence[str], project_root: Path) -> dict[int, dict[str, Any]]:
+    """Per cycle: the opening-mode sealing read from the slot's run folders (``read_run_rotation_sealing``,
+    allowed after finalise), its identity (equal across the cycle's runs and to the hour-based score file's)
+    and the slot's water year."""
+    members = sealed._membership_sha256(population)
+    out = {}
+    for k, c in per_cycle.items():
+        found = []
+        for run_id, d in sorted(c["run_dirs"].items()):
+            s = nre.read_run_rotation_sealing(d, project_root=project_root)
+            if s is None or s.opening is None or s.opening.get("slot") != slot or int(s.cycle) != k:
+                raise SealedEventScoresError(f"run {run_id}: not an opening-mode run of slot {slot} cycle {k}")
+            found.append((s, hs.sealing_identity(s)))
+        if not found:
+            raise SealedEventScoresError(f"slot {slot} cycle {k}: no run in the manifest")
+        sealing, ident = found[0]
+        if any(i != ident for _, i in found) or ident != summaries[k].get("sealing"):
+            raise SealedEventScoresError(f"slot {slot} cycle {k}: the runs' sealings differ from each other or "
+                                         "from the hour-based score file's")
+        tp = sealing.opening.get("test_basin_population") or {}
+        if int(tp.get("count", -1)) != len(population) or tp.get("membership_sha256") != members:
+            raise SealedEventScoresError(f"slot {slot} cycle {k}: the sealing's test population is not the slot's")
+        out[k] = {"sealing": sealing, "identity": ident, "water_year": hs.slot_water_year(slot, k)}
+    paths = {s["sealing"].contract_path for s in out.values()}
+    if len(paths) != 1:
+        raise SealedEventScoresError(f"slot {slot}: the runs name different split contracts {sorted(paths)}")
+    return out
+
+
+def _package(op: Mapping[str, Any], slot: str, per_cycle: Mapping[int, Mapping[str, Any]]) -> tuple:
+    """The slot's package (receipt ``slot_packages``/``package_dirs``/``package_files``) as a
+    :class:`wy_rotation_event_scores.PackageFiles`; every run's ``data_dir`` must be that package."""
+    r = op["receipt"]
+    name = (r.get("slot_packages") or {}).get(slot)
+    if name is None or name not in (r.get("package_dirs") or {}) or name not in (r.get("package_files") or {}):
+        raise SealedEventScoresError(f"the receipt names no package for slot {slot}")
+    pdir = Path(r["package_dirs"][name]).resolve()
+    entry = r["package_files"][name]
+    files = {v["relative_path"]: v["sha256"] for v in entry["files"].values()}
+    files.update(entry.get("package_level_files") or {})
+    for k, c in per_cycle.items():
+        for run_id, d in c["run_dirs"].items():
+            dd = hs.read_run_config(d).get("data_dir")
+            if dd is None or Path(str(dd)).resolve() != pdir:
+                raise SealedEventScoresError(f"run {run_id}: data_dir {dd!r} is not the receipt's package {pdir}")
+    return pdir, ev.PackageFiles(pdir, files)
+
+
+def _resolve(path: str, project_root: Path) -> Path:
+    p = Path(str(path))
+    return p if p.is_absolute() else project_root / p
+
+
+def _dev_freeze(dev_freeze_dir, dev_freeze_sha256: str) -> dict[str, Any]:
+    """The WY2021-25 development freeze, pinned by its manifest sha256 (choice 5): its area-bin edges,
+    floor, threshold table sha256, basin_meta, selection policy, attribute files and year-start rule."""
+    dev = ev.load_frozen(dev_freeze_dir, dev_freeze_sha256)
+    if "slot" in dev["manifest"]:
+        raise SealedEventScoresError(f"{dev_freeze_dir} is a sealed slot's freeze, not the development freeze")
+    return dev
+
+
+def _thresholds(op: Mapping[str, Any], slot: str, dev: Mapping[str, Any], population: Sequence[str]) -> dict:
+    """The scope's frozen threshold table (path and sha256 from the threshold record; never an argument).
+    For ``dev_wy2026`` it must be the development freeze's table."""
+    trec = sealed._read_json(op["root"] / sealed.THRESHOLDS_NAME, "threshold record")
+    if trec.get("table_file") != sealed.THRESHOLDS_TABLE_NAME:
+        raise SealedEventScoresError(f"the threshold record names table {trec.get('table_file')!r}")
+    if trec.get("population_membership_sha256") != sealed._membership_sha256(population):
+        raise SealedEventScoresError("the threshold record's population is not the slot's")
+    sha = str(trec["table_sha256"]).lower()
+    if slot == "dev_wy2026" and sha != dev["manifest"]["inputs"]["thresholds"]["sha256"]:
+        raise SealedEventScoresError(f"slot {slot}: the scope's threshold table {sha} is not the WY2021-25 "
+                                     f"freeze's {dev['manifest']['inputs']['thresholds']['sha256']}")
+    return {"path": op["root"] / sealed.THRESHOLDS_TABLE_NAME, "sha256": sha}
+
+
+def slot_record(stage_id: str, slot: str, op: Mapping[str, Any], dev: Mapping[str, Any],
+                thresholds: Mapping[str, Any]) -> dict[str, Any]:
+    """The ``slot`` entry every frozen manifest, score file and comparison of this slot carries; the same
+    in both jobs (no job-specific field)."""
+    return {"slot": slot, "scope_id": op["scope"], "stage_id": stage_id,
+            "sealed_event_scores_version": SEALED_EVENT_SCORES_VERSION,
+            "receipt_sha256": sha256_path(op["root"] / sealed.RECEIPT_NAME),
+            "manifest_sha256": op["inputs"]["manifest_sha256"],
+            "procedure_sha256": op["receipt"]["scoring_procedure_sha256"],
+            "thresholds_table_sha256": thresholds["sha256"],
+            "dev_freeze_manifest_sha256": dev["manifest_sha256"], "one_year": one_year(slot)}
+
+
+def _check_edges_choice() -> None:
+    if SLOPE_FLASHINESS_EDGES is None:
+        raise SealedEventScoresError("open point C is not decided: whether a sealed slot's slope and flashiness "
+                                     "bins use the development edges (Omri)")
+    if SLOPE_FLASHINESS_EDGES not in SLOPE_FLASHINESS_CHOICES:
+        raise SealedEventScoresError(f"SLOPE_FLASHINESS_EDGES {SLOPE_FLASHINESS_EDGES!r} is not one of "
+                                     f"{SLOPE_FLASHINESS_CHOICES}")
+
+
+def _bin_edges(dev: Mapping[str, Any]) -> dict[str, Any]:
+    """The bin edges the slot's freeze uses: area from the development freeze (choice 5); slope and
+    flashiness per open point C."""
+    _check_edges_choice()
+    edges = dev["manifest"]["constants"]["attribute_bin_edges"]
+    if edges.get("area") is None:
+        raise SealedEventScoresError("the development freeze has no area-bin edges")
+    if SLOPE_FLASHINESS_EDGES == "development":
+        return {a: edges.get(a) for a in ("area", "slope", "flashiness")}
+    return {"area": edges["area"]}
+
+
+# ----------------------------------------------------------------------------- shared preparation
+
+def _prepare(*, stage_id: str, slot: str, manifest: Mapping, scoring_procedure: Mapping, entry_point: str,
+             dev_freeze_dir, dev_freeze_sha256: str) -> dict[str, Any]:
+    """The checks both jobs share, in the order of the build plan, section 4. Nothing from the opening, the
+    package or the slot's folder is read before ``verify_scope_for_scoring`` has passed."""
+    scope = _check_slot(slot)
+    record = sealed.verify_scope_for_scoring(stage_id, scope, scoring_procedure=scoring_procedure,
+                                             entry_point=entry_point)
+    op = _check_opening(stage_id, slot, manifest, record)
+    per_cycle = _check_slot_outputs(op, slot, manifest)
+    summaries = _read_summaries(slot, per_cycle)
+    population = _population(op, summaries)
+    dev = _dev_freeze(dev_freeze_dir, dev_freeze_sha256)
+    thresholds = _thresholds(op, slot, dev, population)
+    return {"scope": scope, "record": record, "op": op, "per_cycle": per_cycle, "summaries": summaries,
+            "population": population, "dev": dev, "thresholds": thresholds,
+            "slot_record": slot_record(stage_id, slot, op, dev, thresholds)}
+
+
+# ----------------------------------------------------------------------------- job 1: freeze
+
+def freeze_slot(*, stage_id: str, slot: str, manifest: Mapping, scoring_procedure: Mapping, dev_freeze_dir,
+                dev_freeze_sha256: str, workers: int = 1) -> dict[str, Any]:
+    """Job 1 of a slot: the frozen floods and observed counts in ``<slot folder>.staging/frozen/``.
+
+    Returns the frozen manifest's sha256 and the counts file's sha256 (the acknowledgement Omri gives to
+    job 2 after seeing the counts)."""
+    _check_slot(slot)
+    _check_edges_choice()  # refuse before the scope is touched: the job could not finish
+    p = _prepare(stage_id=stage_id, slot=slot, manifest=manifest, scoring_procedure=scoring_procedure,
+                 entry_point=ENTRY_FREEZE, dev_freeze_dir=dev_freeze_dir, dev_freeze_sha256=dev_freeze_sha256)
+    paths = p["op"]["paths"]
+    set_aside = None
+    if paths["temp"].exists():
+        if paths["scores"].exists():
+            raise SealedEventScoresError(f"slot {slot}: {paths['temp']} holds scores; the freeze is done")
+        if (paths["frozen"] / ev.FROZEN_MANIFEST).exists():
+            raise SealedEventScoresError(f"slot {slot}: already frozen ({paths['frozen'] / ev.FROZEN_MANIFEST})")
+        set_aside = _set_aside(paths["temp"], reason="freeze job ended without a frozen manifest", job="freeze")
+    root = sealed.project_root()
+    sealings = _sealings(slot, p["per_cycle"], p["summaries"], p["population"], root)
+    data_dir, package_files = _package(p["op"], slot, p["per_cycle"])
+    dm = p["dev"]["manifest"]
+    di = dm["inputs"]
+    policy = _resolve(di["selection_policy"]["path"], root)
+    if sha256_path(policy) != di["selection_policy"]["sha256"]:
+        raise SealedEventScoresError(f"selection policy {policy} differs from the development freeze's")
+    accept = dm["lift_check"].get("accepted_share") if dm.get("lift_check") else None
+    if p["thresholds"]["sha256"] != di["thresholds"]["sha256"]:
+        accept = None  # another table: its own lift share goes to Omri if above the limit (rule A4)
+    fl = di.get("flashiness")
+    paths["frozen"].mkdir(parents=True)
+    out = ev.freeze(
+        project_root=root, contract_path=next(iter(sealings.values()))["sealing"].contract_path, data_dir=data_dir,
+        thresholds_path=p["thresholds"]["path"], thresholds_sha256=p["thresholds"]["sha256"],
+        floor_mm_h=float(dm["constants"]["floor_mm_h"]),
+        basin_meta=_resolve(di["basin_meta"]["path"], root), basin_meta_sha256=di["basin_meta"]["sha256"],
+        out_dir=paths["frozen"], slope_path=_resolve(di["slope"]["path"], root), slope_sha256=di["slope"]["sha256"],
+        slope_column=di["slope"]["column"],
+        flashiness_path=None if fl is None else _resolve(fl["path"], root),
+        flashiness_sha256=None if fl is None else fl["sha256"],
+        flashiness_column=ev.DEFAULT_FLASHINESS_COLUMN if fl is None else fl["column"],
+        selection_policy=policy, workers=workers,
+        year_start_hours_are_gap=bool(dm["constants"]["year_start_hours_are_gap"]), accept_lift_share=accept,
+        slot={"population": p["population"], "cycles": sealings, "package_files": package_files,
+              "scoring_record": p["record"], "attribute_bin_edges": _bin_edges(p["dev"]),
+              "record": p["slot_record"]})
+    return {"frozen_dir": paths["frozen"], "manifest_sha256": out["manifest_sha256"],
+            "counts_sha256": out["manifest"]["outputs"][ev.FROZEN_COUNTS_CSV],
+            "n_small_cells": out["manifest"]["n_small_cells"], "n_cells": out["manifest"]["n_cells"],
+            "set_aside": None if set_aside is None else set_aside.as_posix(), "scoring_record": p["record"]}
+
+
+# ----------------------------------------------------------------------------- job 2: score and compare
+
+def _no_reader(**_kw):
+    raise SealedEventScoresError("interface point A is not settled: no reader of a finalised opening's "
+                                 "prediction files")
+
+
+def score_slot(*, stage_id: str, slot: str, manifest: Mapping, scoring_procedure: Mapping, dev_freeze_dir,
+               dev_freeze_sha256: str, ack_counts_sha256: Optional[str],
+               series_reader: Optional[Callable] = None) -> dict[str, Any]:
+    """Job 2 of a slot: score the five cycles against the slot's freeze, compare, write the closing record
+    and move the temporary folder into place as the slot's final folder.
+
+    ``ack_counts_sha256``: Omri's acknowledgement of the frozen counts (choice 6), always required.
+    ``series_reader``: the reader of the finalised opening's result files (interface point A); without
+    one the job refuses before it touches the scope."""
+    _check_slot(slot)
+    if series_reader is None:
+        _no_reader()
+    if not ack_counts_sha256:
+        raise SealedEventScoresError(f"slot {slot}: the score job needs the acknowledgement of the frozen counts "
+                                     "(their sha256; choice 6)")
+    p = _prepare(stage_id=stage_id, slot=slot, manifest=manifest, scoring_procedure=scoring_procedure,
+                 entry_point=ENTRY_SCORE, dev_freeze_dir=dev_freeze_dir, dev_freeze_sha256=dev_freeze_sha256)
+    paths = p["op"]["paths"]
+    fm = paths["frozen"] / ev.FROZEN_MANIFEST
+    if not paths["temp"].is_dir() or not fm.is_file():
+        raise SealedEventScoresError(f"slot {slot}: nothing frozen ({fm} missing); run the freeze job first")
+    fm_sha = sha256_path(fm)
+    frozen = ev.load_frozen(paths["frozen"], fm_sha)
+    m = frozen["manifest"]
+    if {k: v for k, v in (m.get("slot") or {}).items() if k != "water_years"} != p["slot_record"]:
+        raise SealedEventScoresError(f"slot {slot}: the freeze was made for other inputs than this job's")
+    counts_sha = m["outputs"][ev.FROZEN_COUNTS_CSV]
+    if ack_counts_sha256.lower() != counts_sha:
+        raise SealedEventScoresError(f"slot {slot}: the acknowledgement {ack_counts_sha256} is not the frozen "
+                                     f"counts' sha256 {counts_sha}")
+    floor = float(p["dev"]["manifest"]["constants"]["floor_mm_h"])
+    if float(m["constants"]["floor_mm_h"]) != floor:
+        raise SealedEventScoresError(f"slot {slot}: the frozen floor {m['constants']['floor_mm_h']} is not the "
+                                     f"development floor {floor}")
+    set_aside = []
+    if paths["scores"].exists():
+        set_aside.append(_set_aside(paths["scores"], reason="score job ended before the slot was moved into "
+                                                            "place", job="score").name)
+    root = sealed.project_root()
+    sealings = _sealings(slot, p["per_cycle"], p["summaries"], p["population"], root)
+    _data_dir, package_files = _package(p["op"], slot, p["per_cycle"])
+    paths["scores"].mkdir()
+    score_paths = []
+    for k in CYCLES:
+        c = p["per_cycle"][k]
+        r = ev.score_cycle(
+            cycle=k, frozen_dir=paths["frozen"], frozen_manifest_sha256=fm_sha, assessment_scores=c["summary"],
+            assessment_scores_sha256=c["summary_sha256"], out_dir=paths["scores"], project_root=root,
+            small_cells_ack=ack_counts_sha256, expected_floor_mm_h=floor,
+            slot={"water_year": sealings[k]["water_year"], "run_dirs": c["run_dirs"],
+                  "sealing_identity": hs.sealing_identity, "series_reader": series_reader,
+                  "package_files": package_files, "record": p["slot_record"]})
+        score_paths.append(r["path"])
+    cmp_ = ev.compare(frozen_dir=paths["frozen"], frozen_manifest_sha256=fm_sha, score_paths=score_paths,
+                      out_dir=paths["compare"], expected_floor_mm_h=floor,
+                      slot={"record": p["slot_record"], "one_year": one_year(slot),
+                            "water_years": {k: s["water_year"] for k, s in sealings.items()}})
+    outputs = {q.relative_to(paths["temp"]).as_posix(): sha256_path(q) for q in sorted(paths["temp"].rglob("*"))
+               if q.is_file() and not any(part.startswith(SCORES_DIR + FAILED_SUFFIX)
+                                          for part in q.relative_to(paths["temp"]).parts)}
+    closing = {"schema": "flashnh_sealed_event_scores_written", "version": SEALED_EVENT_SCORES_VERSION,
+               **p["slot_record"], "head": p["record"]["head"], "frozen_manifest_sha256": fm_sha,
+               "acknowledged_counts_sha256": counts_sha, "scoring_record": p["record"],
+               "outputs_sha256": outputs, "set_aside": set_aside, "written_at_utc": _utc_now()}
+    sealed._exclusive_write(paths["temp"] / w.EVENT_SCORES_RECORD_NAME, closing, "event-score closing record")
+    if paths["final"].exists():
+        raise SealedEventScoresError(f"slot {slot}: {paths['final']} appeared during the job")
+    sealed._rename_folder(paths["temp"], paths["final"])
+    return {"final": paths["final"], "comparison_sha256": cmp_["sha256"], "n_outputs": len(outputs),
+            "set_aside": set_aside, "scoring_record": p["record"]}

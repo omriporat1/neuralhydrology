@@ -1,0 +1,613 @@
+"""The sealed event-score entry (src/baseline/sealed_event_scores.py) on a fake finalised opening.
+
+Build plan BUILD_PLAN_sealed_entry.md, section 7, items 2, 3, 6 (edges), 7, 8 and 10. Everything here is
+made up in tmp_path: the receipt, the threshold record and table, the opening's outputs, the package, the
+run folders and the development freeze. No real package, result file or sealed folder is read. The event
+code itself (freeze, score_cycle, compare) is replaced by recording fakes; its slot mode is tested in
+tests/test_wy_rotation_event_scores.py on the fixture world.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+import yaml
+
+from src.baseline import nh_raw_space_evaluation as nre
+from src.baseline import sealed_event_scores as se
+from src.baseline import sealed_opening_hour_scores as hs
+from src.baseline import sealed_scope_opening as sealed
+from src.baseline import wy2026_opening as w
+from src.baseline import wy_rotation_event_scores as ev
+from src.baseline.atomic_shard_store import sha256_path
+
+STAGE = "stage1"
+POP = ["01000001", "01000002", "01000003"]
+PROC_SHA = "p" * 64
+DEV_FLOOR = 0.02
+AREA_EDGES = [10.0, 100.0, 1000.0]
+PKG = "pkg_test"
+
+
+@pytest.fixture
+def tmp_path(tmp_path_factory):
+    """A short per-test folder: the fake opening's paths (``.scratch_local/sealed_openings/<stage>/<scope>/
+    opening/<slot>/runs/<run>/test/model_epochNNN/test_results.p``) would pass the Windows path limit under
+    pytest's per-test folder named after the test."""
+    return tmp_path_factory.mktemp("r")
+
+
+def _dump(path: Path, obj) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(obj, sort_keys=True, indent=1), encoding="utf-8")
+    return path
+
+
+def _bytes(path: Path, data: bytes) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    return path
+
+
+def _fake_sealing(run_dir, *, project_root=None):
+    cfg = yaml.safe_load((Path(run_dir) / "config.yml").read_text(encoding="utf-8"))
+    return SimpleNamespace(**cfg["fake_sealing"])
+
+
+def _manifest():
+    evals = [{"cycle": k, "run_id": f"run_c{k}", "family": "base", "lambda": None, "nh_run_dir": f"/nh/c{k}",
+              "epoch": 3, "evaluation_id": f"run_c{k}@3", "roles": ["base"]} for k in se.CYCLES]
+    return {"checksum_sha256": "m" * 64, "evaluations": evals}
+
+
+def _dev_freeze(root: Path, *, table_sha: str, slot=None) -> tuple[Path, str]:
+    d = root / "devfreeze"
+    _bytes(d / ev.FROZEN_THRESHOLDS_JSON, b"{}")
+    policy = _bytes(root / "policy.yaml", b"policy: 1\n")
+    m = {"schema": "flashnh_wy_rotation_event_freeze_manifest",
+         "inputs": {"thresholds": {"path": "dev_thresholds.csv", "sha256": table_sha},
+                    "basin_meta": {"path": "basin_meta.csv", "sha256": "b" * 64},
+                    "selection_policy": {"path": "policy.yaml", "sha256": sha256_path(policy)},
+                    "slope": {"path": "slope.csv", "sha256": "s" * 64, "column": "SLOPE_PCT"},
+                    "flashiness": None},
+         "constants": {"floor_mm_h": DEV_FLOOR, "year_start_hours_are_gap": True,
+                       "attribute_bin_edges": {"area": AREA_EDGES, "slope": [1.0, 2.0, 3.0], "flashiness": None}},
+         "lift_check": {"accepted_share": 0.07},
+         "outputs": {ev.FROZEN_THRESHOLDS_JSON: sha256_path(d / ev.FROZEN_THRESHOLDS_JSON)}}
+    if slot is not None:
+        m["slot"] = slot
+    p = _dump(d / ev.FROZEN_MANIFEST, m)
+    return d, sha256_path(p)
+
+
+def _build(tmp_path: Path, monkeypatch, slot: str = "dev_wy2026", *, dev_table_same: bool = True):
+    """A claimed, thresholds-frozen and finalised fake opening of the slot's scope, its package and a
+    development freeze. Returns the arguments of the two jobs and the folders."""
+    monkeypatch.setattr(sealed, "_PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(se, "SLOPE_FLASHINESS_EDGES", "development")
+    monkeypatch.setattr(nre, "read_run_rotation_sealing", _fake_sealing)
+    scope = w.EVALUATION_SLOTS[slot]["scope_id"]
+    root = sealed.scope_root(STAGE, scope)
+    pkg = tmp_path / "package"
+    files = {b: {"relative_path": f"time_series/{b}.nc", "sha256": sha256_path(_bytes(pkg / f"time_series/{b}.nc",
+                                                                                     b.encode()))} for b in POP}
+    gap = _bytes(pkg / "masks/gap_timestamps.json", b"[]")
+    members = sealed._membership_sha256(POP)
+    receipt = {"receipt_format": sealed.RECEIPT_FORMAT, "stage_id": STAGE, "scope_id": scope,
+               "project_root": tmp_path.resolve().as_posix(), "manifest_sha256": "m" * 64,
+               "scoring_procedure_sha256": PROC_SHA, "basin_population": {"count": len(POP), "membership_sha256": members},
+               "package_dirs": {PKG: pkg.resolve().as_posix()},
+               "package_files": {PKG: {"manifest_sha256": "k" * 64, "files": files,
+                                       "package_level_files": {"masks/gap_timestamps.json": sha256_path(gap)}}},
+               "slot_packages": {s: PKG for s, v in w.EVALUATION_SLOTS.items() if v["scope_id"] == scope}}
+    receipt_path = _dump(root / sealed.RECEIPT_NAME, receipt)
+    table = _bytes(root / sealed.THRESHOLDS_TABLE_NAME, b"STAID,q2\n01000001,1.0\n")
+    trec = _dump(root / sealed.THRESHOLDS_NAME, {
+        "receipt_sha256": sha256_path(receipt_path), "table_file": sealed.THRESHOLDS_TABLE_NAME,
+        "table_sha256": sha256_path(table), "population_membership_sha256": members, "population_count": len(POP)})
+    manifest = _manifest()
+    final = root / sealed.FINAL_NAME
+    sd = w.SLOT_DIRS[slot]
+    for r in w.runs_from_manifest(manifest):
+        k = int(r["cycle"])
+        run = final / sd / "runs" / w.run_folder_name(r)
+        sealing = {"contract_path": str(tmp_path / "contract.json"), "contract_id": "fake_contract",
+                   "contract_checksum_sha256": "c" * 64, "cycle": k, "lead_hours": 1,
+                   "nh_dates": {"test_start_date": "01/10/2025", "test_end_date": "30/09/2026"},
+                   "opening": {"slot": slot, "test_basin_population": {"count": len(POP), "membership_sha256": members}}}
+        _bytes(run / "config.yml", yaml.safe_dump({"data_dir": str(pkg), "seq_length": 120, "predict_last_n": 1,
+                                                   "fake_sealing": sealing}).encode())
+        _bytes(run / "test" / "model_epoch003" / sealed.PREDICTION_FILE_NAME, f"pickle c{k}".encode())
+        sdir = final / sd / hs.SCORES_DIR / f"c{k}"
+        elig = _bytes(sdir / hs.ELIGIBILITY_NAME, b"[]")
+        _bytes(sdir / "c_base" / "per_basin_epoch003.json", b"{}")
+        _dump(sdir / hs.SUMMARY_TEMPLATE.format(cycle=k), {
+            "slot": slot, "cycle": k, "water_year": hs.slot_water_year(slot, k), "eligibility_sha256": sha256_path(elig),
+            "population_basin_ids": list(POP), "sealing": hs.sealing_identity(SimpleNamespace(**sealing))})
+    outputs = {p.relative_to(final).as_posix(): sha256_path(p) for p in sorted(final.rglob("*")) if p.is_file()}
+    _dump(final / sealed.OUTPUTS_MANIFEST_NAME, {"scope_id": scope, "receipt_sha256": sha256_path(receipt_path),
+                                                 "thresholds_sha256": sha256_path(trec), "outputs_sha256": outputs})
+    dev_dir, dev_sha = _dev_freeze(tmp_path, table_sha=sha256_path(table) if dev_table_same else "d" * 64)
+    calls: list[tuple] = []
+
+    def verify(stage_id, scope_id, *, scoring_procedure, entry_point, now=None):
+        calls.append(("verify", entry_point))
+        return {"stage_id": stage_id, "scope_id": scope_id, "entry_point": entry_point, "procedure_sha256": PROC_SHA,
+                "receipt_sha256": sha256_path(receipt_path), "thresholds_sha256": sha256_path(trec),
+                "rescore": False, "head": "h" * 40}
+
+    monkeypatch.setattr(sealed, "verify_scope_for_scoring", verify)
+    args = {"stage_id": STAGE, "slot": slot, "manifest": manifest, "scoring_procedure": {"fake": True},
+            "dev_freeze_dir": dev_dir, "dev_freeze_sha256": dev_sha}
+    return SimpleNamespace(root=root, final=final, receipt=receipt_path, table=table, trec=trec, pkg=pkg,
+                           args=args, calls=calls, paths=se.slot_paths(STAGE, slot), sd=sd)
+
+
+def _fake_event_code(monkeypatch, *, fail_freeze=False, fail_score_cycle=None):
+    """Recording fakes of ev.freeze / score_cycle / compare that write files like the real ones."""
+    got = {"freeze": [], "score_cycle": [], "compare": []}
+
+    def freeze(**kw):
+        got["freeze"].append(kw)
+        out = Path(kw["out_dir"])
+        counts = _bytes(out / ev.FROZEN_COUNTS_CSV, b"line,group,cycle,n_events\n")
+        if fail_freeze:
+            raise RuntimeError("simulated crash in the freeze")
+        th = _bytes(out / ev.FROZEN_THRESHOLDS_JSON, b"{}")
+        m = {"schema": "flashnh_wy_rotation_event_freeze_manifest",
+             "constants": {"floor_mm_h": kw["floor_mm_h"]}, "small_cells": [], "n_small_cells": 0, "n_cells": 1,
+             "outputs": {ev.FROZEN_COUNTS_CSV: sha256_path(counts), ev.FROZEN_THRESHOLDS_JSON: sha256_path(th)},
+             "slot": {**kw["slot"]["record"],
+                      "water_years": {str(k): c["water_year"] for k, c in kw["slot"]["cycles"].items()}}}
+        p = _dump(out / ev.FROZEN_MANIFEST, m)
+        return {"manifest": m, "manifest_sha256": sha256_path(p)}
+
+    def score_cycle(**kw):
+        got["score_cycle"].append(kw)
+        if fail_score_cycle is not None and kw["cycle"] == fail_score_cycle:
+            raise RuntimeError("simulated crash in score_cycle")
+        p = _dump(Path(kw["out_dir"]) / ev.SCORE_TEMPLATE.format(cycle=kw["cycle"]),
+                  {"cycle": kw["cycle"], "slot": dict(kw["slot"]["record"])})
+        return {"path": p, "sha256": sha256_path(p), "record": {}}
+
+    def compare(**kw):
+        got["compare"].append(kw)
+        p = _dump(Path(kw["out_dir"]) / ev.COMPARISON_JSON, {"slot": dict(kw["slot"]["record"])})
+        return {"record": {}, "sha256": sha256_path(p)}
+
+    monkeypatch.setattr(ev, "freeze", freeze)
+    monkeypatch.setattr(ev, "score_cycle", score_cycle)
+    monkeypatch.setattr(ev, "compare", compare)
+    return got
+
+
+def _reader(**_kw):
+    raise AssertionError("the fake event code never calls the reader")
+
+
+def _forbid_reads(monkeypatch):
+    for mod, name in ((sealed, "claimed_receipt"), (sealed, "_read_json"), (w, "event_score_inputs"),
+                      (nre, "read_run_rotation_sealing"), (ev, "load_frozen"), (ev, "freeze"),
+                      (ev, "score_cycle"), (ev, "compare"), (hs, "read_run_config")):
+        monkeypatch.setattr(mod, name, lambda *a, **k: pytest.fail("something was read before the refusal"))
+
+
+def _freeze(o, monkeypatch, **kw):
+    return se.freeze_slot(**o.args, **kw)
+
+
+def _score(o, ack, **kw):
+    return se.score_slot(**o.args, ack_counts_sha256=ack, series_reader=kw.pop("series_reader", _reader), **kw)
+
+
+# ----------------------------------------------------------------------------- refusals before any read
+
+def test_unknown_slot_refuses_before_anything(tmp_path, monkeypatch):
+    o = _build(tmp_path, monkeypatch)
+    _forbid_reads(monkeypatch)
+    monkeypatch.setattr(sealed, "verify_scope_for_scoring", lambda *a, **k: pytest.fail("verify was called"))
+    for job in (lambda: se.freeze_slot(**{**o.args, "slot": "california"}),
+                lambda: se.score_slot(**{**o.args, "slot": "california"}, ack_counts_sha256="a" * 64,
+                                      series_reader=_reader)):
+        with pytest.raises(se.SealedEventScoresError, match="unknown evaluation slot"):
+            job()
+
+
+def test_verify_is_the_first_call_and_its_refusal_stops_everything(tmp_path, monkeypatch):
+    o = _build(tmp_path, monkeypatch)
+    _forbid_reads(monkeypatch)
+
+    def refuse(*a, **k):
+        raise sealed.SealedScopeOpeningError("scoring files differ from the receipt's")
+
+    monkeypatch.setattr(sealed, "verify_scope_for_scoring", refuse)
+    with pytest.raises(sealed.SealedScopeOpeningError, match="scoring files differ"):
+        se.freeze_slot(**o.args)
+    with pytest.raises(sealed.SealedScopeOpeningError, match="scoring files differ"):
+        _score(o, "a" * 64)
+    assert not o.paths["temp"].exists() and not o.paths["final"].exists()
+
+
+def test_the_real_verify_refuses_an_unclaimed_scope(tmp_path, monkeypatch):
+    monkeypatch.setattr(sealed, "_PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(se, "SLOPE_FLASHINESS_EDGES", "development")
+    _forbid_reads(monkeypatch)
+    monkeypatch.setattr(sealed, "_read_json", lambda *a, **k: pytest.fail("read"))
+    args = {"stage_id": STAGE, "slot": "holdout_wy2026", "manifest": _manifest(), "scoring_procedure": {},
+            "dev_freeze_dir": tmp_path, "dev_freeze_sha256": "0" * 64}
+    with pytest.raises(sealed.SealedScopeOpeningError, match="no claimed opening"):
+        se.freeze_slot(**args)
+    assert not (tmp_path / sealed.SCAN_DIR).exists()
+
+
+def test_entry_points_are_named_in_the_scoring_record(tmp_path, monkeypatch):
+    o = _build(tmp_path, monkeypatch)
+    _fake_event_code(monkeypatch)
+    r = se.freeze_slot(**o.args)
+    _score(o, r["counts_sha256"])
+    assert o.calls == [("verify", se.ENTRY_FREEZE), ("verify", se.ENTRY_SCORE)]
+
+
+def test_point_a_no_reader_refuses_before_verify(tmp_path, monkeypatch):
+    o = _build(tmp_path, monkeypatch)
+    _forbid_reads(monkeypatch)
+    monkeypatch.setattr(sealed, "verify_scope_for_scoring", lambda *a, **k: pytest.fail("verify was called"))
+    with pytest.raises(se.SealedEventScoresError, match="interface point A"):
+        se.score_slot(**o.args, ack_counts_sha256="a" * 64)
+
+
+def test_point_c_undecided_refuses_the_freeze_before_verify(tmp_path, monkeypatch):
+    o = _build(tmp_path, monkeypatch)
+    _forbid_reads(monkeypatch)
+    monkeypatch.setattr(sealed, "verify_scope_for_scoring", lambda *a, **k: pytest.fail("verify was called"))
+    monkeypatch.setattr(se, "SLOPE_FLASHINESS_EDGES", None)
+    with pytest.raises(se.SealedEventScoresError, match="open point C"):
+        se.freeze_slot(**o.args)
+    monkeypatch.setattr(se, "SLOPE_FLASHINESS_EDGES", "something")
+    with pytest.raises(se.SealedEventScoresError, match="not one of"):
+        se.freeze_slot(**o.args)
+
+
+def test_score_without_acknowledgement_refuses_before_verify(tmp_path, monkeypatch):
+    o = _build(tmp_path, monkeypatch)
+    monkeypatch.setattr(sealed, "verify_scope_for_scoring", lambda *a, **k: pytest.fail("verify was called"))
+    for ack in (None, ""):
+        with pytest.raises(se.SealedEventScoresError, match="acknowledgement"):
+            _score(o, ack)
+
+
+@pytest.mark.parametrize("state, match", [
+    ("not_finalised", "is not finalised"), ("staging", "still has a staging folder"),
+    ("rescore_marker", "re-score marker"), ("record_rescore", "re-score marker"),
+    ("final_exists", "already written"), ("other_manifest", "names manifest"),
+])
+def test_opening_state_refusals_come_before_any_read_of_the_opening(tmp_path, monkeypatch, state, match):
+    o = _build(tmp_path, monkeypatch)
+    got = _fake_event_code(monkeypatch)
+    if state == "not_finalised":
+        sealed._rename_folder(o.final, o.root / sealed.STAGING_NAME)
+    elif state == "staging":
+        (o.root / sealed.STAGING_NAME).mkdir()
+    elif state == "rescore_marker":
+        _dump(o.root / sealed.RESCORE_NAME, {})
+    elif state == "record_rescore":
+        orig = sealed.verify_scope_for_scoring
+        monkeypatch.setattr(sealed, "verify_scope_for_scoring", lambda *a, **k: {**orig(*a, **k), "rescore": True})
+    elif state == "final_exists":
+        o.paths["final"].mkdir(parents=True)
+    elif state == "other_manifest":
+        o.args["manifest"] = {**o.args["manifest"], "checksum_sha256": "n" * 64}
+    monkeypatch.setattr(hs, "read_run_config", lambda *a, **k: pytest.fail("a run config was read"))
+    monkeypatch.setattr(nre, "read_run_rotation_sealing", lambda *a, **k: pytest.fail("a sealing was read"))
+    monkeypatch.setattr(ev, "load_frozen", lambda *a, **k: pytest.fail("a freeze was read"))
+    with pytest.raises(se.SealedEventScoresError, match=match):
+        se.freeze_slot(**o.args)
+    with pytest.raises(se.SealedEventScoresError, match=match):
+        _score(o, "a" * 64)
+    assert got["freeze"] == [] and got["score_cycle"] == []
+
+
+@pytest.mark.parametrize("target", ["prediction", "summary", "eligibility", "per_basin", "config"])
+def test_an_opening_file_that_differs_from_the_outputs_manifest_refuses_before_it_is_read(tmp_path, monkeypatch,
+                                                                                         target):
+    o = _build(tmp_path, monkeypatch)
+    got = _fake_event_code(monkeypatch)
+    rel = {"prediction": f"{o.sd}/runs/c2_base/test/model_epoch003/{sealed.PREDICTION_FILE_NAME}",
+           "summary": f"{o.sd}/scores/c2/{hs.SUMMARY_TEMPLATE.format(cycle=2)}",
+           "eligibility": f"{o.sd}/scores/c2/{hs.ELIGIBILITY_NAME}",
+           "per_basin": f"{o.sd}/scores/c2/c_base/per_basin_epoch003.json",
+           "config": f"{o.sd}/runs/c2_base/config.yml"}[target]
+    with open(o.final / rel, "ab") as fh:
+        fh.write(b" ")
+    monkeypatch.setattr(hs, "read_run_config", lambda *a, **k: pytest.fail("a run config was read"))
+    monkeypatch.setattr(nre, "read_run_rotation_sealing", lambda *a, **k: pytest.fail("a sealing was read"))
+    with pytest.raises(se.SealedEventScoresError, match="differs from the outputs manifest"):
+        se.freeze_slot(**o.args)
+    assert got["freeze"] == [] and not o.paths["temp"].exists()
+
+
+def test_an_outputs_manifest_for_another_receipt_refuses(tmp_path, monkeypatch):
+    o = _build(tmp_path, monkeypatch)
+    om = json.loads((o.final / sealed.OUTPUTS_MANIFEST_NAME).read_text(encoding="utf-8"))
+    _dump(o.final / sealed.OUTPUTS_MANIFEST_NAME, {**om, "receipt_sha256": "0" * 64})
+    with pytest.raises(se.SealedEventScoresError, match="outputs manifest does not name"):
+        se.freeze_slot(**o.args)
+
+
+# ----------------------------------------------------------------------------- population, sealing, package
+
+def _rewrite_summaries(o, change):
+    om_path = o.final / sealed.OUTPUTS_MANIFEST_NAME
+    om = json.loads(om_path.read_text(encoding="utf-8"))
+    for k in se.CYCLES:
+        rel = f"{o.sd}/scores/c{k}/{hs.SUMMARY_TEMPLATE.format(cycle=k)}"
+        s = json.loads((o.final / rel).read_text(encoding="utf-8"))
+        change(k, s)
+        _dump(o.final / rel, s)
+        om["outputs_sha256"][rel] = sha256_path(o.final / rel)
+    _dump(om_path, om)
+
+
+def test_a_population_other_than_the_receipts_refuses(tmp_path, monkeypatch):
+    o = _build(tmp_path, monkeypatch)
+    got = _fake_event_code(monkeypatch)
+    _rewrite_summaries(o, lambda k, s: s.update(population_basin_ids=POP[:2]))
+    with pytest.raises(se.SealedEventScoresError, match="not the receipt's"):
+        se.freeze_slot(**o.args)
+    assert got["freeze"] == []
+
+
+def test_populations_that_differ_across_cycles_refuse(tmp_path, monkeypatch):
+    o = _build(tmp_path, monkeypatch)
+    _rewrite_summaries(o, lambda k, s: s.update(population_basin_ids=POP[:2]) if k == 4 else None)
+    with pytest.raises(se.SealedEventScoresError, match="different populations"):
+        se.freeze_slot(**o.args)
+
+
+def test_a_sealing_of_another_slot_refuses(tmp_path, monkeypatch):
+    o = _build(tmp_path, monkeypatch)
+    real = _fake_sealing
+
+    def other(run_dir, *, project_root=None):
+        s = real(run_dir)
+        s.opening = {**s.opening, "slot": "holdout_wy2026"}
+        return s
+
+    monkeypatch.setattr(nre, "read_run_rotation_sealing", other)
+    with pytest.raises(se.SealedEventScoresError, match="not an opening-mode run of slot"):
+        se.freeze_slot(**o.args)
+
+
+def test_a_sealing_other_than_the_hour_scores_refuses(tmp_path, monkeypatch):
+    o = _build(tmp_path, monkeypatch)
+    _rewrite_summaries(o, lambda k, s: s["sealing"].update(lead_hours=2) if k == 3 else None)
+    with pytest.raises(se.SealedEventScoresError, match="sealings differ"):
+        se.freeze_slot(**o.args)
+
+
+def test_a_run_data_dir_other_than_the_receipt_package_refuses(tmp_path, monkeypatch):
+    o = _build(tmp_path, monkeypatch)
+    _fake_event_code(monkeypatch)
+    monkeypatch.setattr(hs, "read_run_config", lambda d: {"data_dir": str(tmp_path / "elsewhere")})
+    with pytest.raises(se.SealedEventScoresError, match="is not the receipt's package"):
+        se.freeze_slot(**o.args)
+
+
+# ----------------------------------------------------------------------------- development freeze, thresholds
+
+def test_the_development_freeze_must_not_be_a_slot_freeze(tmp_path, monkeypatch):
+    o = _build(tmp_path, monkeypatch)
+    d, sha = _dev_freeze(tmp_path / "x", table_sha=sha256_path(o.table), slot={"slot": "dev_wy2026"})
+    with pytest.raises(se.SealedEventScoresError, match="not the development freeze"):
+        se.freeze_slot(**{**o.args, "dev_freeze_dir": d, "dev_freeze_sha256": sha})
+
+
+def test_a_wrong_development_freeze_pin_refuses(tmp_path, monkeypatch):
+    o = _build(tmp_path, monkeypatch)
+    with pytest.raises(ev.WyRotationEventScoreError):
+        se.freeze_slot(**{**o.args, "dev_freeze_sha256": "0" * 64})
+
+
+def test_dev_wy2026_table_other_than_the_development_freeze_refuses(tmp_path, monkeypatch):
+    o = _build(tmp_path, monkeypatch, dev_table_same=False)
+    got = _fake_event_code(monkeypatch)
+    with pytest.raises(se.SealedEventScoresError, match="is not the WY2021-25 freeze's"):
+        se.freeze_slot(**o.args)
+    assert got["freeze"] == []
+
+
+def test_holdout_table_may_differ_and_then_gets_no_lift_share_acceptance(tmp_path, monkeypatch):
+    o = _build(tmp_path, monkeypatch, slot="holdout_rotation_year", dev_table_same=False)
+    got = _fake_event_code(monkeypatch)
+    se.freeze_slot(**o.args)
+    kw = got["freeze"][0]
+    assert kw["thresholds_sha256"] == sha256_path(o.table) and kw["accept_lift_share"] is None
+
+
+def test_a_threshold_record_for_another_population_refuses(tmp_path, monkeypatch):
+    o = _build(tmp_path, monkeypatch)
+    t = json.loads(o.trec.read_text(encoding="utf-8"))
+    _dump(o.trec, {**t, "population_membership_sha256": "0" * 64})
+    orig = sealed.verify_scope_for_scoring
+    monkeypatch.setattr(sealed, "verify_scope_for_scoring",
+                        lambda *a, **k: {**orig(*a, **k), "thresholds_sha256": sha256_path(o.trec)})
+    om = json.loads((o.final / sealed.OUTPUTS_MANIFEST_NAME).read_text(encoding="utf-8"))
+    _dump(o.final / sealed.OUTPUTS_MANIFEST_NAME, {**om, "thresholds_sha256": sha256_path(o.trec)})
+    with pytest.raises(se.SealedEventScoresError, match="threshold record's population"):
+        se.freeze_slot(**o.args)
+
+
+# ----------------------------------------------------------------------------- job 1: the freeze
+
+def test_freeze_passes_the_slot_inputs_and_writes_only_the_temporary_folder(tmp_path, monkeypatch):
+    o = _build(tmp_path, monkeypatch)
+    got = _fake_event_code(monkeypatch)
+    r = se.freeze_slot(**o.args)
+    kw = got["freeze"][0]
+    assert Path(kw["out_dir"]) == o.paths["frozen"] and not o.paths["final"].exists()
+    assert kw["floor_mm_h"] == DEV_FLOOR
+    assert kw["thresholds_path"] == o.table and kw["thresholds_sha256"] == sha256_path(o.table)
+    assert kw["accept_lift_share"] == 0.07   # the same table as development
+    assert kw["data_dir"] == o.pkg.resolve() and kw["year_start_hours_are_gap"] is True
+    assert kw["basin_meta"] == tmp_path / "basin_meta.csv" and kw["basin_meta_sha256"] == "b" * 64
+    assert kw["flashiness_path"] is None
+    s = kw["slot"]
+    assert s["population"] == POP and s["scoring_record"]["entry_point"] == se.ENTRY_FREEZE
+    assert s["attribute_bin_edges"] == {"area": AREA_EDGES, "slope": [1.0, 2.0, 3.0], "flashiness": None}
+    assert sorted(s["cycles"]) == list(se.CYCLES)
+    assert {c["water_year"] for c in s["cycles"].values()} == {int(w.WY2026)}
+    pf = s["package_files"]
+    assert isinstance(pf, ev.PackageFiles) and pf.package_dir == o.pkg.resolve()
+    assert set(pf.files) == {f"time_series/{b}.nc" for b in POP} | {"masks/gap_timestamps.json"}
+    rec = s["record"]
+    assert rec["slot"] == "dev_wy2026" and rec["one_year"] is True
+    assert rec["receipt_sha256"] == sha256_path(o.receipt) and rec["procedure_sha256"] == PROC_SHA
+    assert rec["thresholds_table_sha256"] == sha256_path(o.table)
+    assert r["counts_sha256"] == sha256_path(o.paths["frozen"] / ev.FROZEN_COUNTS_CSV)
+
+
+def test_own_edges_choice_passes_only_the_area_edges(tmp_path, monkeypatch):
+    o = _build(tmp_path, monkeypatch)
+    got = _fake_event_code(monkeypatch)
+    monkeypatch.setattr(se, "SLOPE_FLASHINESS_EDGES", "own")
+    se.freeze_slot(**o.args)
+    assert got["freeze"][0]["slot"]["attribute_bin_edges"] == {"area": AREA_EDGES}
+
+
+def test_a_second_freeze_refuses_once_frozen(tmp_path, monkeypatch):
+    o = _build(tmp_path, monkeypatch)
+    got = _fake_event_code(monkeypatch)
+    se.freeze_slot(**o.args)
+    with pytest.raises(se.SealedEventScoresError, match="already frozen"):
+        se.freeze_slot(**o.args)
+    assert len(got["freeze"]) == 1
+
+
+def test_a_crashed_freeze_is_set_aside_with_a_failure_record_and_frozen_again(tmp_path, monkeypatch):
+    o = _build(tmp_path, monkeypatch)
+    _fake_event_code(monkeypatch, fail_freeze=True)
+    with pytest.raises(RuntimeError, match="simulated crash"):
+        se.freeze_slot(**o.args)
+    assert o.paths["temp"].exists() and not (o.paths["frozen"] / ev.FROZEN_MANIFEST).exists()
+    _fake_event_code(monkeypatch)
+    r = se.freeze_slot(**o.args)
+    aside = Path(r["set_aside"])
+    assert aside.name == f"{o.paths['temp'].name}{se.FAILED_SUFFIX}01"
+    rec = json.loads((aside / se.FAILED_RECORD_NAME).read_text(encoding="utf-8"))
+    assert rec["job"] == "freeze" and rec["set_aside_from"] == o.paths["temp"].name
+    assert (o.paths["frozen"] / ev.FROZEN_MANIFEST).is_file()
+
+
+def test_freeze_refuses_when_scores_were_started(tmp_path, monkeypatch):
+    o = _build(tmp_path, monkeypatch)
+    (o.paths["scores"]).mkdir(parents=True)
+    with pytest.raises(se.SealedEventScoresError, match="holds scores"):
+        se.freeze_slot(**o.args)
+
+
+# ----------------------------------------------------------------------------- job 2: score, compare, move
+
+def test_score_refuses_without_a_freeze(tmp_path, monkeypatch):
+    o = _build(tmp_path, monkeypatch)
+    got = _fake_event_code(monkeypatch)
+    with pytest.raises(se.SealedEventScoresError, match="nothing frozen"):
+        _score(o, "a" * 64)
+    assert got["score_cycle"] == []
+
+
+def test_score_refuses_a_wrong_acknowledgement(tmp_path, monkeypatch):
+    o = _build(tmp_path, monkeypatch)
+    got = _fake_event_code(monkeypatch)
+    se.freeze_slot(**o.args)
+    with pytest.raises(se.SealedEventScoresError, match="is not the frozen counts' sha256"):
+        _score(o, "a" * 64)
+    assert got["score_cycle"] == [] and not o.paths["scores"].exists()
+
+
+def test_score_refuses_a_frozen_floor_other_than_development(tmp_path, monkeypatch):
+    o = _build(tmp_path, monkeypatch)
+    _fake_event_code(monkeypatch)
+    r = se.freeze_slot(**o.args)
+    fm = o.paths["frozen"] / ev.FROZEN_MANIFEST
+    m = json.loads(fm.read_text(encoding="utf-8"))
+    m["constants"]["floor_mm_h"] = 0.05
+    fm.chmod(0o644)
+    _dump(fm, m)
+    with pytest.raises(se.SealedEventScoresError, match="is not the development floor"):
+        _score(o, r["counts_sha256"])
+
+
+def test_score_refuses_a_freeze_made_for_other_inputs(tmp_path, monkeypatch):
+    o = _build(tmp_path, monkeypatch)
+    _fake_event_code(monkeypatch)
+    r = se.freeze_slot(**o.args)
+    fm = o.paths["frozen"] / ev.FROZEN_MANIFEST
+    m = json.loads(fm.read_text(encoding="utf-8"))
+    m["slot"]["dev_freeze_manifest_sha256"] = "0" * 64
+    fm.chmod(0o644)
+    _dump(fm, m)
+    with pytest.raises(se.SealedEventScoresError, match="made for other inputs"):
+        _score(o, r["counts_sha256"])
+
+
+@pytest.mark.parametrize("slot", ["dev_wy2026", "holdout_rotation_year"])
+def test_score_writes_the_slot_folder_once_with_its_closing_record(tmp_path, monkeypatch, slot):
+    o = _build(tmp_path, monkeypatch, slot=slot)
+    got = _fake_event_code(monkeypatch)
+    ack = se.freeze_slot(**o.args)["counts_sha256"]
+    r = _score(o, ack)
+    assert [kw["cycle"] for kw in got["score_cycle"]] == list(se.CYCLES)
+    for kw in got["score_cycle"]:
+        k = kw["cycle"]
+        assert kw["small_cells_ack"] == ack and kw["expected_floor_mm_h"] == DEV_FLOOR
+        assert kw["slot"]["water_year"] == hs.slot_water_year(slot, k)
+        assert kw["slot"]["run_dirs"] == {f"run_c{k}": o.final / o.sd / "runs" / f"c{k}_base"}
+        assert kw["slot"]["series_reader"] is _reader and kw["slot"]["sealing_identity"] is hs.sealing_identity
+        assert Path(kw["assessment_scores"]).name == hs.SUMMARY_TEMPLATE.format(cycle=k)
+    c = got["compare"][0]
+    assert c["slot"]["one_year"] is se.one_year(slot) and c["expected_floor_mm_h"] == DEV_FLOOR
+    assert c["slot"]["water_years"] == {k: hs.slot_water_year(slot, k) for k in se.CYCLES}
+    final = o.paths["final"]
+    assert r["final"] == final and final.is_dir() and not o.paths["temp"].exists()
+    rec = json.loads((final / w.EVENT_SCORES_RECORD_NAME).read_text(encoding="utf-8"))
+    assert rec["head"] == "h" * 40 and rec["procedure_sha256"] == PROC_SHA and rec["slot"] == slot
+    assert rec["acknowledged_counts_sha256"] == ack and rec["set_aside"] == []
+    on_disk = {p.relative_to(final).as_posix() for p in final.rglob("*") if p.is_file()}
+    assert set(rec["outputs_sha256"]) == on_disk - {w.EVENT_SCORES_RECORD_NAME}
+    assert all(sha256_path(final / k) == v for k, v in rec["outputs_sha256"].items())
+    # only this slot's folder exists under event_scores/
+    assert sorted(p.name for p in final.parent.iterdir()) == [o.sd]
+    with pytest.raises(se.SealedEventScoresError, match="already written"):
+        _score(o, ack)
+    with pytest.raises(se.SealedEventScoresError, match="already written"):
+        se.freeze_slot(**o.args)
+
+
+def test_a_crashed_score_job_is_set_aside_and_scored_again(tmp_path, monkeypatch):
+    o = _build(tmp_path, monkeypatch)
+    _fake_event_code(monkeypatch, fail_score_cycle=3)
+    ack = se.freeze_slot(**o.args)["counts_sha256"]
+    with pytest.raises(RuntimeError, match="simulated crash"):
+        _score(o, ack)
+    assert o.paths["scores"].is_dir() and not o.paths["final"].exists()
+    _fake_event_code(monkeypatch)
+    r = _score(o, ack)
+    name = f"{se.SCORES_DIR}{se.FAILED_SUFFIX}01"
+    assert r["set_aside"] == [name]
+    final = o.paths["final"]
+    assert json.loads((final / name / se.FAILED_RECORD_NAME).read_text(encoding="utf-8"))["job"] == "score"
+    rec = json.loads((final / w.EVENT_SCORES_RECORD_NAME).read_text(encoding="utf-8"))
+    assert rec["set_aside"] == [name] and not any(k.startswith(name) for k in rec["outputs_sha256"])
+
+
+def test_one_slot_job_leaves_the_other_slot_of_the_scope_untouched(tmp_path, monkeypatch):
+    o = _build(tmp_path, monkeypatch, slot="holdout_rotation_year")
+    other = se.slot_paths(STAGE, "holdout_wy2026")
+    _bytes(other["temp"] / "frozen" / "marker.txt", b"other slot")
+    _fake_event_code(monkeypatch)
+    ack = se.freeze_slot(**o.args)["counts_sha256"]
+    _score(o, ack)
+    assert (other["temp"] / "frozen" / "marker.txt").read_bytes() == b"other slot"
+    assert not other["final"].exists()
