@@ -971,6 +971,18 @@ def _loop_events(q: np.ndarray, ok: np.ndarray, t: float, flagged: bool = False)
     return full if flagged else (kept, dropped)
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _matplotlib_rc_from_file():
+    """The figures of this module are drawn with matplotlib's settings as read at import (rcParamsOrig): another
+    module imported earlier in the same pytest process can change the global rcParams (for example
+    sweep_v1_review_rendering at import), which changes the PNG bytes the development regression test pins."""
+    import matplotlib
+
+    rc = {k: v for k, v in matplotlib.rcParamsOrig.items() if k != "backend"}
+    with matplotlib.rc_context(rc):
+        yield
+
+
 @pytest.fixture(scope="module")
 def world(tmp_path_factory):
     """Contract, package, inputs and the module patches shared by the integration tests."""
