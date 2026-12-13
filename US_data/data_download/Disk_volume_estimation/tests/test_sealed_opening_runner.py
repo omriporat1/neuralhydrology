@@ -661,6 +661,31 @@ def test_holdout_claim_refuses_a_table_without_every_column_and_exactly_the_hold
     assert not sealed.scope_root(STAGE, HO).exists()
 
 
+@pytest.mark.parametrize("case,rows,gap", [
+    ("no_snow", ["09000001,12.5,09,,1.5", "09000002,12.5,09,0.1,1.5", "09000003,12.5,09,0.1,1.5"], None),
+    ("zero_area", ["09000001,12.5,09,0.1,1.5", "09000002,0,09,0.1,1.5", "09000003,12.5,09,0.1,1.5"], None),
+    ("gap_listed_area", ["09000001,12.5,09,0.1,1.5", "09000002,12.5,09,0.1,1.5", "09000003,,09,0.1,1.5"],
+     ["09000003"])])
+def test_holdout_claim_refuses_a_table_the_holdout_freeze_could_not_use(C, tmp_path, case, rows, gap):
+    """Review round 2, S2: a positive area and a finite snow fraction for every basin, which no gap list can
+    excuse, or the pinned table would stop every held-out freeze after the opening."""
+    assert [r.split(",")[0] for r in rows] == list(FAKE_HO)
+    ho_file = tmp_path / "fake_holdout.txt"
+    ho_file.write_text("".join(f"{b}\n" for b in FAKE_HO), encoding="utf-8")
+    table, sha = _ho_table(tmp_path, rows=rows)
+    kw = {}
+    if gap:
+        g = tmp_path / "gap.json"
+        g.write_text(json.dumps({"format": runner.GAP_LIST_FORMAT, "basin_ids": gap, "omri_words": "synthetic",
+                                 "date": "2026-12-13"}), encoding="utf-8")
+        kw = {"holdout_gap_list": g, "holdout_gap_list_sha256": _sha(g)}
+    bad = {"no_snow": r"no finite frac_snow: \['09000001'\]", "zero_area": r"no positive DRAIN_SQKM: \['09000002'\]",
+           "gap_listed_area": r"no positive DRAIN_SQKM: \['09000003'\]"}[case]
+    with pytest.raises(runner.SealedOpeningRunnerError, match=bad):
+        C.step_claim(scope_id=HO, holdout_basin_file=ho_file, holdout_table=table, holdout_table_sha256=sha, **kw)
+    assert not sealed.scope_root(STAGE, HO).exists()
+
+
 def _alter(C, b, data=b"edited"):
     (C.v003 / "time_series" / f"{b}.nc").write_bytes(data)
 

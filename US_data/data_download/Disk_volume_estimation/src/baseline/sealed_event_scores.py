@@ -105,6 +105,7 @@ DEV_EDGE_ATTRIBUTES = ("area", "slope")
 HOLDOUT_TABLE_COLUMNS = tuple(ev.BASIN_META_COLUMNS) + (ev.DEFAULT_SLOPE_COLUMN,)
 HOLDOUT_AREA_COLUMN = "DRAIN_SQKM"
 HOLDOUT_SLOPE_COLUMN = ev.DEFAULT_SLOPE_COLUMN
+HOLDOUT_SNOW_COLUMN = "frac_snow"
 #: The form of Omri's acceptance of a sealed table's q2-lifted share above 3 % (rule A4, Omri 2026-12-13).
 LIFT_SHARE_ACCEPTANCE_FORMAT = "flashnh_sealed_lift_share_acceptance_v1"
 #: The freeze manifest's ``slot`` entry key that records the acceptance (None when there is none).
@@ -398,6 +399,12 @@ def check_dev_freeze_for_claim(scoring_procedure: Mapping, dev_freeze_dir, *, sc
             raise SealedEventScoresError(f"development freeze {dev_freeze_dir}: its {key} file {p} is missing or "
                                          "differs from its recorded sha256")
     table_sha = di["thresholds"]["sha256"]
+    if scope_id != w.SCOPE_ID and (di.get("slope") or {}).get("column") != HOLDOUT_SLOPE_COLUMN:
+        # the held-out freeze bins the held-out table's slope column on the edges the development freeze
+        # computed on its own slope column: the two must be the same quantity (review round 2, N1)
+        raise SealedEventScoresError(f"development freeze {dev_freeze_dir}: its slope edges come from column "
+                                     f"{(di.get('slope') or {}).get('column')!r}, not the held-out table's "
+                                     f"{HOLDOUT_SLOPE_COLUMN!r}")
     if scope_id == w.SCOPE_ID:
         if threshold_table is None or not Path(threshold_table).is_file() or sha256_path(threshold_table) != table_sha:
             raise SealedEventScoresError(f"scope {scope_id}: the threshold table given to the claim "

@@ -365,6 +365,30 @@ def check_holdout_table_rows(path, sha256: str, basin_ids: Sequence[str], column
             f"repeated {dup}, missing {sorted(ids - set(rows))}, not held-out {sorted(set(rows) - ids)}")
 
 
+def check_holdout_table_freeze_values(path, basin_ids: Sequence[str], *, id_column: str, area_column: str,
+                                      snow_column: str) -> None:
+    """After the coverage check, the values the held-out freeze cannot do without (review round 2, S2): a
+    positive finite area and a finite snow fraction for every held-out basin. The freeze's threshold table
+    needs both for every basin, so a gap list cannot excuse them: once the claim pins the table, it cannot
+    be corrected. (A missing slope stays excusable: the freeze puts that basin in no slope bin.)"""
+    ids = {str(b).strip() for b in basin_ids}
+    bad_area, bad_snow = [], []
+    with Path(path).open(encoding="utf-8", newline="") as f:
+        for r in csv.DictReader(f):
+            b = str(r[id_column]).strip()
+            if b not in ids:
+                continue
+            if not (_has_value(r.get(area_column)) and float(r[area_column]) > 0):
+                bad_area.append(b)
+            if not _has_value(r.get(snow_column)):
+                bad_snow.append(b)
+    if bad_area or bad_snow:
+        raise SealedOpeningRunnerError(
+            f"held-out basin information table {path}: the held-out freeze needs a positive {area_column} and a "
+            f"finite {snow_column} for every basin, and a gap list cannot excuse them; no positive "
+            f"{area_column}: {sorted(bad_area)}; no finite {snow_column}: {sorted(bad_snow)}")
+
+
 def check_holdout_attribute_coverage(basin_ids: Sequence[str], *, area_file, area_sha256: str,
                                      area_column: str, slope_file, slope_sha256: str, slope_column: str,
                                      gap_list=None, gap_list_sha256: Optional[str] = None,
@@ -476,6 +500,9 @@ def step_claim(*, stage_id: str, scope_id: str, approval_path, manifest: Mapping
             slope_file=holdout_table, slope_sha256=holdout_table_sha256, slope_column=se.HOLDOUT_SLOPE_COLUMN,
             gap_list=holdout_gap_list, gap_list_sha256=holdout_gap_list_sha256,
             gap_list_out=holdout_gap_list_out or holdout_gap_list_draft_path(stage_id, scope_id))
+        check_holdout_table_freeze_values(holdout_table, ids, id_column=se.HOLDOUT_TABLE_COLUMNS[0],
+                                          area_column=se.HOLDOUT_AREA_COLUMN,
+                                          snow_column=se.HOLDOUT_SNOW_COLUMN)
     elif holdout_given or holdout_gap_list_out is not None:
         raise SealedOpeningRunnerError(f"scope {scope_id}: the held-out basin information table and gap list "
                                        f"apply to {w.HOLDOUT_SCOPE_ID} only")

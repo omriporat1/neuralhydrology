@@ -1031,6 +1031,18 @@ def test_the_claim_check_refuses_a_wrong_or_broken_development_freeze(tmp_path, 
         se.check_dev_freeze_for_claim(proc, d, **kw)
 
 
+def test_the_holdout_claim_check_needs_the_slope_edges_from_the_holdout_tables_slope_column(tmp_path,
+                                                                                            monkeypatch):
+    d, _, _, _ = _claim_dev(tmp_path, monkeypatch)
+    mp = d / "freeze_manifest.json"
+    m = json.loads(mp.read_text(encoding="utf-8"))
+    m["inputs"]["slope"]["column"] = "SLOPE_DEG"
+    mp.write_text(json.dumps(m), encoding="utf-8")
+    proc = {"event_rule": {sealed.DEV_FREEZE_PIN_KEY: sha256_path(mp)}}
+    with pytest.raises(se.SealedEventScoresError, match="slope edges come from column 'SLOPE_DEG'"):
+        se.check_dev_freeze_for_claim(proc, d, scope_id=w.HOLDOUT_SCOPE_ID)
+
+
 def test_the_claim_check_skips_the_development_basin_files_for_the_holdout_scope(tmp_path, monkeypatch):
     d, sha, table, proc = _claim_dev(tmp_path, monkeypatch)
     _bytes(tmp_path / "slope.csv", b"other\n")   # the held-out slots read the held-out table instead
