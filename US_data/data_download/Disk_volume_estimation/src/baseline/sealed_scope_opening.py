@@ -141,7 +141,8 @@ SCORING_PROCEDURE_ID = "flashnh_sealed_scope_scoring_procedure"
 # Review 2026-12-13, finding 8: also the two modules that entry imports and
 # runs through (the opening's hour-based scoring and the WY2026 opening layout).
 # Review 2026-12-13, F1: the layout is its own small module, sealed_slot_layout,
-# frozen instead of the whole opening runner module wy2026_opening.
+# frozen instead of the whole opening runner module wy2026_opening. F2: also the
+# two modules the event-score code imports (its SHARED_FILES must all be here).
 MIN_SCORING_FILES = (
     "src/baseline/wy_rotation_event_scores.py",                 # event scores
     "src/baseline/wy_rotation_scoring.py",                      # hour-based scores
@@ -156,6 +157,8 @@ MIN_SCORING_FILES = (
     "src/baseline/sealed_event_scores.py",                      # sealed event-score entry (2026-12-08, point D)
     "src/baseline/sealed_opening_hour_scores.py",               # imported by the entry (review 2026-12-13, finding 8)
     "src/baseline/sealed_slot_layout.py",                       # slot layout the entry imports (review 2026-12-13, F1)
+    "src/baseline/wy_rotation_assessment.py",                   # imported by the event scores (review 2026-12-13, F2)
+    "src/baseline/compact_selection.py",                        # imported by the event scores (review 2026-12-13, F2)
 )
 SCORING_PROCEDURE_KEYS = ("procedure_id", "stage_id", "scoring_commit", "scoring_files", "threshold_method",
                           "threshold_method_sha256", "metric_spec", "event_rule", "comparisons", "presentation")

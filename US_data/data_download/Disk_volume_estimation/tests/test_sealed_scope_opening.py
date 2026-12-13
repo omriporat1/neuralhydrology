@@ -408,6 +408,15 @@ def test_the_minimum_scoring_files_cover_every_project_module_the_sealed_event_s
         <= set(sealed.MIN_SCORING_FILES)
 
 
+def test_the_minimum_scoring_files_cover_the_event_score_shared_files_and_not_the_opening_runner():
+    # review 2026-12-13, F2: every file the event-score freeze fingerprints is frozen in the procedure;
+    # F1: the opening runner module is not, only the small slot layout module
+    from src.baseline import wy_rotation_event_scores as ev
+    assert set(ev.SHARED_FILES) <= set(sealed.MIN_SCORING_FILES)
+    assert "src/baseline/wy2026_opening.py" not in sealed.MIN_SCORING_FILES
+    assert "src/baseline/sealed_slot_layout.py" in sealed.MIN_SCORING_FILES
+
+
 def test_a_minimum_scoring_file_edited_since_the_freeze_refuses(L):
     path = L.repo / "src/baseline/nh_raw_space_evaluation.py"
     path.write_text("# a change to the inverse conversion\n", encoding="utf-8")
