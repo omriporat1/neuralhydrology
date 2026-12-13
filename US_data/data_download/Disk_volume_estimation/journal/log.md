@@ -2,6 +2,20 @@
 
 Format: date, 3-5 lines (did / output links / tomorrow). Written by `/eod`.
 
+## 2026-12-13 (Sun)
+- **Development event scores WY2021-25 done** at floors 0.02/0.01/0.05 (jobs 47311574-79, after fix 9abc5c7). Arm 2 loses CSI against the baseline (−0.043, 5/5 years); the flood pick beats the NSE pick (+0.030); arm 2's extra false alarms sit in about 100 dry basins. Report: artifact "Event scores WY2021-25"; evidence `.scratch_local/wy_rotation_event_scores_v001/`.
+- **Event-CSI checkpoint pick (sensitivity):** validation-year scoring 47314819, test-year check 47319228/29. Picked by CSI, arm 2 ties the baseline; the adopted pick is unchanged. Walk-through of the report: sections 1-8 done, the rest tomorrow. `.scratch_local/event_scores_discussion_20261213/`.
+- **Sealed event-score entry:** reviewed, replayed onto 9abc5c7 with fixes and pushed (d92a28d), then the finalised read mode and six follow-ups pushed (63ebd57). Omri answered all open points (slope bins, held-out 3 % check and acceptance record, held-out basin table). Decision-log entries 2026-12-10 to 12-13. Liron: cover text drafted; Omri sends the process note himself.
+- **Waiting:** the rest of the walk-through; before any held-out opening, the Slurm scripts and the held-out tables.
+- Tomorrow: finish the report walk-through and settle the bottom lines for Wednesday's meeting with Efrat (event definition first); groundwater class 2 if time allows.
+- Scheduled: busy 20:00-21:15.
+
+## 2026-12-12 (Sat) (reconstructed)
+- Sealed event-score entry written (4 local commits, reviewed and kept on 12-13). Omri's go for the development event-score launches and the small-cell acknowledgement. First score jobs stopped on the observation check (a float32 rounding gap); the tolerance fix was built that night. `.scratch_local/wy_rotation_event_scores_v001/STATUS.md`.
+
+## 2026-12-10 (Thu) (reconstructed)
+- Closed 2026-12-09 (8090743). Development flow download finished on h2o; flood-threshold build PASS: 2,306 of 2,307 stations with a threshold, floor 0.02 lifts 0.61 %. `.scratch_local/threshold_build_20261210/MEMO.md`. The held-out download started afterwards (not read).
+
 ## 2026-12-09 (Wed)
 - **Event-score reader on the tiered table:**
   - the review of 32389fb led to the questions Q1-Q7 and S1, which Omri answered one by one;

@@ -2,6 +2,59 @@
 
 # Decision Log
 
+## 2026-12-13 — Event scores WY2021-25, results discussion: validation-year event-CSI pick and its test-year check (sensitivity only, adopted pick unchanged); peak timing as within ±2 h / ±6 h shares; event rule unchanged — record only
+
+**Decisions (Omri, 2026-12-13, session "Event scores WY2021-25: results discussion").** Nothing sealed was opened. The walk-through of the report is not finished: sections 1-8 are covered; the hour-based vs event-based section and later ones remain. Full draft: `.scratch_local/event_scores_discussion_20261213/DECISION_LOG_DRAFT_event_score_results.md`. Report: artifact "Event scores WY2021-25" (https://claude.ai/artifact/4YMbi7B2jau7iTWAmvvTxy).
+
+- **D1, score every checkpoint on its validation year by events.** Omri: "yes, prepare it". All 12 saved epochs of the 20 rotation runs (5 cycles × baseline and arm 2 at weights 0.5, 2 and 8) were scored on their checkpoint year with the committed event functions (d92a28d) at the three frozen floors. Moriah job 47314819 (CPU). No test year, no WY2026, no held-out basin, no new training.
+- **D2, the rule, fixed before any pick was read.** Omri: "use pooled CSI, 2-year floods, floor 0.02 as the main pick rule". Highest pooled CSI on the checkpoint year; ties to the earliest epoch, then the smallest weight. The baseline picks from 12 epochs, arm 2 from 36 (weight × epoch). The other floors, the 5-year level and basin-median CSI are sensitivity only.
+  - Result: the pick moves in 3 of 5 baseline cycles and 5 of 5 arm-2 cycles. Arm 2 goes to weight 0.5 in 4 cycles and weight 2 in one, where the flood pick took weight 8 in 4. Basin-median CSI is 0 at every checkpoint and cannot pick. Epoch margins are thin.
+- **D3, test-year check of the 8 moved checkpoints, as a sensitivity check.** Omri: "Prepare it, don't wait for Efrat". 7 new inference runs into copy folders plus 1 re-score; one control re-inference. Independent review before launch (4 should-fix items fixed). Jobs 47319228 (reproduction check: 0 of 2,305 basins differ) and 47319229 (control: 0 of 2,287 differ). All 9 tasks completed.
+  - Floor 0.02, 2-year floods, test-year CSI: baseline flood pick 0.200, baseline CSI pick 0.192, arm 2 flood pick 0.157, arm 2 CSI pick 0.195.
+  - Arm 2, CSI pick vs its flood pick: +0.038 [+0.031, +0.045], 5/5 years; false alarms drop from 9,670 to 6,356 with hits unchanged.
+  - Arm 2, CSI pick vs baseline, flood pick: −0.005 [−0.012, +0.003], a tie. Baseline, CSI pick vs flood pick: −0.008, worse in all 3 moved cycles. Same pattern at floors 0.01/0.05 and the 5-year level.
+  - Reading: with a CSI pick arm 2 ties the baseline; it still does not beat it. Caveat: selection luck (36 vs 12 candidates, thin margins). The adopted flood pick and every committed result are unchanged.
+- **D4, peak timing.** Omri: "I accept your recommendation". Report caught floods' peak timing as the share within ±2 h and ±6 h, by basin-area fifths, rather than the median alone. The +6 h mark reads as "no warning left before the real peak". Report-only.
+- **D5, event definition.** Omri: "I accept all of those recommendations". The main event rule stays (24 h merge gap, ±6 h slack, peak = highest hour of the merged event). Report also adds peak timing for single-pulse floods and a figure for the threshold-crossing lag. A dip-depth splitting sensitivity run is for later, as its own decision. The event definition goes **first** on the agenda of the 2026-12-16 meeting with Efrat.
+- **Also found in the walk-through (descriptive, no new rule):** arm 2's extra false alarms sit in about 100 mostly dry basins, the same ones every year; regions: arm 2 loses CSI in every region (clearly in three, worst in the Plains), the flood pick gains in every region (clearly in six of seven); the floor (0.01/0.02/0.05) changes no conclusion. A per-basin check against each model's own flood level is a later decision.
+
+## 2026-12-13 — Sealed event-score entry: Omri's answers (slope bins, held-out 3 % check, finalised read mode, six review follow-ups, held-out basin table), replay onto 9abc5c7 and two pushes (d92a28d, 63ebd57) — record only
+
+**Decisions (Omri, 2026-12-13, Day 2026-12-13 control session).** Nothing sealed was opened; nothing was launched on Moriah for the sealed entry. Full drafts:
+- `.scratch_local/control_20261213/DECISION_LOG_DRAFT_sealed_event_scores.md` (Omri's answers);
+- `.scratch_local/sealed_replay_20261213/DECISION_LOG_DRAFT_sealed_replay.md` (replay and fixes);
+- `.scratch_local/sealed_readmode_20261213/DECISION_LOG_DRAFT_sealed_readmode.md` (read mode and follow-ups).
+
+- **Slope bins for sealed slots: development edges.** Sealed freezes take the slope-bin edges from the WY2021-25 development freeze, as the area bins already do (choice 5 of 2026-12-08). Flashiness stays off, as in the development run.
+- **Rule A4 for the held-out threshold table: checked on its own.** The development pass (0.61 %) does not carry over. Above 3 % the held-out event scores stop. Omri can let them go on only through an **acceptance record** he approves (observed share, his words, date), pinned by sha256 and read by the held-out freeze.
+- **Finalised-opening read mode: go.** `nh_raw_space_evaluation.check_opening_run_folder` gets a read mode for a finalised opening, wired into the opening runner so the score step can read opened results (option (i) of the build plan).
+- **Basin-info builder false alarm: fixed.** `temporal_test.txt` is the development basins' time slice, not a held-out list; dropped from the check (3603ccd).
+- **The 4 unreviewed sealed-entry commits of 2026-12-12: kept.** Independent review: pass with fixes. Replayed onto 9abc5c7 with the fixes: the score job checks every basin file against the receipt before reading it; slope edges from the development freeze; cleanups; regression hashes re-captured (32fe944..d92a28d, 363 tests pass). Omri: "Push now" → origin d92a28d.
+- **Review follow-ups (all go):**
+  - F1: the event-score layout pieces move into a small module of their own, frozen from the claim; the opening runner itself stays fixable.
+  - F2: `wy_rotation_assessment.py` and `compact_selection.py` are frozen from the claim.
+  - Held-out coverage: before a held-out claim, every held-out basin needs an area and a slope value. A missing slope can be excused by a named gap list; a missing area cannot.
+  - The claim pins the development freeze (0.02 floor) and checks it fully; later jobs refuse any other.
+  - One lock per slot, shared by the freeze and score jobs. The small-cell acknowledgement stays tied to observed_counts.csv.
+- **Held-out basin information: a separate table**, built later with the same builder and sources (static attributes only), pinned by sha256; the coverage check and the held-out freeze both read it. Not built yet.
+- **Read-mode build:** 14 commits 7717781..63ebd57, all tests pass (167 / 179 / 128 / 49), final review pass with fixes, no must-fix. Omri: "Push now" → origin 63ebd57.
+- **Still to do before any held-out opening (not the WY2026 one):** the Slurm scripts must pass the held-out table and the acceptance record to the event-score jobs (review point S1); build the held-out basin table and the held-out threshold table.
+
+## 2026-12-10 to 2026-12-13 — Flood thresholds built (PASS); development event scores WY2021-25 scored at three floors after an observation-tolerance fix (9abc5c7) — record only
+
+**What happened (sessions "Week ahead overview" and Day 2026-12-13 control).** Evidence: `.scratch_local/threshold_build_20261210/MEMO.md`; `.scratch_local/wy_rotation_event_scores_v001/STATUS.md` and `results/`.
+
+- **Threshold build, 2026-12-10: PASS, no decision needed.** All 2,307 development stations; 2,306 have a threshold (standard 2,144, lower confidence 89, regional estimate 73 of 74; `08255500` has none because its region has too few standard stations). Floor 0.02 lifts 14 stations (0.61 %), 0.01 lifts 6 (0.26 %), 0.05 lifts 61 (2.65 %), all under 3 %, so the standing go of 2026-12-09 applied. The reader loads the table with no stops.
+- **Scoring go.** Omri, 2026-12-12: "let's push forward as much as we can, starting now", covering the freeze and score launches.
+- **Small cells.** Omri, 2026-12-12: "Ack, run scoring" after the 0.02 count summary. 33 of 220 cells have fewer than 30 events (34 at 0.05), none on the main line at 0.02; they report counts only.
+- **Observation-tolerance fix.** The first score jobs stopped: the observations in the model result files differ from the package by up to 1.9e-6 mm/h, from NeuralHydrology's float32 scaling round trip, not a data disagreement. Fix: an absolute tolerance of 1e-5 mm/h, recorded in every score record. Reviewed, pushed alone as 9abc5c7; freezes re-run (event counts unchanged, so the acknowledgement stayed valid).
+- **Results (floor 0.02, 2-year floods, five years pooled):**
+  - Arm 2 vs baseline, both flood pick: CSI −0.043 [−0.052, −0.033], 5/5 years; recall +0.063, precision −0.183.
+  - Same with the NSE pick: −0.004, a tie.
+  - Flood pick vs NSE pick, baseline: CSI +0.030 [+0.023, +0.036], 4/5 years; precision unchanged.
+  - 5-year floods: arm 2 −0.035; flood pick +0.021. Floors 0.01 and 0.05 agree.
+- **Noted:** the basin-info builder's held-out check gave a false alarm; the 12-09 basin information was used, so no score is affected (fixed 2026-12-13, see above).
+
 ## 2026-12-09 — Event-score reader on the tiered table: Omri's answers Q1-Q7 and S1, seven regions kept, regional rows without HUC02 excluded (020affa, a5bf0e9); long-context study: four-arm ablation and explanation analysis adopted, architecture deferred; 3 % floor check runs when the download lands — record only
 
 **Decisions (Omri, 2026-12-09, Day 2026-12-09 control session and session "lit review discussion").** Nothing sealed was opened. No real threshold or event score exists. The full drafts are:

@@ -1,50 +1,28 @@
 # Flash-NH Current State
 
-## Water-year rotation: both arms trained and picked; presentation list v001 fixed; 12 epochs and λ {0.5, 2, 8} kept; assessment-year scoring (stage C) committed (7648426), run on all five cycles and checked (job 46935449); comparison C1-C4 done and checked (job 46965448), results laid out per the presentation list; build choices confirmed and hydrograph figures v2 final (decision-log 2026-11-29, 2026-11-30); walkthrough results 1-5 and item 4 accepted, appendix left; supervisor meeting: event scores (full scope) first, then WY2026 opened once, then the longer-context LSTM (decision-log 2026-12-02); event threshold = per-basin 2-year / 5-year floods from our own hourly record, and event-score design decided, nothing computed (decision-log 2026-12-03); sealed sets WY2026 + 250 held-out basins: one frozen procedure, opened once per stage, reported apart, opening code written and in review; timing lags join the event-score report, code written and in review; development flow download for the thresholds running on h2o (decision-log 2026-12-06); opening code reviewed, fixed and pushed, held-out download queued behind the development one, event-score re-review passed (decision-log 2026-12-07); flood thresholds: 80 % usable year, three tiers, regional estimate with flag, floor 0.02 mm/h (e56e470), sealed event-score design choices 1-6 decided, step-runner fixes and O1/O6 in, development download restarted faster (decision-log 2026-12-08); event-score reader v002 on the tiered table with the answers Q1-Q7 and S1, reviewed and fixed (020affa, a5bf0e9), 3 % floor check runs when the download lands, long-context study planned as a four-arm ablation (decision-log 2026-12-09)
+## Water-year rotation: both arms trained and picked; presentation list v001 fixed; 12 epochs and λ {0.5, 2, 8} kept; assessment-year scoring (stage C) committed (7648426), run on all five cycles and checked (job 46935449); comparison C1-C4 done and checked (job 46965448), results laid out per the presentation list; build choices confirmed and hydrograph figures v2 final (decision-log 2026-11-29, 2026-11-30); walkthrough results 1-5 and item 4 accepted, appendix left; supervisor meeting: event scores (full scope) first, then WY2026 opened once, then the longer-context LSTM (decision-log 2026-12-02); event threshold = per-basin 2-year / 5-year floods from our own hourly record, and event-score design decided, nothing computed (decision-log 2026-12-03); sealed sets WY2026 + 250 held-out basins: one frozen procedure, opened once per stage, reported apart, opening code written and in review; timing lags join the event-score report, code written and in review; development flow download for the thresholds running on h2o (decision-log 2026-12-06); opening code reviewed, fixed and pushed, held-out download queued behind the development one, event-score re-review passed (decision-log 2026-12-07); flood thresholds: 80 % usable year, three tiers, regional estimate with flag, floor 0.02 mm/h (e56e470), sealed event-score design choices 1-6 decided, step-runner fixes and O1/O6 in, development download restarted faster (decision-log 2026-12-08); event-score reader v002 on the tiered table with the answers Q1-Q7 and S1, reviewed and fixed (020affa, a5bf0e9), 3 % floor check runs when the download lands, long-context study planned as a four-arm ablation (decision-log 2026-12-09); flood thresholds built (PASS); development event scores WY2021-25 done at three floors (9abc5c7); event-CSI pick checked as sensitivity, adopted pick unchanged; sealed event-score entry with finalised read mode built, reviewed and pushed (63ebd57) (decision-log 2026-12-10 to 2026-12-13)
 
-**Today (2026-12-09).** One decision-log entry (2026-12-09). Nothing sealed was opened, and no real threshold or event score was computed. Commits 32389fb, 020affa and a5bf0e9 are not pushed.
+**Today (2026-12-13, covers 2026-12-10 to 2026-12-13).** Three decision-log entries (2026-12-10 to 12-13; 2026-12-13 sealed entry; 2026-12-13 results discussion). Nothing sealed was opened. origin/master = **63ebd57**; local master is level with it.
 
-- **Event-score reader v002 on the final tiered threshold table.**
-  - Commits:
-    - 020affa: reader v002, `scripts/build_event_basin_meta.py` and the sbatch `LIFT_SHARE_ACCEPT` flag;
-    - a5bf0e9: the review fixes.
-  - What it does now:
-    - a standard-only version per region and per snow / non-snow group, with station counts per tier;
-    - the floor-lift share is recomputed, and the run stops above 3 % without an explicit acceptance;
-    - the HUC02 check, with regional rows that have no HUC02 and no threshold excluded with a reason;
-    - a stop on a missing development row.
-  - basin_meta: 2307 development basins, 175 snow, in `.scratch_local/reader_q_answers_20261209/basin_meta/`.
-  - The seven macro-regions are kept.
-  - Review `.scratch_local/review_packets/20261209_reader_v002/`: PASS WITH FIXES, no blocker. 118 tests pass.
-  - Open:
-    - the builder's contract check has been tested only against a stubbed contract;
-    - the training package's area table is still to be checked at the freeze on Moriah.
-- **3 % floor check: standing go.**
-  - When the development download finishes, the full threshold build, the floor-lift share and the reader's lift check run without new approval.
-  - Above 3 %, the floor goes back to Omri.
-- **Development flow download** (h2o, restarted 2026-12-08):
-  - expected finish: development about 2026-12-10, 13:00-16:00 UTC, then the held-out run, about 2026-12-11 morning UTC;
-  - monitor: `bash /data42/omrip/Flash-NH/tmp/flood_threshold_fetch_20261203/check_restart.sh` on h2o;
-  - the build reads `dev_*/` and `dev_*_r2/` with `--group`;
-  - h2o `/home` showed a "full" warning on 2026-12-09; the data are on `/data42`.
-- **Long-context study (planned, nothing built).**
-  - Four arms:
-    1. 120 h hourly;
-    2. 336 h hourly;
-    3. 120 h hourly plus about 9 days of daily steps;
-    4. 120 h hourly plus about 360 days of daily steps.
-  - An analysis of which events and basins gain.
-  - The architecture (MF-LSTM, MTS-LSTM or custom) is deferred.
-  - Corrections from the full-text check: see `.scratch_local/lit_review_long_context_20261203/DECISION_LOG_DRAFT_lit_review.md`.
-  - Follow-ups, not started: the architecture discussion, the daily-data check, the event-type definition.
-- **Still from 2026-12-08:**
-  - the sealed event-score entry is designed (choices 1-6), with no code; its build needs Omri's go;
-  - step-runner pre-launch checklist for 17 Dec: run readiness with `--training-package`.
+- **Flood thresholds built, PASS (2026-12-10).** 2,306 of 2,307 development stations have a threshold; floor 0.02 lifts 0.61 % (0.01: 0.26 %, 0.05: 2.65 %). Evidence `.scratch_local/threshold_build_20261210/MEMO.md`. The held-out download started on h2o afterwards; none of its files were read.
+- **Development event scores WY2021-25: done at three floors.**
+  - Observation-tolerance fix pushed as 9abc5c7; freezes 47311492-94, score/compare 47311574-79, all completed.
+  - Floor 0.02, 2-year floods: arm 2 vs baseline (flood pick) CSI −0.043 [−0.052, −0.033], 5/5 years; NSE pick: a tie; flood pick vs NSE pick on the baseline +0.030 [+0.023, +0.036]. Floors 0.01/0.05 agree.
+  - Arm 2's extra false alarms sit in about 100 mostly dry basins, the same every year.
+  - Evidence `.scratch_local/wy_rotation_event_scores_v001/` (STATUS.md, results/). Report: artifact "Event scores WY2021-25" (https://claude.ai/artifact/4YMbi7B2jau7iTWAmvvTxy).
+- **Event-CSI checkpoint pick (sensitivity only).** Validation-year scoring 47314819; test-year check 47319228/47319229 (reproduction and control: 0 basins differ). With a CSI pick arm 2 ties the baseline (−0.005 [−0.012, +0.003]); the baseline's own CSI pick is slightly worse (−0.008). The adopted flood pick is unchanged. Evidence `.scratch_local/event_scores_discussion_20261213/`.
+- **Sealed event-score entry: built, reviewed, pushed.** Replay 32fe944..d92a28d (incl. builder fix 3603ccd); read mode and follow-ups 7717781..63ebd57. Includes the finalised-opening read mode, slope bins from the development freeze, the held-out coverage check, the over-3 % acceptance record, the development-freeze pin and the slot lock. All tests pass; reviews pass with fixes, no must-fix.
+- **Running:** nothing on Moriah. h2o: the held-out flow download (not read).
+- **Next:**
+  - finish the walk-through of the event-score report (sections after 8) in session "Event scores WY2021-25: results discussion";
+  - meeting with Efrat Wed 2026-12-16 13:30: event definition first, then the event-score bottom lines and the four-arm long-context design; /brief Tue 15:00;
+  - WY2026 opening (step-runner checklist for 17 Dec: readiness with `--training-package`);
+  - before any held-out opening: Slurm scripts pass the held-out table and the acceptance record (review S1); build the held-out basin table and the held-out threshold table;
+  - IGS abstract, due 2026-12-31.
 - **Waits on Omri:**
-  - the go to build the sealed event-score entry;
-  - pushing 32389fb, 020affa and a5bf0e9;
-  - showing the four-arm design to Efrat (meeting 2026-12-16);
-  - deleting the literature-review leftovers (`pdfs/all`, `pdfs/txt`, the Zotero export folder, `proposal_main.txt`, `sm.txt`).
+  - the rest of the report walk-through;
+  - later, as its own decisions: a per-basin check against each model's own flood level; a dip-depth event-splitting sensitivity run;
+  - showing the four-arm design to Efrat; the email to the Israel Meteorological Service.
 
 **User decision (2026-11-11).** The water-year rotation PROPOSED on 2026-10-22 (below) is adopted: five cycles over WY2021-WY2025 with the P19 120 h baseline, checkpoint choice on all 2,307 development basins, a flood-aware checkpoint pick reported for every arm, the unchanged 12-epoch / 50k-update budget, WY2026 as the protected test year, and a second magnitude-weighted-loss arm whose specification must be approved before any rotation score is seen. Full entry, cycle table and gates: `docs/decision_log.md` (2026-11-11).
 
