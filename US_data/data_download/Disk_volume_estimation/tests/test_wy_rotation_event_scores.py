@@ -2738,24 +2738,28 @@ def test_score_and_compare_refuse_a_freeze_of_the_other_kind(world, frozen, fake
 # (module_sha256, the shared_files_sha256 values, repo_commit), and every sha256 of a file of the world, which
 # becomes that file's own normalised sha256. Binary files (PNG figures, pickles, NetCDF) are hashed raw, so a
 # different matplotlib version can change the PNG entries. The freeze manifest also records the sha256 of the
-# project's selection policy (config/stage1_compact_package_selection_v001.yaml), which is not normalised:
-# these values assume that file holds its committed bytes (LF line endings). A checkout that rewrites it to
-# CRLF (a fresh Windows clone with core.autocrlf=true) changes the 16 manifest, score and comparison entries.
+# project's selection policy (config/stage1_compact_package_selection_v001.yaml); it is normalised to
+# <selection_policy> as well, so a checkout that rewrites that file to CRLF (a fresh Windows clone with
+# core.autocrlf=true) gives the same values. repo_commit is null when pytest's temp folder lies outside a git
+# checkout (e.g. --basetemp=C:/pt_rm) and the commit inside one; both normalise to <repo_commit>. Before
+# 2026-12-13 these values passed only with a temp folder inside the repo. Both normalisations were added then
+# and the 16 entries that carry the selection-policy sha (both freeze manifests, the ten score records, the
+# four comparison files) re-recorded; the other 22 entries did not change.
 DEV_OUTPUT_GOLDEN = {
     "out/compare/area_vs_peak_lag_C1_q2.png":
         "c6835d7a4545a18887ba77b217dd65bb18972b834e9bb1903bc3b71cc5ac5be8",
     "out/compare/event_score_comparison.json":
-        "9b8203b3456546212e9861c224e69b0a11937e2746ca95f20dac1a35fb5a9e0b",
+        "3cffa08f0f13a7a7163b2751d3cc9a4f854cef5958ded2ea6d582187594fe4f0",
     "out/compare/event_score_comparison.md":
-        "6c7d0c8f84f405e6cd206c044b41c235213ae1ab5961d275c20a98c1cab1166c",
+        "bf222f49501a9e27100ec1352e106b304bbbc219c205819bca294f11fc3d7db0",
     "out/compare/slope_vs_peak_lag_C1_q2.png":
         "333646b50f41192a3f545b27d8a8e34db16ea096b6fde8ed93e011bd51624a84",
     "out/compare_final_e2e/area_vs_peak_lag_C1_q2.png":
         "c6835d7a4545a18887ba77b217dd65bb18972b834e9bb1903bc3b71cc5ac5be8",
     "out/compare_final_e2e/event_score_comparison.json":
-        "c57e2535dbaf091628fd7560dc2aa8a4271a6de21ca2252b2173a53b18f46b8e",
+        "48578267320cb00eda91af18ec6ab99727fa60311cd5b9c3c0bffbe961f88de9",
     "out/compare_final_e2e/event_score_comparison.md":
-        "1beb98ccde2c43974c98829892b327683e2b7358946c0b2d77d867106f1cda41",
+        "0d648b408e09649677802f15a93e4245591b94e910e2af078930199e16d09117",
     "out/compare_final_e2e/slope_vs_peak_lag_C1_q2.png":
         "333646b50f41192a3f545b27d8a8e34db16ea096b6fde8ed93e011bd51624a84",
     "out/frozen/basin_attributes.csv":
@@ -2765,7 +2769,7 @@ DEV_OUTPUT_GOLDEN = {
     "out/frozen/event_thresholds.json":
         "78ed8cbdc79f517bb75b24dc418df458817627608feb5bd60cd887853621767b",
     "out/frozen/freeze_manifest.json":
-        "fb1b02e0442d08d793e89786e42669ca2742267caec5f782113c075ce8032141",
+        "f7293c310d18543dee1a1644ea72013463bdac405d0925f483e8f3d6a30eb4e7",
     "out/frozen/observed_counts.csv":
         "e38881a8f69c116d01dd4edaebc0d65d4954fe720ba7c872afa5fc304f553910",
     "out/frozen/observed_events_cycle1.json":
@@ -2785,7 +2789,7 @@ DEV_OUTPUT_GOLDEN = {
     "out/frozen_final_e2e/event_thresholds.json":
         "c384c33e371d1d743e5d68c497fb1b436677b26eb441a0d0e10086d389258b30",
     "out/frozen_final_e2e/freeze_manifest.json":
-        "5eb89cfe0c0c8f6942d6d4162db39033c1951fd0166a1d1df802e5aa7a4e0d49",
+        "203ff5c289a4ac621e6bec7836a1c59580c4c8b14c3f3f9600b881e66280685c",
     "out/frozen_final_e2e/observed_counts.csv":
         "ad1f96b9977a00d1a71b55e3607cbbcff4a4c8195172d657873bff6e508b6c7d",
     "out/frozen_final_e2e/observed_events_cycle1.json":
@@ -2799,25 +2803,25 @@ DEV_OUTPUT_GOLDEN = {
     "out/frozen_final_e2e/observed_events_cycle5.json":
         "52939ff549ed216873dd4591d68fbf9c6250a889a097a3a34014dfa9d3ef4002",
     "out/scores/cycle1_event_scores.json":
-        "6f40e0469657296340e90ddb67ccf7c0262bb1240b7454e8f227020ee20a4498",
+        "32177ee97932b6ff1933f0a0762f2178780d9e31f4b2af7946e2316e4ff8f957",
     "out/scores/cycle2_event_scores.json":
-        "e62ef35f9f70c8bec2c927452e2b5dcd30721966ae106e70438767b623a89a82",
+        "99571724f2ad832c673a89a8baf8361948f039609da7856f7717f304c0048ef6",
     "out/scores/cycle3_event_scores.json":
-        "94ac156bc434f4613988fc83d6c8f044f466300dcf996ae5fc6524e5f4ad625c",
+        "223ff9a268b4a607e0cf3f55b7a9eef369eea01cd3107a7456a09eda5441e2fc",
     "out/scores/cycle4_event_scores.json":
-        "1cf99b04b48a3b09f4fcf4e9c4476554d4657dc8a4ce33b267d8438658e365b8",
+        "9867dcc064917f88d9b9624340ab1a18271946d469e2ff936c02260870bb41ae",
     "out/scores/cycle5_event_scores.json":
-        "c35e4638473c8d723b3dae8e5c247aa18bbade7a1b46eabc88ccc7b3ce840ead",
+        "62998ac6b2e774bb1521146a275b560f668f0aa299a6d7f5b5b88187b11eca58",
     "out/scores_final_e2e/cycle1_event_scores.json":
-        "876a5fff813290b540f3676c04c21cb425377b88760d5704929b927530e23ed4",
+        "da2e603e08cd75ea1952184dbb6bf10243c8ab2c77efbafaf088f6ae12f83bc9",
     "out/scores_final_e2e/cycle2_event_scores.json":
-        "726961c815010ca731f7799cf4ebc89596b998221cd372a38d255bd056004837",
+        "2f9b4824556f503d49d3966871cb5e5734146e8c69a72a9d3a3688327238e388",
     "out/scores_final_e2e/cycle3_event_scores.json":
-        "9c1a1b5145034eb74c9630a17b0640d3fba937e15c895e1fa3446182f05c435e",
+        "753540292dd0ab56c2ac8a29de83012328a7c4e5a56affa94b8934eb10d1f517",
     "out/scores_final_e2e/cycle4_event_scores.json":
-        "95bf4501b5eaaf827397d4207e49920863a807814e99f7812b5326b74c5325af",
+        "3a103ad05ca866e459a067b62c5f9eb3b5ede56cc87898a0133f644c30227606",
     "out/scores_final_e2e/cycle5_event_scores.json":
-        "69d2e2d703a38654bf06c893ce0587257423474e8600d16c5caa52aed34ad9f6",
+        "87f94b0128d577990665692c82e3a0365955a46c04c84ef5fdc5f8785cff07ed",
 }
 _TEXT_SUFFIXES = {".json", ".csv", ".md", ".yml", ".yaml", ".txt"}
 
@@ -2832,6 +2836,7 @@ def _normalised_shas(world, files) -> dict[str, str]:
             index.setdefault(_sha(p), p)
     volatile = {ev._own_sha256(): "<module_sha256>"}
     volatile.update({v: f"<shared:{k}>" for k, v in ev.shared_files_sha256().items()})
+    volatile[_sha(SELECTION_POLICY)] = "<selection_policy>"  # whatever line endings the checkout gave it
     commit = ev._repo_commit(root)
     paths = set()
     for base, tag in ((root, "<WORLD>"), (ROOT, "<PROJECT>")):
@@ -2852,6 +2857,8 @@ def _normalised_shas(world, files) -> dict[str, str]:
         text = text.replace("\\\\", "/")
         if commit:
             text = text.replace(commit, "<repo_commit>")
+        # outside a git checkout (a temp folder such as C:/pt_rm) the module records no commit at all
+        text = text.replace('"repo_commit": null', '"repo_commit": "<repo_commit>"')
 
         def sub(m):
             tok = m.group(0)
@@ -2873,11 +2880,11 @@ def test_development_outputs_are_unchanged_by_the_sealed_refactor(world, frozen,
              for p in sorted((root / "out" / d).rglob("*")) if p.is_file()]
     files += [Path(scored[k]["path"]) for k in range(1, 6)]
     got = _normalised_shas(world, files)
-    if DEV_OUTPUT_GOLDEN is None:
-        import os
+    import os
 
-        dump = os.environ.get("FLASHNH_DEV_GOLDEN_DUMP")
-        if dump:
-            Path(dump).write_text(json.dumps(got, indent=1, sort_keys=True), encoding="utf-8")
+    dump = os.environ.get("FLASHNH_DEV_GOLDEN_DUMP")
+    if dump:
+        Path(dump).write_text(json.dumps(got, indent=1, sort_keys=True), encoding="utf-8")
+    if DEV_OUTPUT_GOLDEN is None:
         pytest.fail("no golden recorded")
     assert got == DEV_OUTPUT_GOLDEN
