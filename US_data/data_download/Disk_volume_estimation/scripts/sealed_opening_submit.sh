@@ -14,6 +14,8 @@
 #   PHASE=events-freeze EXPECTED_COMMIT=... STAGE_ID=... SCOPE=... MANIFEST=... PROCEDURE=... SLOT=<slot> \
 #                  DEV_FREEZE_DIR=<WY2021-25 event freeze> DEV_FREEZE_SHA256=<its manifest sha256> \
 #                  bash -l scripts/sealed_opening_submit.sh
+#                  [HOLDOUT_TABLE=<held-out basin table> HOLDOUT_TABLE_SHA256=<its sha256>]   (held-out slots)
+#                  [LIFT_SHARE_ACCEPTANCE=<acceptance .json> LIFT_SHARE_ACCEPTANCE_SHA256=<its sha256>]
 #     then Omri reads the slot's observed counts (the pause, choice 6) and gives their sha256 as ACK;
 #   PHASE=events-score (the same variables) ACK=<observed_counts.csv sha256> bash -l scripts/sealed_opening_submit.sh
 #
@@ -29,7 +31,8 @@ set -euo pipefail
 [[ "${SCOPE}" =~ ^(wy2026_development|spatial_holdout_nonca)$ ]] || { echo "REFUSE: SCOPE ${SCOPE}"; exit 2; }
 # Review 2026-12-08, item O4: sbatch --export splits on commas, and the job splits CLAIM_ARGS on spaces
 # (a * or ? there would glob); refuse those characters rather than pass a silently changed value.
-for NAME in MANIFEST PROCEDURE CLAIM_ARGS SLOT DEV_FREEZE_DIR DEV_FREEZE_SHA256 ACK; do
+for NAME in MANIFEST PROCEDURE CLAIM_ARGS SLOT DEV_FREEZE_DIR DEV_FREEZE_SHA256 ACK \
+    HOLDOUT_TABLE HOLDOUT_TABLE_SHA256 LIFT_SHARE_ACCEPTANCE LIFT_SHARE_ACCEPTANCE_SHA256; do
     VALUE="${!NAME-}"
     if [[ "${VALUE}" == *[,*?]* ]]; then
         echo "REFUSE: ${NAME} holds a comma, * or ? (sbatch --export splits on commas; the job word-splits CLAIM_ARGS)"
@@ -87,7 +90,7 @@ sha256sum scripts/sealed_opening.sbatch scripts/sealed_opening_run.py src/baseli
 EXPORT="ALL,EXPECTED_COMMIT=${EXPECTED_COMMIT},STAGE_ID=${STAGE_ID},SCOPE=${SCOPE},MANIFEST=${MANIFEST},PROCEDURE=${PROCEDURE}"
 case "${PHASE}" in
     claim)
-        : "${CLAIM_ARGS:?the claim --approval/--package/--slot-package/--threshold-table arguments}"
+        : "${CLAIM_ARGS:?the claim --approval/--package/--slot-package/--dev-freeze-dir and --threshold-table (or the held-out --holdout-basin-file/--holdout-table/--holdout-table-sha256) arguments}"
         [ ! -e "${S}" ] || { echo "REFUSE: ${S} exists (already claimed in this stage)"; exit 2; }
         sbatch --export="${EXPORT},STEP=claim,CLAIM_ARGS=${CLAIM_ARGS}" scripts/sealed_opening.sbatch ;;
     evaluate)
@@ -103,8 +106,15 @@ case "${PHASE}" in
     events-freeze|events-score)
         EV="${EXPORT},SLOT=${SLOT},DEV_FREEZE_DIR=${DEV_FREEZE_DIR},DEV_FREEZE_SHA256=${DEV_FREEZE_SHA256}"
         if [ "${PHASE}" = events-freeze ]; then
+            # Optional held-out / acceptance variables: added only when set (review 2026-12-13, S1).
+            for NAME in HOLDOUT_TABLE HOLDOUT_TABLE_SHA256 LIFT_SHARE_ACCEPTANCE LIFT_SHARE_ACCEPTANCE_SHA256; do
+                [ -z "${!NAME:-}" ] || EV="${EV},${NAME}=${!NAME}"
+            done
             sbatch --export="${EV},STEP=event-scores-freeze" scripts/sealed_opening.sbatch
         else
+            for NAME in HOLDOUT_TABLE HOLDOUT_TABLE_SHA256 LIFT_SHARE_ACCEPTANCE LIFT_SHARE_ACCEPTANCE_SHA256; do
+                [ -z "${!NAME:-}" ] || { echo "REFUSE: ${NAME} belongs to PHASE=events-freeze only"; exit 2; }
+            done
             sbatch --export="${EV},ACK=${ACK},STEP=event-scores-score" scripts/sealed_opening.sbatch
         fi ;;
     *) echo "REFUSE: PHASE ${PHASE}"; exit 2 ;;

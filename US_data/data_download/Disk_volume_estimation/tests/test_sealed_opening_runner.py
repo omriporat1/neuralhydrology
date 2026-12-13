@@ -1203,3 +1203,117 @@ def test_package_listing_finds_each_problem(tmp_path):
     assert len(problems) == 3 and "00000001" not in text
     assert "00000002: 2025-10-01 01:00:00" in text and "does not cover" in text
     assert "00000003: 5 rows but 6 hours" in text and "00000004: no NetCDF" in text
+
+
+# ----------------------------------------------------------------------------- S1: held-out flags through Slurm
+# The scripts hard-code Moriah paths, so these tests run only the command-building part of each script, cut out
+# by its own text, in Git bash with the node-side pieces replaced (no fake executable files are needed).
+
+_SHA = "a" * 64
+_SHA2 = "b" * 64
+
+
+def _bash_run(script: str, env: dict):
+    bash = _git_bash()
+    if bash is None:
+        pytest.skip("no Git bash on this host")
+    return subprocess.run([bash, "-c", script], env=dict(os.environ, **env), capture_output=True, text=True,
+                          timeout=60, cwd=PROJECT_ROOT)
+
+
+def _sbatch_command(step: str, extra: dict):
+    text = (PROJECT_ROOT / "scripts" / "sealed_opening.sbatch").read_text(encoding="utf-8")
+    start = text.index('case "${STEP}" in\n    event-scores-freeze) SUB=')
+    end = text.index("T0=$(date +%s)")
+    script = "set -euo pipefail\nSLURM_JOB_ID=1\n" + text[start:end] + 'printf "%s\\n" "${RUN[@]}"\n'
+    env = {"STEP": step, "STAGE_ID": "stage1", "SCOPE": "wy2026_development", "MANIFEST": "m.json",
+           "PROCEDURE": "p.json", "SLOT": "dev_wy2026", "DEV_FREEZE_DIR": "dfz", "DEV_FREEZE_SHA256": _SHA,
+           "SLURM_CPUS_PER_TASK": "8"}
+    for k in ("ACK", "HOLDOUT_TABLE", "HOLDOUT_TABLE_SHA256", "LIFT_SHARE_ACCEPTANCE",
+              "LIFT_SHARE_ACCEPTANCE_SHA256"):
+        env.setdefault(k, "")  # the shell sees "unset or empty" the same way for these
+    env.update(extra)
+    return _bash_run(script, env)
+
+
+_DEV_FREEZE_CMD = ["scripts/sealed_opening_run.py", "event-scores", "freeze", "--stage-id", "stage1", "--scope",
+                   "wy2026_development", "--manifest", "m.json", "--scoring-procedure", "p.json", "--slot",
+                   "dev_wy2026", "--dev-freeze-dir", "dfz", "--dev-freeze-sha256", _SHA, "--workers", "8"]
+
+
+def test_s1_sbatch_development_freeze_command_is_unchanged():
+    out = _sbatch_command("event-scores-freeze", {})
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.split("\n")[:-1] == _DEV_FREEZE_CMD
+
+
+def test_s1_sbatch_development_score_command_is_unchanged():
+    out = _sbatch_command("event-scores-score", {"ACK": _SHA2})
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.split("\n")[:-1] == [
+        *_DEV_FREEZE_CMD[:2], "score", *_DEV_FREEZE_CMD[3:-2], "--ack", _SHA2]
+
+
+def test_s1_sbatch_forwards_holdout_and_acceptance_flags_on_the_freeze():
+    out = _sbatch_command("event-scores-freeze", {
+        "HOLDOUT_TABLE": "ho/table.csv", "HOLDOUT_TABLE_SHA256": _SHA2,
+        "LIFT_SHARE_ACCEPTANCE": "acc.json", "LIFT_SHARE_ACCEPTANCE_SHA256": _SHA})
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.split("\n")[:-1] == _DEV_FREEZE_CMD + [
+        "--holdout-table", "ho/table.csv", "--holdout-table-sha256", _SHA2,
+        "--lift-share-acceptance", "acc.json", "--lift-share-acceptance-sha256", _SHA]
+    only_table = _sbatch_command("event-scores-freeze", {"HOLDOUT_TABLE": "t.csv", "HOLDOUT_TABLE_SHA256": _SHA2})
+    assert "--lift-share-acceptance" not in only_table.stdout and "--holdout-table" in only_table.stdout
+
+
+@pytest.mark.parametrize("extra", [{"HOLDOUT_TABLE": "t.csv"}, {"HOLDOUT_TABLE_SHA256": _SHA},
+                                   {"LIFT_SHARE_ACCEPTANCE": "a.json"}, {"LIFT_SHARE_ACCEPTANCE_SHA256": _SHA},
+                                   {"HOLDOUT_TABLE": "t.csv", "HOLDOUT_TABLE_SHA256": "xyz"}])
+def test_s1_sbatch_refuses_half_a_pair_or_a_bad_sha(extra):
+    out = _sbatch_command("event-scores-freeze", extra)
+    assert out.returncode != 0
+
+
+def _submit_export(phase: str, extra: dict):
+    text = (PROJECT_ROOT / "scripts" / "sealed_opening_submit.sh").read_text(encoding="utf-8")
+    start = text.index("    events-freeze|events-score)\n        EV=")
+    end = text.index('    *) echo "REFUSE: PHASE')
+    script = ('set -euo pipefail\nsbatch() { printf "%s\\n" "$@"; }\n'
+              'EXPORT="ALL,EXPECTED_COMMIT=c"\ncase "${PHASE}" in\n' + text[start:end] + "esac\n")
+    env = {"PHASE": phase, "SLOT": "dev_wy2026", "DEV_FREEZE_DIR": "dfz", "DEV_FREEZE_SHA256": _SHA, "ACK": _SHA2}
+    if phase == "events-freeze":
+        env["ACK"] = ""
+    env.update(extra)
+    return _bash_run(script, env)
+
+
+def test_s1_submit_development_export_is_unchanged_and_forwards_optional_variables():
+    base = f"ALL,EXPECTED_COMMIT=c,SLOT=dev_wy2026,DEV_FREEZE_DIR=dfz,DEV_FREEZE_SHA256={_SHA}"
+    out = _submit_export("events-freeze", {})
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.splitlines() == [f"--export={base},STEP=event-scores-freeze", "scripts/sealed_opening.sbatch"]
+    out = _submit_export("events-score", {})
+    assert out.stdout.splitlines() == [f"--export={base},ACK={_SHA2},STEP=event-scores-score",
+                                       "scripts/sealed_opening.sbatch"]
+    out = _submit_export("events-freeze", {"HOLDOUT_TABLE": "t.csv", "HOLDOUT_TABLE_SHA256": _SHA2,
+                                           "LIFT_SHARE_ACCEPTANCE": "a.json", "LIFT_SHARE_ACCEPTANCE_SHA256": _SHA})
+    assert out.stdout.splitlines()[0] == (
+        f"--export={base},HOLDOUT_TABLE=t.csv,HOLDOUT_TABLE_SHA256={_SHA2},LIFT_SHARE_ACCEPTANCE=a.json,"
+        f"LIFT_SHARE_ACCEPTANCE_SHA256={_SHA},STEP=event-scores-freeze")
+
+
+def test_s1_submit_refuses_holdout_variables_for_the_score_phase_and_commas():
+    out = _submit_export("events-score", {"HOLDOUT_TABLE": "t.csv"})
+    assert out.returncode == 2 and "belongs to PHASE=events-freeze only" in out.stdout
+    bash = _git_bash()
+    env = dict(os.environ, PHASE="events-freeze", STAGE_ID="stage1", SCOPE="spatial_holdout_nonca",
+               MANIFEST="m.json", PROCEDURE="p.json", EXPECTED_COMMIT="a" * 40, HOLDOUT_TABLE="a,b.csv")
+    r = subprocess.run([bash, "scripts/sealed_opening_submit.sh"], cwd=PROJECT_ROOT, env=env,
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 2 and "REFUSE: HOLDOUT_TABLE holds a comma" in r.stdout
+
+
+def test_s1_claim_help_names_the_required_dev_freeze_dir():
+    for name in ("sealed_opening.sbatch", "sealed_opening_submit.sh"):
+        text = (PROJECT_ROOT / "scripts" / name).read_text(encoding="utf-8")
+        assert "--slot-package/--dev-freeze-dir" in text

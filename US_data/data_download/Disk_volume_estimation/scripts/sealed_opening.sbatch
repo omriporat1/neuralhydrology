@@ -40,6 +40,10 @@
 #   SLOT DEV_FREEZE_DIR DEV_FREEZE_SHA256   (event-scores-* only) the slot, the
 #                    WY2021-25 development event freeze and its manifest sha256
 #   ACK              (event-scores-score only) the acknowledged counts sha256
+#   HOLDOUT_TABLE HOLDOUT_TABLE_SHA256   (event-scores-freeze only, optional, both or neither) the
+#                    held-out basin information table the claim checked and its sha256 (held-out slots)
+#   LIFT_SHARE_ACCEPTANCE LIFT_SHARE_ACCEPTANCE_SHA256   (event-scores-freeze only, optional, both or
+#                    neither) Omri's acceptance record of the lifted share above 3 % and its sha256
 set -euo pipefail
 
 : "${EXPECTED_COMMIT:?set the full 40-hex git commit this launch is pinned to}"
@@ -89,7 +93,7 @@ RUN=(scripts/sealed_opening_run.py "${SUB[@]}" --stage-id "${STAGE_ID}" --scope 
      --manifest "${MANIFEST}" --scoring-procedure "${PROCEDURE}")
 case "${STEP}" in
     claim)
-        : "${CLAIM_ARGS:?the claim --approval/--package/--slot-package/--threshold-table arguments}"
+        : "${CLAIM_ARGS:?the claim --approval/--package/--slot-package/--dev-freeze-dir and --threshold-table (or the held-out --holdout-basin-file/--holdout-table/--holdout-table-sha256) arguments}"
         [[ "${CLAIM_ARGS}" != *[*?]* ]] || { echo "CLAIM_ARGS holds * or ?; refusing" >&2; exit 1; }
         set -f  # no globbing while CLAIM_ARGS is split (review 2026-12-08, item O4)
         # shellcheck disable=SC2206  # CLAIM_ARGS holds space-free paths and names, split on purpose
@@ -107,6 +111,18 @@ case "${STEP}" in
         else
             [[ -z "${ACK:-}" ]] || { echo "the freeze takes no ACK" >&2; exit 1; }
             RUN+=(--workers "${SLURM_CPUS_PER_TASK:-1}")
+            # Held-out slots (and an A4 acceptance): each pair is passed only when set (review 2026-12-13, S1).
+            if [[ -n "${HOLDOUT_TABLE:-}${HOLDOUT_TABLE_SHA256:-}" ]]; then
+                : "${HOLDOUT_TABLE:?}" "${HOLDOUT_TABLE_SHA256:?}"
+                [[ "${HOLDOUT_TABLE_SHA256}" =~ ^[0-9a-f]{64}$ ]] || { echo "HOLDOUT_TABLE_SHA256 is not a sha256" >&2; exit 1; }
+                RUN+=(--holdout-table "${HOLDOUT_TABLE}" --holdout-table-sha256 "${HOLDOUT_TABLE_SHA256}")
+            fi
+            if [[ -n "${LIFT_SHARE_ACCEPTANCE:-}${LIFT_SHARE_ACCEPTANCE_SHA256:-}" ]]; then
+                : "${LIFT_SHARE_ACCEPTANCE:?}" "${LIFT_SHARE_ACCEPTANCE_SHA256:?}"
+                [[ "${LIFT_SHARE_ACCEPTANCE_SHA256}" =~ ^[0-9a-f]{64}$ ]] || { echo "LIFT_SHARE_ACCEPTANCE_SHA256 is not a sha256" >&2; exit 1; }
+                RUN+=(--lift-share-acceptance "${LIFT_SHARE_ACCEPTANCE}"
+                      --lift-share-acceptance-sha256 "${LIFT_SHARE_ACCEPTANCE_SHA256}")
+            fi
         fi ;;
 esac
 T0=$(date +%s)
