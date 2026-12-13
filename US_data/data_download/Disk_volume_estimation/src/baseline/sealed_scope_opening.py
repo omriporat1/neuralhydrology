@@ -90,7 +90,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Mapping, Optional, Sequence
+from typing import Any, Mapping, Optional, Sequence
 
 from .atomic_shard_store import canonical_json_sha256, sha256_path
 
@@ -772,7 +772,8 @@ def claim_scope_opening(*, stage_id: str, scope_id: str, approval_path, scope_co
                         package_dirs: Mapping[str, str], override_decision_path=None,
                         job_id: Optional[str] = None, now: Optional[datetime] = None,
                         package_files: Optional[Mapping[str, Mapping]] = None,
-                        slot_packages: Optional[Mapping[str, str]] = None) -> dict:
+                        slot_packages: Optional[Mapping[str, str]] = None,
+                        holdout_attribute_coverage: Optional[Mapping[str, Any]] = None) -> dict:
     """Write one scope's one-time receipt (exclusive create) in the stage's
     fixed folder, and its staging folder. Call before any sealed value of
     that scope is read. Refuses if the fixed folder or the tracked ledger
@@ -792,7 +793,12 @@ def claim_scope_opening(*, stage_id: str, scope_id: str, approval_path, scope_co
     hashed before the claim; ``slot_packages`` (optional): evaluation slot ->
     package name. Both are recorded in the receipt as given, so a later job
     that reads a package file again checks its sha256 against the receipt
-    (Omri 2026-12-08, sealed event-score design choice 1)."""
+    (Omri 2026-12-08, sealed event-score design choice 1).
+
+    ``holdout_attribute_coverage`` (held-out scope only): the record of the
+    attribute coverage check run before the claim (attribute files and their
+    sha256, basins without a value, the approved gap list's sha256), kept in
+    the receipt as given (Omri 2026-12-13)."""
     _check_stage(stage_id)
     _check_scope(scope_id)
     root = scope_root(stage_id, scope_id)
@@ -832,6 +838,10 @@ def claim_scope_opening(*, stage_id: str, scope_id: str, approval_path, scope_co
             if not isinstance(level, Mapping) or any(not _HEX64.match(str(v)) or not k for k, v in level.items()):
                 raise SealedScopeOpeningError(f"package {name}: package_level_files must map a relative path to a "
                                               "sha256")
+    if holdout_attribute_coverage is not None and (scope_id != SEALED_SCOPES[1]
+                                                   or not isinstance(holdout_attribute_coverage, Mapping)):
+        raise SealedScopeOpeningError(f"scope {scope_id}: an attribute coverage record belongs to the held-out "
+                                      f"scope {SEALED_SCOPES[1]} only, as a mapping")
     if slot_packages is not None and set(slot_packages.values()) - set(packages):
         raise SealedScopeOpeningError(f"slot packages {dict(slot_packages)} name a package not given")
     dirs = {}
@@ -930,6 +940,8 @@ def claim_scope_opening(*, stage_id: str, scope_id: str, approval_path, scope_co
                                     for n, e in sorted(package_files.items())}
     if slot_packages is not None:
         receipt["slot_packages"] = dict(sorted(slot_packages.items()))
+    if holdout_attribute_coverage is not None:
+        receipt["holdout_attribute_coverage"] = json.loads(json.dumps(dict(holdout_attribute_coverage)))
     root.mkdir(parents=True, exist_ok=True)
     _exclusive_write(root / RECEIPT_NAME, receipt, "claim")
     (root / STAGING_NAME).mkdir()

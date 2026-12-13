@@ -289,6 +289,23 @@ def test_second_scope_with_the_same_procedure_opens_later(L):
     assert receipt["override"] is None
 
 
+def test_the_held_out_receipt_keeps_the_attribute_coverage_record(L):
+    rec = {"area": {"path": "a.csv", "sha256": "a" * 64, "column": "DRAIN_SQKM"},
+           "slope": {"path": "s.csv", "sha256": "b" * 64, "column": "SLOPE_PCT"},
+           "n_basins": 3, "missing": {"area": [], "slope": ["09000002"]}, "gap_list_sha256": "c" * 64}
+    with pytest.raises(sealed.SealedScopeOpeningError, match="held-out scope"):
+        L.claim(WY, holdout_attribute_coverage=rec)
+    with pytest.raises(sealed.SealedScopeOpeningError, match="as a mapping"):
+        L.claim(HO, holdout_attribute_coverage=[rec])
+    assert not sealed.opening_state("stage1", WY)["receipt"]
+    assert not sealed.opening_state("stage1", HO)["receipt"]
+    receipt = L.claim(HO, holdout_attribute_coverage=rec)
+    assert receipt["holdout_attribute_coverage"] == rec
+    on_disk = sealed.scope_root("stage1", HO) / sealed.RECEIPT_NAME
+    assert json.loads(on_disk.read_text(encoding="utf-8"))["holdout_attribute_coverage"] == rec
+    assert "holdout_attribute_coverage" not in L.claim(WY)
+
+
 @pytest.mark.parametrize("change", ["floor", "commit", "manifest"])
 def test_second_scope_scored_differently_refuses(L, change):
     L.claim(WY)

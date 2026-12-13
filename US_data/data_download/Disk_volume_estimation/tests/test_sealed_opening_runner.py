@@ -431,6 +431,34 @@ def test_holdout_coverage_accepts_only_a_pinned_approved_gap_list_naming_every_g
         runner.check_holdout_attribute_coverage(FAKE_HO, **attrs, gap_list=gaps["gap_list"])
 
 
+def test_a_refused_coverage_check_writes_a_gap_list_draft_omri_can_fill_in_and_pin(tmp_path):
+    attrs = _attrs(tmp_path, area_rows={"09000001": "1.0", "09000002": "2.0"},
+                   slope_rows={"09000001": "1.0", "09000002": "nan"})
+    out = tmp_path / "drafts" / "gaps_draft.json"
+    with pytest.raises(runner.SealedOpeningRunnerError, match="gap list draft written to .*gaps_draft.json"):
+        runner.check_holdout_attribute_coverage(FAKE_HO, **attrs, gap_list_out=out)
+    draft = json.loads(out.read_text(encoding="utf-8"))
+    assert draft["format"] == runner.GAP_LIST_FORMAT and draft["basin_ids"] == ["09000002", "09000003"]
+    assert draft["missing"] == {"area": ["09000003"], "slope": ["09000002", "09000003"]}
+    assert draft["omri_words"] == "" and draft["date"] == ""
+    assert draft["area"]["sha256"] == attrs["area_sha256"] and draft["slope"]["sha256"] == attrs["slope_sha256"]
+    # unsigned, the draft is not an approved gap list
+    with pytest.raises(runner.SealedOpeningRunnerError, match="omri_words and date"):
+        runner.check_holdout_attribute_coverage(FAKE_HO, **attrs, gap_list=out,
+                                                gap_list_sha256=hashlib.sha256(out.read_bytes()).hexdigest())
+    # filled in and pinned, it is
+    out.write_text(json.dumps({**draft, "omri_words": "accepted", "date": "2026-12-20"}), encoding="utf-8")
+    rec = runner.check_holdout_attribute_coverage(FAKE_HO, **attrs, gap_list=out,
+                                                  gap_list_sha256=hashlib.sha256(out.read_bytes()).hexdigest())
+    assert rec["gap_list_sha256"] == hashlib.sha256(out.read_bytes()).hexdigest()
+    # without gap_list_out nothing is written; a passing check writes nothing either
+    other = tmp_path / "other.json"
+    with pytest.raises(runner.SealedOpeningRunnerError):
+        runner.check_holdout_attribute_coverage(FAKE_HO, **attrs)
+    runner.check_holdout_attribute_coverage(FAKE_HO, **_attrs(tmp_path), gap_list_out=other)
+    assert not other.exists()
+
+
 def test_holdout_coverage_refuses_unpinned_or_malformed_attribute_files(tmp_path):
     attrs = _attrs(tmp_path)
     with pytest.raises(runner.SealedOpeningRunnerError, match="area file .* sha256 differs"):
@@ -446,8 +474,16 @@ def test_holdout_claim_runs_the_coverage_check_before_anything_else(C, tmp_path)
     ho_file = tmp_path / "fake_holdout.txt"
     ho_file.write_text("".join(f"{b}\n" for b in FAKE_HO), encoding="utf-8")
     attrs = _attrs(tmp_path, slope_rows={"09000001": "1.0"})
+    draft = runner.holdout_gap_list_draft_path(STAGE, HO)
+    assert draft.parent == sealed.scope_root(STAGE, HO).parent and not draft.exists()
     with pytest.raises(runner.SealedOpeningRunnerError, match=re.escape("no slope value: ['09000002', '09000003']")):
         C.step_claim(scope_id=HO, holdout_basin_file=ho_file, holdout_attributes=attrs)
+    assert json.loads(draft.read_text(encoding="utf-8"))["basin_ids"] == ["09000002", "09000003"]
+    elsewhere = tmp_path / "my_draft.json"
+    with pytest.raises(runner.SealedOpeningRunnerError, match="my_draft.json"):
+        C.step_claim(scope_id=HO, holdout_basin_file=ho_file, holdout_attributes=attrs,
+                     holdout_gap_list_out=elsewhere)
+    assert elsewhere.is_file()
     with pytest.raises(runner.SealedOpeningRunnerError, match="need exactly"):
         C.step_claim(scope_id=HO, holdout_basin_file=ho_file,
                      holdout_attributes={k: v for k, v in attrs.items() if k != "slope_column"})
