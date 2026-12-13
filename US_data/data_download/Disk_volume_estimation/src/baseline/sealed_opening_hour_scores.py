@@ -45,7 +45,7 @@ import yaml
 
 from . import nh_raw_space_evaluation as nre
 from . import sealed_scope_opening as sealed
-from . import wy2026_opening as w
+from . import sealed_slot_layout as w
 from . import wy_rotation_assessment as wa
 from . import wy_rotation_runs as rot
 from . import wy_rotation_scoring as sc

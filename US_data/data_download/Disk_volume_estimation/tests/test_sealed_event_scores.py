@@ -19,7 +19,7 @@ from src.baseline import nh_raw_space_evaluation as nre
 from src.baseline import sealed_event_scores as se
 from src.baseline import sealed_opening_hour_scores as hs
 from src.baseline import sealed_scope_opening as sealed
-from src.baseline import wy2026_opening as w
+from src.baseline import sealed_slot_layout as w
 from src.baseline import wy_rotation_event_scores as ev
 from src.baseline.atomic_shard_store import sha256_path
 

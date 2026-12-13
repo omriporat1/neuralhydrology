@@ -55,7 +55,7 @@ from typing import Any, Callable, Mapping, Optional, Sequence
 from . import nh_raw_space_evaluation as nre
 from . import sealed_opening_hour_scores as hs
 from . import sealed_scope_opening as sealed
-from . import wy2026_opening as w
+from . import sealed_slot_layout as w
 from . import wy_rotation_event_scores as ev
 from .atomic_shard_store import sha256_path
 

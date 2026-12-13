@@ -399,7 +399,9 @@ def test_the_minimum_scoring_files_cover_every_project_module_the_sealed_event_s
                 if isinstance(node, ast.ImportFrom) and node.level == 1 and not node.module for a in node.names}
     imported |= {f"src/baseline/{node.module}.py" for node in ast.walk(tree)
                  if isinstance(node, ast.ImportFrom) and node.level == 1 and node.module}
-    assert {"src/baseline/sealed_opening_hour_scores.py", "src/baseline/wy2026_opening.py"} <= imported
+    assert {"src/baseline/sealed_opening_hour_scores.py", "src/baseline/sealed_slot_layout.py"} <= imported
+    # review 2026-12-13, F1: the entry no longer imports the opening runner module
+    assert "src/baseline/wy2026_opening.py" not in imported
     # the receipt/hash helpers (atomic_shard_store) and the scope rules (sealed_scope_opening) are the
     # freeze machinery itself, not scoring code
     assert imported - {"src/baseline/atomic_shard_store.py", "src/baseline/sealed_scope_opening.py"} \

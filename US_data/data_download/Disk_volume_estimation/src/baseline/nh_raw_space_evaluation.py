@@ -536,17 +536,17 @@ def check_opening_run_folder(config: Mapping, run_dir) -> None:
     :func:`read_run_rotation_sealing`: reading a finalised run's sealing (the
     event-score job) stays allowed."""
     from . import sealed_scope_opening as sealed
-    from . import wy2026_opening
+    from . import sealed_slot_layout as lay
 
     slot = config.get(SEALED_OPENING_CONFIG_KEY)
-    if not isinstance(slot, str) or slot not in wy2026_opening.EVALUATION_SLOTS:
+    if not isinstance(slot, str) or slot not in lay.EVALUATION_SLOTS:
         raise RawSpaceEvaluationError(f"{SEALED_OPENING_CONFIG_KEY} {slot!r} is not an opening slot")
     stage = config.get(SEALED_OPENING_STAGE_CONFIG_KEY)
     if _unset(stage):
         raise RawSpaceEvaluationError(f"opening slot {slot!r} without {SEALED_OPENING_STAGE_CONFIG_KEY}: the run "
                                       f"folder must name the stage of its claimed opening")
     try:
-        sealed.check_open_run_folder(stage, wy2026_opening.EVALUATION_SLOTS[slot]["scope_id"], run_dir)
+        sealed.check_open_run_folder(stage, lay.EVALUATION_SLOTS[slot]["scope_id"], run_dir)
     except sealed.SealedScopeOpeningError as exc:
         raise RawSpaceEvaluationError(f"opening slot {slot!r} refused: {exc}") from exc
 
