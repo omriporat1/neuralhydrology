@@ -178,3 +178,63 @@ def test_every_basin_holdout_list_overlapping_the_development_list_still_stops(t
 def test_holdout_lists_exclude_the_development_time_slices():
     assert set(bm.HOLDOUT_LISTS) == {"spatial_holdout_nonca.txt", "california_all.txt", "california_holdout.txt",
                                      "california_finetune_train.txt"}
+
+
+# ----------------------------------------------------------------------------- held-out table (2026-12-13)
+
+HO = ["20202020", "30303030", "40404040"]
+
+
+def _holdout_inputs(tmp_path, *, slope=(5.0, 7.5, 2.0), area=(10.0, 20.0, 30.0), ids=HO, parquet_ids=None):
+    pids = HO if parquet_ids is None else parquet_ids
+    static = pd.DataFrame({"DRAIN_SQKM": list(area)[:len(pids)], "HUC02": ["02", "3", "04"][:len(pids)],
+                           "frac_snow": [0.1, 0.4, 0.0][:len(pids)], "SLOPE_PCT": list(slope)[:len(pids)]},
+                          index=pd.Index(pids, name="gauge_id"))
+    static.to_parquet(tmp_path / "static.parquet")
+    (tmp_path / "ho.txt").write_text("\n".join(ids) + "\n", encoding="utf-8")
+    return tmp_path / "static.parquet", tmp_path / "ho.txt"
+
+
+def test_holdout_table_has_the_freeze_columns_and_only_the_holdout_basins(tmp_path):
+    static, ho = _holdout_inputs(tmp_path)
+    m = bm.build_holdout(static, ho, tmp_path / "out", expected_count=3)
+    out = pd.read_csv(tmp_path / "out" / "basin_meta.csv", dtype={"STAID": str, "HUC02": str})
+    assert list(out.columns) == ["STAID", "DRAIN_SQKM", "HUC02", "frac_snow", "SLOPE_PCT"]
+    assert out.STAID.tolist() == HO and out.HUC02.tolist() == ["02", "03", "04"]
+    assert m["n_missing"]["SLOPE_PCT"] == 0 and m["output"]["basin_meta.csv"]
+    from src.baseline import sealed_event_scores as se
+    assert tuple(out.columns) == se.HOLDOUT_TABLE_COLUMNS or set(out.columns) == set(se.HOLDOUT_TABLE_COLUMNS)
+
+
+def test_holdout_table_keeps_a_missing_slope_as_an_empty_cell(tmp_path):
+    static, ho = _holdout_inputs(tmp_path, slope=(5.0, np.nan, 2.0))
+    m = bm.build_holdout(static, ho, tmp_path / "out", expected_count=3)
+    assert m["n_missing"]["SLOPE_PCT"] == 1
+    out = pd.read_csv(tmp_path / "out" / "basin_meta.csv", dtype={"STAID": str})
+    assert out.loc[out.STAID == "30303030", "SLOPE_PCT"].isna().all()
+
+
+def test_holdout_table_refusals(tmp_path):
+    static, ho = _holdout_inputs(tmp_path)
+    with pytest.raises(SystemExit, match="expected 250"):
+        bm.build_holdout(static, ho, tmp_path / "o1")
+    ho.write_text("20202020\n20202020\n30303030\n", encoding="utf-8")
+    with pytest.raises(SystemExit, match="duplicate"):
+        bm.build_holdout(static, ho, tmp_path / "o2", expected_count=3)
+    ho.write_text("\n".join(HO) + "\n", encoding="utf-8")
+    dev = tmp_path / "dev.txt"
+    dev.write_text("01010101\n30303030\n", encoding="utf-8")
+    with pytest.raises(SystemExit, match="development basins"):
+        bm.build_holdout(static, ho, tmp_path / "o3", dev, expected_count=3)
+    static2, ho2 = _holdout_inputs(tmp_path, parquet_ids=HO[:2], ids=HO)
+    with pytest.raises(SystemExit, match="no row for 1"):
+        bm.build_holdout(static2, ho2, tmp_path / "o4", expected_count=3)
+
+
+def test_holdout_cli_and_the_development_cli_still_need_their_arguments(tmp_path, capsys):
+    static, ho = _holdout_inputs(tmp_path)
+    assert bm.main(["--static", str(static), "--holdout-list", str(ho), "--out-dir", str(tmp_path / "o"),
+                    "--expected-count", "3"]) == 0
+    assert (tmp_path / "o" / "basin_meta.csv").is_file()
+    with pytest.raises(SystemExit):
+        bm.main(["--static", str(static), "--out-dir", str(tmp_path / "o2")])  # neither mode's arguments

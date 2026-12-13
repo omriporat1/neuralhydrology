@@ -11,6 +11,11 @@ with the sha256 of every source file.
   must hold 2307 unique ids; with ``--split-contract`` (and ``--project-root``) it must equal the contract's
   development set and hold no holdout / sealed basin. Only the development basins' rows are read from the parquet.
 
+Held-out table (Omri 2026-12-13, "Separate held-out table"): ``--holdout-list`` builds the same table for the held-out
+basins instead, with one more column, SLOPE_PCT, read from the same static-attributes parquet as everything else
+(the development table's area equals that parquet's, 0 differences). Static catchment properties only: no flow file is
+read. A basin whose value is missing keeps its row with the value empty (the claim's coverage check names it).
+
 Run:  python scripts/build_event_basin_meta.py --attrs <iv_record_years.csv> --static <parquet>
           --development-list config/stage1_baseline_splits_v001/development_train.txt --out-dir <dir>
 """
@@ -157,17 +162,89 @@ def build(attrs: Path, static: Path, development_list: Path, out_dir: Path, spli
     return manifest
 
 
+HOLDOUT_EXPECTED_COUNT = 250
+HOLDOUT_COLUMNS = ["STAID", "DRAIN_SQKM", "HUC02", "frac_snow", "SLOPE_PCT"]  # the held-out freeze's columns
+
+
+def build_holdout(static: Path, holdout_list: Path, out_dir: Path, development_list: Path | None = None,
+                  expected_count: int = HOLDOUT_EXPECTED_COUNT) -> dict:
+    """The held-out basin information table: STAID, DRAIN_SQKM, HUC02, frac_snow, SLOPE_PCT for exactly the held-out
+    basins, from the static-attributes parquet. Stops unless the list has ``expected_count`` unique ids, one parquet
+    row per id and (if given) no development basin. Missing values stay empty; nothing is filled in."""
+    import pyarrow.parquet as pq
+
+    ids = _read_ids_loose(holdout_list)
+    dup = sorted({i for i in set(ids) if ids.count(i) > 1})
+    if dup:
+        raise SystemExit(f"held-out list has duplicate ids: {dup[:20]}")
+    if len(ids) != expected_count:
+        raise SystemExit(f"held-out list holds {len(ids)} ids, expected {expected_count}")
+    if development_list is not None:
+        both = sorted(set(ids) & set(_read_ids_loose(development_list)))
+        if both:
+            raise SystemExit(f"held-out list holds development basins: {both[:20]}")
+    names = pq.ParquetFile(static).schema_arrow.names
+    idcol = next((c for c in ("STAID", "gauge_id") if c in names), None)
+    if idcol is None:
+        raise SystemExit(f"{static}: no STAID / gauge_id column")
+    absent = [c for c in HOLDOUT_COLUMNS[1:] if c not in names]
+    if absent:
+        raise SystemExit(f"{static}: no column(s) {absent}")
+    t = pq.read_table(static, columns=[idcol] + HOLDOUT_COLUMNS[1:], filters=[(idcol, "in", sorted(ids))])
+    s = t.to_pandas()
+    if idcol not in s.columns:
+        s = s.reset_index()
+    s = s.rename(columns={idcol: "STAID"})
+    s["STAID"] = s["STAID"].astype(str).str.zfill(8)
+    if s["STAID"].duplicated().any():
+        raise SystemExit(f"{static}: duplicate basin ids")
+    absent_ids = sorted(set(ids) - set(s["STAID"]))
+    if absent_ids:
+        raise SystemExit(f"{static}: no row for {len(absent_ids)} held-out basin(s): {absent_ids[:20]}")
+    out = s[HOLDOUT_COLUMNS].sort_values("STAID")
+    huc = out["HUC02"].astype("string").str.strip()
+    out["HUC02"] = huc.str.zfill(2).where(huc.notna() & (huc != ""), None)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    csv = out_dir / OUT_CSV
+    out.to_csv(csv, index=False)
+    manifest = {
+        "script": "scripts/build_event_basin_meta.py (--holdout-list)",
+        "n_basins": int(len(out)),
+        "columns": list(out.columns),
+        "n_missing": {c: int(out[c].isna().sum()) for c in out.columns},
+        "n_area_not_positive": int((out["DRAIN_SQKM"] <= 0).sum()),
+        "sources": {"static_attributes_parquet": {"path": str(static), "sha256": _sha(static),
+                                                  "provides": "DRAIN_SQKM, HUC02, frac_snow, SLOPE_PCT"},
+                    "holdout_list": {"path": str(holdout_list), "sha256": _sha(holdout_list)}},
+        "output": {OUT_CSV: _sha(csv)},
+    }
+    (out_dir / OUT_MANIFEST).write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    return manifest
+
+
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--attrs", type=Path, required=True)
+    p.add_argument("--attrs", type=Path)
     p.add_argument("--static", type=Path, required=True)
-    p.add_argument("--development-list", type=Path, required=True)
+    p.add_argument("--development-list", type=Path)
+    p.add_argument("--holdout-list", type=Path, default=None,
+                   help="build the held-out table (STAID, DRAIN_SQKM, HUC02, frac_snow, SLOPE_PCT) instead; "
+                        "--attrs is not used; --development-list, if given, must share no basin with it")
     p.add_argument("--split-contract", type=Path, default=None,
                    help="check the development list is exactly the contract's development set (needs --project-root)")
     p.add_argument("--project-root", type=Path, default=None)
     p.add_argument("--expected-count", type=int, default=EXPECTED_COUNT)
     p.add_argument("--out-dir", type=Path, required=True)
     a = p.parse_args(argv)
+    if a.holdout_list is not None:
+        if a.attrs is not None or a.split_contract is not None:
+            p.error("--holdout-list takes --static, --development-list (optional) and --out-dir only")
+        m = build_holdout(a.static, a.holdout_list, a.out_dir, a.development_list,
+                          HOLDOUT_EXPECTED_COUNT if a.expected_count == EXPECTED_COUNT else a.expected_count)
+        print(json.dumps({k: m[k] for k in ("n_basins", "n_missing", "n_area_not_positive", "output")}, indent=2))
+        return 0
+    if a.attrs is None or a.development_list is None:
+        p.error("--attrs and --development-list are required (or give --holdout-list)")
     m = build(a.attrs, a.static, a.development_list, a.out_dir, a.split_contract, a.project_root,
               a.expected_count)
     print(json.dumps({k: m[k] for k in ("n_basins", "n_snow_ge_0.3", "output", "report")}, indent=2))
