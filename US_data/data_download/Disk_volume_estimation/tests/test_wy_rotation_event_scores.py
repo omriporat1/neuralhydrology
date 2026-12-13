@@ -2503,6 +2503,23 @@ def test_slot_freeze_takes_the_area_edges_it_is_given(world, frozen, tmp_path_fa
     assert t["area_bin"].tolist() == [ev.attribute_bin(AREAS[b], given) for b in POP]
 
 
+def test_slot_freeze_takes_the_slope_edges_it_is_given(world, frozen):
+    """Open point C (Omri 2026-12-13): the sealed entry passes the development slope edges too, and
+    flashiness as None (off); the freeze bins the slot's slope values with the given edges."""
+    out = world["root"] / "out" / "slot_slope_edges"
+    area = frozen["manifest"]["constants"]["attribute_bin_edges"]["area"]
+    given = [2.0, 3.0, 5.0, 8.0]
+    r = _freeze(world, out, slot=_slot(world, frozen,
+                                       attribute_bin_edges={"area": area, "slope": given, "flashiness": None}))
+    edges = r["manifest"]["constants"]["attribute_bin_edges"]
+    assert edges == {"area": area, "slope": given, "flashiness": None}
+    assert edges["slope"] != frozen["manifest"]["constants"]["attribute_bin_edges"]["slope"]
+    t = pd.read_csv(out / ev.FROZEN_ATTRIBUTES_CSV, dtype={"STAID": str}).set_index("STAID")
+    slopes = {"01010101": 4.5, "03030303": 1.25, "05050505": 9.0}   # 07070707 has no slope: no bin
+    assert {b: int(t.loc[b, "slope_bin"]) for b in slopes} == {b: ev.attribute_bin(v, given) for b, v in slopes.items()}
+    assert t.loc["07070707", "slope_bin"] != t.loc["07070707", "slope_bin"]
+
+
 @pytest.mark.parametrize("edit,match", [
     (lambda s: s.pop("attribute_bin_edges"), "area-bin edges from the development freeze"),
     (lambda s: s.update(attribute_bin_edges={"slope": [1, 2, 3, 4]}), "area-bin edges"),

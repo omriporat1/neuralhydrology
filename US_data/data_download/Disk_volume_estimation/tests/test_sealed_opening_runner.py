@@ -171,8 +171,9 @@ def test_event_score_seam_refuses_in_every_state(proj, tmp_path, monkeypatch):
     with pytest.raises(runner.SealedOpeningRunnerError, match="not finalised"):
         step("freeze")
     (root / sealed.FINAL_NAME).mkdir()
-    monkeypatch.setattr(se, "SLOPE_FLASHINESS_EDGES", None)
-    with pytest.raises(se.SealedEventScoresError, match="open point C"):  # Omri's bins question, before any read
+    # the entry's own scope check runs first and refuses an unclaimed scope (open point C, the bins question
+    # that used to refuse here, is decided: Omri 2026-12-13)
+    with pytest.raises(sealed.SealedScopeOpeningError, match="no claimed opening"):
         step("freeze")
     with pytest.raises(runner.SealedOpeningRunnerError, match="takes no acknowledgement"):
         step("freeze", ack_counts_sha256="1" * 64)

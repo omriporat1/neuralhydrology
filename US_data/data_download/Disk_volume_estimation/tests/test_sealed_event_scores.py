@@ -62,7 +62,7 @@ def _manifest():
     return {"checksum_sha256": "m" * 64, "evaluations": evals}
 
 
-def _dev_freeze(root: Path, *, table_sha: str, slot=None) -> tuple[Path, str]:
+def _dev_freeze(root: Path, *, table_sha: str, slot=None, edges=None, flashiness=None) -> tuple[Path, str]:
     d = root / "devfreeze"
     _bytes(d / ev.FROZEN_THRESHOLDS_JSON, b"{}")
     policy = _bytes(root / "policy.yaml", b"policy: 1\n")
@@ -71,9 +71,10 @@ def _dev_freeze(root: Path, *, table_sha: str, slot=None) -> tuple[Path, str]:
                     "basin_meta": {"path": "basin_meta.csv", "sha256": "b" * 64},
                     "selection_policy": {"path": "policy.yaml", "sha256": sha256_path(policy)},
                     "slope": {"path": "slope.csv", "sha256": "s" * 64, "column": "SLOPE_PCT"},
-                    "flashiness": None},
+                    "flashiness": flashiness},
          "constants": {"floor_mm_h": DEV_FLOOR, "year_start_hours_are_gap": True,
-                       "attribute_bin_edges": {"area": AREA_EDGES, "slope": [1.0, 2.0, 3.0], "flashiness": None}},
+                       "attribute_bin_edges": edges or {"area": AREA_EDGES, "slope": [1.0, 2.0, 3.0],
+                                                        "flashiness": None}},
          "lift_check": {"accepted_share": 0.07},
          "outputs": {ev.FROZEN_THRESHOLDS_JSON: sha256_path(d / ev.FROZEN_THRESHOLDS_JSON)}}
     if slot is not None:
@@ -86,7 +87,6 @@ def _build(tmp_path: Path, monkeypatch, slot: str = "dev_wy2026", *, dev_table_s
     """A claimed, thresholds-frozen and finalised fake opening of the slot's scope, its package and a
     development freeze. Returns the arguments of the two jobs and the folders."""
     monkeypatch.setattr(sealed, "_PROJECT_ROOT", tmp_path)
-    monkeypatch.setattr(se, "SLOPE_FLASHINESS_EDGES", "development")
     monkeypatch.setattr(nre, "read_run_rotation_sealing", _fake_sealing)
     scope = w.EVALUATION_SLOTS[slot]["scope_id"]
     root = sealed.scope_root(STAGE, scope)
@@ -232,7 +232,6 @@ def test_verify_is_the_first_call_and_its_refusal_stops_everything(tmp_path, mon
 
 def test_the_real_verify_refuses_an_unclaimed_scope(tmp_path, monkeypatch):
     monkeypatch.setattr(sealed, "_PROJECT_ROOT", tmp_path)
-    monkeypatch.setattr(se, "SLOPE_FLASHINESS_EDGES", "development")
     _forbid_reads(monkeypatch)
     monkeypatch.setattr(sealed, "_read_json", lambda *a, **k: pytest.fail("read"))
     args = {"stage_id": STAGE, "slot": "holdout_wy2026", "manifest": _manifest(), "scoring_procedure": {},
@@ -258,16 +257,27 @@ def test_point_a_no_reader_refuses_before_verify(tmp_path, monkeypatch):
         se.score_slot(**o.args, ack_counts_sha256="a" * 64)
 
 
-def test_point_c_undecided_refuses_the_freeze_before_verify(tmp_path, monkeypatch):
+SLOPE_EDGES = [1.0, 2.0, 3.0]
+
+
+@pytest.mark.parametrize("dev_change, match", [
+    (dict(edges={"area": AREA_EDGES, "slope": None, "flashiness": None}), "no slope-bin edges"),
+    (dict(edges={"area": None, "slope": SLOPE_EDGES, "flashiness": None}), "no area-bin edges"),
+    (dict(flashiness={"path": "flash.csv", "sha256": "f" * 64, "column": "FLASH"}), "flashiness is off"),
+    (dict(edges={"area": AREA_EDGES, "slope": SLOPE_EDGES, "flashiness": [0.1, 0.2]}), "flashiness is off"),
+])
+def test_point_c_a_development_freeze_without_the_edges_refuses_before_anything_is_written(
+        tmp_path, monkeypatch, dev_change, match):
+    # Omri 2026-12-13 (open point C): slope edges from the development freeze like area; flashiness off
     o = _build(tmp_path, monkeypatch)
-    _forbid_reads(monkeypatch)
-    monkeypatch.setattr(sealed, "verify_scope_for_scoring", lambda *a, **k: pytest.fail("verify was called"))
-    monkeypatch.setattr(se, "SLOPE_FLASHINESS_EDGES", None)
-    with pytest.raises(se.SealedEventScoresError, match="open point C"):
-        se.freeze_slot(**o.args)
-    monkeypatch.setattr(se, "SLOPE_FLASHINESS_EDGES", "something")
-    with pytest.raises(se.SealedEventScoresError, match="not one of"):
-        se.freeze_slot(**o.args)
+    got = _fake_event_code(monkeypatch)
+    o.paths["temp"].mkdir(parents=True)  # a crashed earlier freeze: not set aside by a refused job
+    before = sorted(x.name for x in o.paths["temp"].parent.iterdir())
+    d, sha = _dev_freeze(tmp_path / "x", table_sha=sha256_path(o.table), **dev_change)
+    with pytest.raises(se.SealedEventScoresError, match=match):
+        se.freeze_slot(**{**o.args, "dev_freeze_dir": d, "dev_freeze_sha256": sha})
+    assert got["freeze"] == [] and not (o.paths["temp"] / se.FROZEN_DIR).exists()
+    assert sorted(x.name for x in o.paths["temp"].parent.iterdir()) == before
 
 
 def test_score_without_acknowledgement_refuses_before_verify(tmp_path, monkeypatch):
@@ -455,7 +465,8 @@ def test_freeze_passes_the_slot_inputs_and_writes_only_the_temporary_folder(tmp_
     assert kw["flashiness_path"] is None
     s = kw["slot"]
     assert s["population"] == POP and s["scoring_record"]["entry_point"] == se.ENTRY_FREEZE
-    assert s["attribute_bin_edges"] == {"area": AREA_EDGES, "slope": [1.0, 2.0, 3.0], "flashiness": None}
+    # open point C (Omri 2026-12-13): area and slope edges of the pinned development freeze, flashiness off
+    assert s["attribute_bin_edges"] == {"area": AREA_EDGES, "slope": SLOPE_EDGES, "flashiness": None}
     assert sorted(s["cycles"]) == list(se.CYCLES)
     assert {c["water_year"] for c in s["cycles"].values()} == {int(w.WY2026)}
     pf = s["package_files"]
@@ -466,14 +477,6 @@ def test_freeze_passes_the_slot_inputs_and_writes_only_the_temporary_folder(tmp_
     assert rec["receipt_sha256"] == sha256_path(o.receipt) and rec["procedure_sha256"] == PROC_SHA
     assert rec["thresholds_table_sha256"] == sha256_path(o.table)
     assert r["counts_sha256"] == sha256_path(o.paths["frozen"] / ev.FROZEN_COUNTS_CSV)
-
-
-def test_own_edges_choice_passes_only_the_area_edges(tmp_path, monkeypatch):
-    o = _build(tmp_path, monkeypatch)
-    got = _fake_event_code(monkeypatch)
-    monkeypatch.setattr(se, "SLOPE_FLASHINESS_EDGES", "own")
-    se.freeze_slot(**o.args)
-    assert got["freeze"][0]["slot"]["attribute_bin_edges"] == {"area": AREA_EDGES}
 
 
 def test_a_second_freeze_refuses_once_frozen(tmp_path, monkeypatch):

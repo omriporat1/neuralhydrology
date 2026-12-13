@@ -34,13 +34,15 @@ temporary folder, no frozen manifest (crash)   set it aside, freeze again   refu
 temporary folder with partial scores (crash)   refuse                       set ``scores`` aside, score again
 =============================================  ===========================  =====================================
 
-Open points this module does not settle (it refuses instead):
+Open point this module does not settle (it refuses instead):
 
 - interface point A: reading the prediction files of a finalised opening. The reviewed reader
   (``wy_rotation_scoring.sealed_period_series``) refuses a run folder outside an open staging folder.
   :func:`score_slot` takes the reader as ``series_reader`` and refuses without one.
-- open point C: whether the slope and flashiness bins of a sealed slot use the development edges
-  (:data:`SLOPE_FLASHINESS_EDGES`; ``None`` refuses the freeze until Omri decides).
+
+Open point C, decided by Omri on 2026-12-13: a sealed slot takes its slope-bin edges from the WY2021-25
+development freeze, pinned by that freeze's manifest sha256, the same as the area edges (choice 5);
+flashiness stays off (no flashiness file, no flashiness bins). See :func:`_bin_edges`.
 """
 from __future__ import annotations
 
@@ -67,11 +69,9 @@ COMPARE_DIR = "compare"
 FAILED_SUFFIX = ".failed_attempt"
 FAILED_RECORD_NAME = "FAILED_ATTEMPT.json"
 
-#: Open point C (build plan, section 3.4): the slope and flashiness bins of a sealed slot. ``"development"``
-#: takes them from the development freeze, like the area bins (choice 5); ``"own"`` computes them from the
-#: slot's own basins. ``None``: not decided by Omri, so the freeze refuses.
-SLOPE_FLASHINESS_EDGES: Optional[str] = None
-SLOPE_FLASHINESS_CHOICES = ("development", "own")
+#: Open point C (build plan, section 3.4), decided by Omri on 2026-12-13: the attributes whose bin edges a
+#: sealed slot takes from the development freeze (pinned by its manifest sha256). Flashiness stays off.
+DEV_EDGE_ATTRIBUTES = ("area", "slope")
 
 
 class SealedEventScoresError(RuntimeError):
@@ -312,25 +312,18 @@ def slot_record(stage_id: str, slot: str, op: Mapping[str, Any], dev: Mapping[st
             "dev_freeze_manifest_sha256": dev["manifest_sha256"], "one_year": one_year(slot)}
 
 
-def _check_edges_choice() -> None:
-    if SLOPE_FLASHINESS_EDGES is None:
-        raise SealedEventScoresError("open point C is not decided: whether a sealed slot's slope and flashiness "
-                                     "bins use the development edges (Omri)")
-    if SLOPE_FLASHINESS_EDGES not in SLOPE_FLASHINESS_CHOICES:
-        raise SealedEventScoresError(f"SLOPE_FLASHINESS_EDGES {SLOPE_FLASHINESS_EDGES!r} is not one of "
-                                     f"{SLOPE_FLASHINESS_CHOICES}")
-
-
 def _bin_edges(dev: Mapping[str, Any]) -> dict[str, Any]:
-    """The bin edges the slot's freeze uses: area from the development freeze (choice 5); slope and
-    flashiness per open point C."""
-    _check_edges_choice()
-    edges = dev["manifest"]["constants"]["attribute_bin_edges"]
-    if edges.get("area") is None:
-        raise SealedEventScoresError("the development freeze has no area-bin edges")
-    if SLOPE_FLASHINESS_EDGES == "development":
-        return {a: edges.get(a) for a in ("area", "slope", "flashiness")}
-    return {"area": edges["area"]}
+    """The bin edges the slot's freeze uses: area (choice 5) and slope (open point C, Omri 2026-12-13) from
+    the development freeze, pinned by its manifest sha256; flashiness off. Refuses a development freeze
+    without area or slope edges, or with a flashiness file (the decision assumed none: a new one is needed)."""
+    constants = dev["manifest"]["constants"]["attribute_bin_edges"]
+    for a in DEV_EDGE_ATTRIBUTES:
+        if constants.get(a) is None:
+            raise SealedEventScoresError(f"the development freeze has no {a}-bin edges")
+    if dev["manifest"]["inputs"].get("flashiness") is not None or constants.get("flashiness") is not None:
+        raise SealedEventScoresError("flashiness is off for sealed slots (Omri 2026-12-13, open point C), but the "
+                                     "development freeze has flashiness bins: a new decision is needed")
+    return {"area": constants["area"], "slope": constants["slope"], "flashiness": None}
 
 
 # ----------------------------------------------------------------------------- shared preparation
@@ -362,9 +355,9 @@ def freeze_slot(*, stage_id: str, slot: str, manifest: Mapping, scoring_procedur
     Returns the frozen manifest's sha256 and the counts file's sha256 (the acknowledgement Omri gives to
     job 2 after seeing the counts)."""
     _check_slot(slot)
-    _check_edges_choice()  # refuse before the scope is touched: the job could not finish
     p = _prepare(stage_id=stage_id, slot=slot, manifest=manifest, scoring_procedure=scoring_procedure,
                  entry_point=ENTRY_FREEZE, dev_freeze_dir=dev_freeze_dir, dev_freeze_sha256=dev_freeze_sha256)
+    edges = _bin_edges(p["dev"])  # before anything is set aside or written
     paths = p["op"]["paths"]
     set_aside = None
     if paths["temp"].exists():
@@ -384,7 +377,6 @@ def freeze_slot(*, stage_id: str, slot: str, manifest: Mapping, scoring_procedur
     accept = dm["lift_check"].get("accepted_share") if dm.get("lift_check") else None
     if p["thresholds"]["sha256"] != di["thresholds"]["sha256"]:
         accept = None  # another table: its own lift share goes to Omri if above the limit (rule A4)
-    fl = di.get("flashiness")
     paths["frozen"].mkdir(parents=True)
     out = ev.freeze(
         project_root=root, contract_path=next(iter(sealings.values()))["sealing"].contract_path, data_dir=data_dir,
@@ -393,13 +385,11 @@ def freeze_slot(*, stage_id: str, slot: str, manifest: Mapping, scoring_procedur
         basin_meta=_resolve(di["basin_meta"]["path"], root), basin_meta_sha256=di["basin_meta"]["sha256"],
         out_dir=paths["frozen"], slope_path=_resolve(di["slope"]["path"], root), slope_sha256=di["slope"]["sha256"],
         slope_column=di["slope"]["column"],
-        flashiness_path=None if fl is None else _resolve(fl["path"], root),
-        flashiness_sha256=None if fl is None else fl["sha256"],
-        flashiness_column=ev.DEFAULT_FLASHINESS_COLUMN if fl is None else fl["column"],
+        flashiness_path=None, flashiness_sha256=None, flashiness_column=ev.DEFAULT_FLASHINESS_COLUMN,  # off (point C)
         selection_policy=policy, workers=workers,
         year_start_hours_are_gap=bool(dm["constants"]["year_start_hours_are_gap"]), accept_lift_share=accept,
         slot={"population": p["population"], "cycles": sealings, "package_files": package_files,
-              "scoring_record": p["record"], "attribute_bin_edges": _bin_edges(p["dev"]),
+              "scoring_record": p["record"], "attribute_bin_edges": edges,
               "record": p["slot_record"]})
     return {"frozen_dir": paths["frozen"], "manifest_sha256": out["manifest_sha256"],
             "counts_sha256": out["manifest"]["outputs"][ev.FROZEN_COUNTS_CSV],
