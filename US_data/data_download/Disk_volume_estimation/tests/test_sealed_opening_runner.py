@@ -177,7 +177,9 @@ def test_event_score_seam_refuses_in_every_state(proj, tmp_path, monkeypatch):
         step("freeze")
     with pytest.raises(runner.SealedOpeningRunnerError, match="takes no acknowledgement"):
         step("freeze", ack_counts_sha256="1" * 64)
-    with pytest.raises(se.SealedEventScoresError, match="interface point A"):  # no finalised-opening reader yet
+    # interface point A is settled (option (i), Omri 2026-12-13): with no reader given the score sub-step uses
+    # the reviewed one and goes on to the entry's own scope check
+    with pytest.raises(sealed.SealedScopeOpeningError, match="no claimed opening"):
         step("score", ack_counts_sha256="1" * 64)
     (root / sealed.RESCORE_NAME).write_text("{}")
     with pytest.raises(runner.SealedOpeningRunnerError, match="re-score marker"):
@@ -242,8 +244,10 @@ def test_cli_event_scores_refuses_with_exit_2(proj, tmp_path, monkeypatch, capsy
     assert cli.main(["event-scores", "freeze", *base, "--slot", "dev_wy2026"]) == 2  # not finalised
     assert capsys.readouterr().out.startswith("REFUSE:")
     (sealed.scope_root(STAGE, WY) / sealed.FINAL_NAME).mkdir(parents=True)
-    assert cli.main(["event-scores", "score", *base, "--slot", "dev_wy2026", "--ack", "1" * 64]) == 2  # point A
-    assert "interface point A" in capsys.readouterr().out
+    # no reader is passed by the CLI: the default reader is used and the scope check refuses (not claimed)
+    assert cli.main(["event-scores", "score", *base, "--slot", "dev_wy2026", "--ack", "1" * 64]) == 2
+    out = capsys.readouterr().out
+    assert out.startswith("REFUSE:") and "no claimed opening" in out and "interface point A" not in out
     with pytest.raises(SystemExit):  # the slot is required: one job per slot
         cli.main(["event-scores", "freeze", *base])
     with pytest.raises(SystemExit):  # the sub-step is required

@@ -34,11 +34,13 @@ temporary folder, no frozen manifest (crash)   set it aside, freeze again   refu
 temporary folder with partial scores (crash)   refuse                       set ``scores`` aside, score again
 =============================================  ===========================  =====================================
 
-Open point this module does not settle (it refuses instead):
-
-- interface point A: reading the prediction files of a finalised opening. The reviewed reader
-  (``wy_rotation_scoring.sealed_period_series``) refuses a run folder outside an open staging folder.
-  :func:`score_slot` takes the reader as ``series_reader`` and refuses without one.
+Interface point A, decided by Omri on 2026-12-13 (option (i)): the score job reads the prediction files
+with the reviewed reader (``wy_rotation_scoring.sealed_period_series``, no new pickle reader). That reader
+refuses a run folder outside an open staging folder, so :func:`score_slot` runs the cycles inside
+``nh_raw_space_evaluation.finalised_opening_reads``: after ``verify_scope_for_scoring`` has written this
+job's scoring record, a run folder of the finalised opening is read only if every file in it matches the
+outputs manifest (``sealed_scope_opening.check_finalised_run_folder``). The freeze job reads no
+prediction.
 
 Open point C, decided by Omri on 2026-12-13: a sealed slot takes its slope-bin edges from the WY2021-25
 development freeze, pinned by that freeze's manifest sha256, the same as the area edges (choice 5);
@@ -57,6 +59,7 @@ from . import sealed_opening_hour_scores as hs
 from . import sealed_scope_opening as sealed
 from . import sealed_slot_layout as w
 from . import wy_rotation_event_scores as ev
+from . import wy_rotation_scoring as sc
 from .atomic_shard_store import sha256_path
 
 SEALED_EVENT_SCORES_VERSION = "sealed_event_scores_v001"
@@ -399,11 +402,6 @@ def freeze_slot(*, stage_id: str, slot: str, manifest: Mapping, scoring_procedur
 
 # ----------------------------------------------------------------------------- job 2: score and compare
 
-def _no_reader(**_kw):
-    raise SealedEventScoresError("interface point A is not settled: no reader of a finalised opening's "
-                                 "prediction files")
-
-
 def score_slot(*, stage_id: str, slot: str, manifest: Mapping, scoring_procedure: Mapping, dev_freeze_dir,
                dev_freeze_sha256: str, ack_counts_sha256: Optional[str],
                series_reader: Optional[Callable] = None) -> dict[str, Any]:
@@ -411,11 +409,12 @@ def score_slot(*, stage_id: str, slot: str, manifest: Mapping, scoring_procedure
     and move the temporary folder into place as the slot's final folder.
 
     ``ack_counts_sha256``: Omri's acknowledgement of the frozen counts (choice 6), always required.
-    ``series_reader``: the reader of the finalised opening's result files (interface point A); without
-    one the job refuses before it touches the scope."""
+    ``series_reader``: the reader of the finalised opening's result files; ``None`` (the default) is the
+    reviewed reader ``wy_rotation_scoring.sealed_period_series`` (interface point A, option (i), Omri
+    2026-12-13). Another reader is for tests only. Either way the cycles run inside
+    ``nh_raw_space_evaluation.finalised_opening_reads`` with this job's scoring record."""
     _check_slot(slot)
-    if series_reader is None:
-        _no_reader()
+    reader = sc.sealed_period_series if series_reader is None else series_reader
     if not ack_counts_sha256:
         raise SealedEventScoresError(f"slot {slot}: the score job needs the acknowledgement of the frozen counts "
                                      "(their sha256; choice 6)")
@@ -447,16 +446,17 @@ def score_slot(*, stage_id: str, slot: str, manifest: Mapping, scoring_procedure
     _data_dir, package_files = _package(p["op"], slot, p["per_cycle"])
     paths["scores"].mkdir()
     score_paths = []
-    for k in CYCLES:
-        c = p["per_cycle"][k]
-        r = ev.score_cycle(
-            cycle=k, frozen_dir=paths["frozen"], frozen_manifest_sha256=fm_sha, assessment_scores=c["summary"],
-            assessment_scores_sha256=c["summary_sha256"], out_dir=paths["scores"], project_root=root,
-            small_cells_ack=ack_counts_sha256, expected_floor_mm_h=floor,
-            slot={"water_year": sealings[k]["water_year"], "run_dirs": c["run_dirs"],
-                  "sealing_identity": hs.sealing_identity, "series_reader": series_reader,
-                  "package_files": package_files, "record": p["slot_record"]})
-        score_paths.append(r["path"])
+    with nre.finalised_opening_reads(stage_id=stage_id, scope_id=p["scope"], scoring_record=p["record"]):
+        for k in CYCLES:
+            c = p["per_cycle"][k]
+            r = ev.score_cycle(
+                cycle=k, frozen_dir=paths["frozen"], frozen_manifest_sha256=fm_sha, assessment_scores=c["summary"],
+                assessment_scores_sha256=c["summary_sha256"], out_dir=paths["scores"], project_root=root,
+                small_cells_ack=ack_counts_sha256, expected_floor_mm_h=floor,
+                slot={"water_year": sealings[k]["water_year"], "run_dirs": c["run_dirs"],
+                      "sealing_identity": hs.sealing_identity, "series_reader": reader,
+                      "package_files": package_files, "record": p["slot_record"]})
+            score_paths.append(r["path"])
     cmp_ = ev.compare(frozen_dir=paths["frozen"], frozen_manifest_sha256=fm_sha, score_paths=score_paths,
                       out_dir=paths["compare"], expected_floor_mm_h=floor,
                       slot={"record": p["slot_record"], "one_year": one_year(slot),

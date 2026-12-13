@@ -592,8 +592,9 @@ def run_event_scores_step(*, stage_id: str, scope_id: str, slot: str, substep: s
     ``verify_scope_for_scoring``; before it, this checks only the slot, the
     sub-step and that the scope is finalised, has no re-score marker and no
     final folder for this slot. ``series_reader``: the reader of the finalised
-    opening's result files (interface point A, not settled: the score sub-step
-    refuses without one)."""
+    opening's result files; ``None`` is the reviewed reader in the
+    finalised-opening read mode (interface point A, option (i), Omri
+    2026-12-13); another reader is for tests only."""
     if slot not in scope_slots(scope_id):
         raise SealedOpeningRunnerError(f"slot {slot!r} does not belong to scope {scope_id!r} "
                                        f"(its slots: {scope_slots(scope_id)})")

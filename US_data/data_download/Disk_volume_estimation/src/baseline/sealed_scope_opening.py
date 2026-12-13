@@ -980,6 +980,76 @@ def check_open_run_folder(stage_id, scope_id, run_dir) -> Path:
     return staging
 
 
+def check_finalised_run_folder(stage_id, scope_id, run_dir, *, scoring_record: Mapping,
+                               cache: Optional[dict] = None) -> Path:
+    """The read mode for a finalised opening (interface point A, option (i);
+    Omri 2026-12-13): allow reading ``run_dir`` inside ``<scope>/opening/``
+    only after :func:`verify_scope_for_scoring` has written this job's scoring
+    record, and only if every file in the run folder is listed in the outputs
+    manifest with the same sha256. Everything else refuses: no receipt, not
+    finalised, a staging folder or a re-score marker present, a scoring record
+    of another scope, process or host or not on disk, a receipt changed since
+    that record, a run folder outside ``opening/``, an unlisted, missing or
+    changed file. ``cache`` (one dict per job) skips rehashing a run folder
+    whose files' names, sizes and times are unchanged. Returns the final folder.
+
+    Only the event-score job asks for this mode (through
+    ``nh_raw_space_evaluation.finalised_opening_reads``); every other caller
+    keeps :func:`check_open_run_folder`."""
+    _check_stage(stage_id)
+    _check_scope(scope_id)
+    receipt_path, _ = _receipt(stage_id, scope_id)
+    root = receipt_path.parent
+    final = root / FINAL_NAME
+    where = f"{scope_id} in {stage_id}"
+    if not final.is_dir():
+        raise SealedScopeOpeningError(f"the opening of {where} is not finalised; the finalised-opening read mode "
+                                      f"does not apply")
+    if (root / STAGING_NAME).exists():
+        raise SealedScopeOpeningError(f"the opening of {where} still has a staging folder")
+    if (root / RESCORE_NAME).exists():
+        raise SealedScopeOpeningError(f"the opening of {where} has a pending re-score marker")
+    rec = dict(scoring_record or {})
+    if rec.get("stage_id") != stage_id or rec.get("scope_id") != scope_id or rec.get("rescore"):
+        raise SealedScopeOpeningError(f"the finalised-opening read mode needs a scoring record of {where}")
+    if rec.get("pid") != os.getpid() or rec.get("host") != socket.gethostname():
+        raise SealedScopeOpeningError(f"the scoring record of {where} was written by another process or host; "
+                                      f"verify_scope_for_scoring must run in this job")
+    rec_dir = root / SCORING_RECORDS_DIR
+    on_disk = rec_dir.is_dir() and any(_read_json(p, "scoring record") == rec
+                                       for p in rec_dir.glob(f"*_{rec['pid']}_*.json"))
+    if not on_disk:
+        raise SealedScopeOpeningError(f"the scoring record is not in {rec_dir}; verify_scope_for_scoring must "
+                                      f"have written it")
+    if rec.get("receipt_sha256") != sha256_path(receipt_path):
+        raise SealedScopeOpeningError(f"the receipt of {where} changed after verify_scope_for_scoring")
+    om = _read_json(final / OUTPUTS_MANIFEST_NAME, "outputs manifest")
+    if om.get("scope_id") != scope_id or om.get("receipt_sha256") != rec["receipt_sha256"]:
+        raise SealedScopeOpeningError(f"the outputs manifest of {where} does not name this receipt")
+    if run_dir is None:
+        raise SealedScopeOpeningError("an opening-mode run must name its run folder")
+    run, fin = Path(run_dir).resolve(), final.resolve()
+    if run == fin or not run.is_relative_to(fin) or not run.is_dir():
+        raise SealedScopeOpeningError(f"run folder {run_dir} is not a folder inside the finalised opening {final} "
+                                      f"of {where}")
+    files = sorted(p for p in run.rglob("*") if p.is_file())
+    if not files:
+        raise SealedScopeOpeningError(f"run folder {run_dir} holds no file")
+    listed = om.get("outputs_sha256") or {}
+    signature = (sha256_path(final / OUTPUTS_MANIFEST_NAME),
+                 tuple((p.relative_to(fin).as_posix(), p.stat().st_size, p.stat().st_mtime_ns) for p in files))
+    if cache is not None and cache.get(run) == signature:
+        return final
+    for p, (rel, _, _) in zip(files, signature[1]):
+        if rel not in listed:
+            raise SealedScopeOpeningError(f"{rel} is not in the outputs manifest of {where}; it is not read")
+        if sha256_path(p) != listed[rel]:
+            raise SealedScopeOpeningError(f"{rel} differs from the outputs manifest of {where}; it is not read")
+    if cache is not None:
+        cache[run] = signature
+    return final
+
+
 def _membership_sha256(basin_ids: Sequence[str]) -> str:
     """The membership hash the scope contracts carry: sorted unique ids, one
     per line, newline-terminated -- the same as

@@ -35,6 +35,8 @@ generic evidence-reporting idiom used by every other Stage 1 audit module.
 from __future__ import annotations
 
 import re
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Mapping, Optional, Sequence
@@ -528,13 +530,42 @@ def _opening_sealing(base: RotationSealing, contract: dict, slot) -> RotationSea
                    test_upper_bound=test_bound, frozen=base)
 
 
+# The finalised-opening read mode (interface point A, option (i); Omri
+# 2026-12-13): set only inside ``finalised_opening_reads``, which only the
+# sealed event-score job enters, after verify_scope_for_scoring has written its
+# scoring record. A context variable, so it ends with the block and is never
+# inherited by another thread or process.
+_FINALISED_READ_GRANT: ContextVar[Optional[dict]] = ContextVar("flashnh_finalised_opening_read_grant",
+                                                               default=None)
+
+
+@contextmanager
+def finalised_opening_reads(*, stage_id: str, scope_id: str, scoring_record: Mapping):
+    """Within this block, :func:`check_opening_run_folder` allows reading a run
+    folder of the finalised opening of ``scope_id`` in ``stage_id`` if
+    ``sealed_scope_opening.check_finalised_run_folder`` passes (this job's
+    scoring record on disk; every file of the run folder matching the outputs
+    manifest). Claimed-but-not-finalised openings and other scopes read as
+    without the block. Not nested."""
+    if _FINALISED_READ_GRANT.get() is not None:
+        raise RawSpaceEvaluationError("the finalised-opening read mode is already on")
+    token = _FINALISED_READ_GRANT.set({"stage_id": stage_id, "scope_id": scope_id,
+                                       "scoring_record": dict(scoring_record), "cache": {}})
+    try:
+        yield
+    finally:
+        _FINALISED_READ_GRANT.reset(token)
+
+
 def check_opening_run_folder(config: Mapping, run_dir) -> None:
     """Refuse an opening-mode load or scoring unless ``run_dir`` lies inside
     the staging folder of a claimed, not yet finalised opening of the slot's
     scope in the stage that ``config`` names (review 2026-12-07, must-fix 1).
     Called by the loader and the hour-based scorer, not by
     :func:`read_run_rotation_sealing`: reading a finalised run's sealing (the
-    event-score job) stays allowed."""
+    event-score job) stays allowed. Inside :func:`finalised_opening_reads`
+    for the same stage and scope, a finalised opening's run folder is checked
+    by ``sealed_scope_opening.check_finalised_run_folder`` instead."""
     from . import sealed_scope_opening as sealed
     from . import sealed_slot_layout as lay
 
@@ -545,8 +576,15 @@ def check_opening_run_folder(config: Mapping, run_dir) -> None:
     if _unset(stage):
         raise RawSpaceEvaluationError(f"opening slot {slot!r} without {SEALED_OPENING_STAGE_CONFIG_KEY}: the run "
                                       f"folder must name the stage of its claimed opening")
+    scope = lay.EVALUATION_SLOTS[slot]["scope_id"]
+    grant = _FINALISED_READ_GRANT.get()
     try:
-        sealed.check_open_run_folder(stage, lay.EVALUATION_SLOTS[slot]["scope_id"], run_dir)
+        if (grant is not None and grant["stage_id"] == stage and grant["scope_id"] == scope
+                and (sealed.scope_root(stage, scope) / sealed.FINAL_NAME).exists()):
+            sealed.check_finalised_run_folder(stage, scope, run_dir, scoring_record=grant["scoring_record"],
+                                              cache=grant["cache"])
+        else:
+            sealed.check_open_run_folder(stage, scope, run_dir)
     except sealed.SealedScopeOpeningError as exc:
         raise RawSpaceEvaluationError(f"opening slot {slot!r} refused: {exc}") from exc
 

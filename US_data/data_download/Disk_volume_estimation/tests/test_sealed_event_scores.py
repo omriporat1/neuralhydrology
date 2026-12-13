@@ -21,6 +21,7 @@ from src.baseline import sealed_opening_hour_scores as hs
 from src.baseline import sealed_scope_opening as sealed
 from src.baseline import sealed_slot_layout as w
 from src.baseline import wy_rotation_event_scores as ev
+from src.baseline import wy_rotation_scoring as sc
 from src.baseline.atomic_shard_store import sha256_path
 
 STAGE = "stage1"
@@ -249,12 +250,36 @@ def test_entry_points_are_named_in_the_scoring_record(tmp_path, monkeypatch):
     assert o.calls == [("verify", se.ENTRY_FREEZE), ("verify", se.ENTRY_SCORE)]
 
 
-def test_point_a_no_reader_refuses_before_verify(tmp_path, monkeypatch):
+def test_point_a_the_default_reader_runs_inside_the_finalised_opening_read_mode(tmp_path, monkeypatch):
+    # Omri 2026-12-13 (interface point A, option (i)): the reviewed reader, inside the read mode that
+    # check_opening_run_folder grants only for this job's scoring record; off again after the job
     o = _build(tmp_path, monkeypatch)
-    _forbid_reads(monkeypatch)
-    monkeypatch.setattr(sealed, "verify_scope_for_scoring", lambda *a, **k: pytest.fail("verify was called"))
-    with pytest.raises(se.SealedEventScoresError, match="interface point A"):
-        se.score_slot(**o.args, ack_counts_sha256="a" * 64)
+    got = _fake_event_code(monkeypatch)
+    ack = se.freeze_slot(**o.args)["counts_sha256"]
+    assert nre._FINALISED_READ_GRANT.get() is None  # the freeze reads no prediction
+    seen = []
+    fake_score_cycle = ev.score_cycle
+
+    def score_cycle(**kw):
+        seen.append(dict(nre._FINALISED_READ_GRANT.get() or {}))
+        return fake_score_cycle(**kw)
+
+    monkeypatch.setattr(ev, "score_cycle", score_cycle)
+    se.score_slot(**o.args, ack_counts_sha256=ack)
+    assert [kw["slot"]["series_reader"] for kw in got["score_cycle"]] == [sc.sealed_period_series] * len(se.CYCLES)
+    scope = w.EVALUATION_SLOTS["dev_wy2026"]["scope_id"]
+    assert [(g["stage_id"], g["scope_id"], g["scoring_record"]["entry_point"]) for g in seen] == \
+        [(STAGE, scope, se.ENTRY_SCORE)] * len(se.CYCLES)
+    assert nre._FINALISED_READ_GRANT.get() is None
+
+
+def test_point_a_the_read_mode_ends_when_a_cycle_crashes(tmp_path, monkeypatch):
+    o = _build(tmp_path, monkeypatch)
+    _fake_event_code(monkeypatch, fail_score_cycle=se.CYCLES[0])
+    ack = se.freeze_slot(**o.args)["counts_sha256"]
+    with pytest.raises(RuntimeError, match="simulated crash in score_cycle"):
+        se.score_slot(**o.args, ack_counts_sha256=ack)
+    assert nre._FINALISED_READ_GRANT.get() is None
 
 
 SLOPE_EDGES = [1.0, 2.0, 3.0]

@@ -948,3 +948,154 @@ def test_a_retry_approval_must_name_a_sha256(L):
     L.claim(WY)
     with pytest.raises(E, match="supersedes_receipt_sha256 is not a sha256"):
         L.claim(WY, approval_override={"supersedes_receipt_sha256": "abc"})
+
+
+# --------------------------------------------------------------------------- finalised-opening read mode
+# Interface point A, option (i) (Omri 2026-12-13): the event-score job reads a
+# finalised opening's run folders only after verify_scope_for_scoring wrote its
+# scoring record, and only files the outputs manifest lists with the same hash.
+
+RUN_REL = "slot_a/runs/c1_base"
+
+
+def _write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        os.chmod(path, 0o644)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def _finalised_with_run(L):
+    L.claim(WY)
+    sealed.freeze_scope_thresholds("stage1", WY, table_path=L.table(WY), basin_ids=POP)
+    staging = sealed.scope_staging_dir("stage1", WY)
+    for rel, text in ((f"{RUN_REL}/config.yml", "seq_length: 1\n"),
+                      (f"{RUN_REL}/test/model_epoch003/test_results.p", "synthetic pickle\n"),
+                      ("slot_a/other.json", "{}")):
+        _write(staging / rel, text)
+    outs = {p.relative_to(staging).as_posix(): sha256_path(p) for p in staging.rglob("*") if p.is_file()}
+    final = sealed.finalise_scope_opening("stage1", WY, outputs=outs)
+    return final, final / RUN_REL
+
+
+def _read(run, rec, **kw):
+    return sealed.check_finalised_run_folder("stage1", WY, run, scoring_record=rec, **kw)
+
+
+def test_the_read_mode_refuses_an_opening_that_is_not_finalised(L):
+    L.claim(WY)
+    sealed.freeze_scope_thresholds("stage1", WY, table_path=L.table(WY), basin_ids=POP)
+    run = _write(sealed.scope_staging_dir("stage1", WY) / RUN_REL / "config.yml", "x\n").parent
+    rec = L.verify(WY)
+    with pytest.raises(E, match="not finalised"):
+        _read(run, rec)
+    with pytest.raises(E, match="no claimed opening"):
+        sealed.check_finalised_run_folder("stage1", HO, run, scoring_record={**rec, "scope_id": HO})
+
+
+def test_the_read_mode_needs_this_jobs_scoring_record_on_disk(L):
+    final, run = _finalised_with_run(L)
+    with pytest.raises(E, match="no open staging folder"):  # the old path still refuses a finalised opening
+        sealed.check_open_run_folder("stage1", WY, run)
+    with pytest.raises(E, match="needs a scoring record"):
+        _read(run, {})
+    rec = L.verify(WY)
+    assert rec["pid"] == os.getpid()
+    assert _read(run, rec) == final
+    for bad, match in (({**rec, "scope_id": HO}, "needs a scoring record"),
+                       ({**rec, "stage_id": "stage2"}, "needs a scoring record"),
+                       ({**rec, "rescore": True}, "needs a scoring record"),
+                       ({**rec, "pid": rec["pid"] + 1}, "another process or host"),
+                       ({**rec, "host": "another-host"}, "another process or host"),
+                       ({**rec, "verified_at_utc": "1999-01-01T00:00:00Z"}, "is not in")):
+        with pytest.raises(E, match=match):
+            _read(run, bad)
+    for where in (final, final.parent, L.tmp, final / "slot_a" / "missing"):
+        with pytest.raises(E, match="not a folder inside the finalised opening"):
+            _read(where, rec)
+    with pytest.raises(E, match="must name its run folder"):
+        _read(None, rec)
+
+
+def test_the_read_mode_reads_only_files_the_outputs_manifest_lists_unchanged(L):
+    final, run = _finalised_with_run(L)
+    rec = L.verify(WY)
+    pickle = run / "test" / "model_epoch003" / "test_results.p"
+    _write(pickle, "edited pickle\n")
+    with pytest.raises(E, match="differs from the outputs manifest"):
+        _read(run, rec)
+    _write(pickle, "synthetic pickle\n")
+    cache = {}
+    assert _read(run, rec, cache=cache) == final and len(cache) == 1
+    assert _read(run, rec, cache=cache) == final  # unchanged: the cached check
+    _write(pickle, "edited again, a longer pickle\n")  # a changed size is seen even with the cache
+    with pytest.raises(E, match="differs from the outputs manifest"):
+        _read(run, rec, cache=cache)
+    _write(pickle, "synthetic pickle\n")
+    extra = _write(run / "test" / "model_epoch003" / "extra.p", "unlisted\n")
+    with pytest.raises(E, match="is not in the outputs manifest"):
+        _read(run, rec, cache=cache)
+    extra.unlink()
+    assert _read(run, rec, cache=cache) == final
+
+
+def test_the_read_mode_refuses_staging_a_rescore_marker_or_a_changed_receipt(L):
+    final, run = _finalised_with_run(L)
+    rec = L.verify(WY)
+    root = sealed.scope_root("stage1", WY)
+    (root / sealed.STAGING_NAME).mkdir()
+    with pytest.raises(E, match="staging folder"):
+        _read(run, rec)
+    (root / sealed.STAGING_NAME).rmdir()
+    marker = _write(root / sealed.RESCORE_NAME, "{}")
+    with pytest.raises(E, match="re-score marker"):
+        _read(run, rec)
+    marker.unlink()
+    receipt = root / sealed.RECEIPT_NAME
+    _write(receipt, receipt.read_text(encoding="utf-8") + "\n")
+    with pytest.raises(E, match="receipt of .* changed after verify_scope_for_scoring"):
+        _read(run, rec)
+
+
+def _opening_config():
+    from src.baseline import nh_raw_space_evaluation as nre
+    from src.baseline import sealed_slot_layout as lay
+
+    slot = next(s for s, v in lay.EVALUATION_SLOTS.items() if v["scope_id"] == WY)
+    return nre, {nre.SEALED_OPENING_CONFIG_KEY: slot, nre.SEALED_OPENING_STAGE_CONFIG_KEY: "stage1"}
+
+
+def test_the_loader_check_uses_the_read_mode_only_inside_its_block(L):
+    nre, cfg = _opening_config()
+    final, run = _finalised_with_run(L)
+    rec = L.verify(WY)
+    with pytest.raises(nre.RawSpaceEvaluationError, match="no open staging folder"):
+        nre.check_opening_run_folder(cfg, run)
+    with nre.finalised_opening_reads(stage_id="stage1", scope_id=HO, scoring_record=rec):
+        with pytest.raises(nre.RawSpaceEvaluationError, match="no open staging folder"):  # a block for another scope
+            nre.check_opening_run_folder(cfg, run)
+    with nre.finalised_opening_reads(stage_id="stage1", scope_id=WY, scoring_record=rec):
+        assert nre._FINALISED_READ_GRANT.get()["scope_id"] == WY
+        nre.check_opening_run_folder(cfg, run)
+        with pytest.raises(nre.RawSpaceEvaluationError, match="already on"):
+            with nre.finalised_opening_reads(stage_id="stage1", scope_id=WY, scoring_record=rec):
+                pass
+        with pytest.raises(nre.RawSpaceEvaluationError, match="not a folder inside the finalised opening"):
+            nre.check_opening_run_folder(cfg, final)
+    assert nre._FINALISED_READ_GRANT.get() is None
+    with pytest.raises(nre.RawSpaceEvaluationError, match="no open staging folder"):
+        nre.check_opening_run_folder(cfg, run)
+
+
+def test_a_claimed_not_finalised_opening_reads_as_before_inside_the_block(L):
+    nre, cfg = _opening_config()
+    L.claim(WY)
+    sealed.freeze_scope_thresholds("stage1", WY, table_path=L.table(WY), basin_ids=POP)
+    staging = sealed.scope_staging_dir("stage1", WY)
+    run = _write(staging / RUN_REL / "config.yml", "x\n").parent
+    rec = L.verify(WY)
+    with nre.finalised_opening_reads(stage_id="stage1", scope_id=WY, scoring_record=rec):
+        nre.check_opening_run_folder(cfg, run)
+        with pytest.raises(nre.RawSpaceEvaluationError, match="not inside the claimed staging folder"):
+            nre.check_opening_run_folder(cfg, L.tmp)
