@@ -624,10 +624,10 @@ def test_a_crashed_freeze_is_set_aside_with_a_failure_record_and_frozen_again(tm
     with pytest.raises(RuntimeError, match="simulated crash"):
         se.freeze_slot(**o.args)
     assert o.paths["temp"].exists() and not (o.paths["frozen"] / ev.FROZEN_MANIFEST).exists()
-    assert not o.paths["freeze_lock"].exists()  # the crash left no lock: the honest retry is not blocked
+    assert not o.paths["lock"].exists()  # the crash left no lock: the honest retry is not blocked
     _fake_event_code(monkeypatch)
     r = se.freeze_slot(**o.args)
-    assert not o.paths["freeze_lock"].exists()
+    assert not o.paths["lock"].exists()
     aside = Path(r["set_aside"])
     assert aside.name == f"{o.paths['temp'].name}{se.FAILED_SUFFIX}01"
     rec = json.loads((aside / se.FAILED_RECORD_NAME).read_text(encoding="utf-8"))
@@ -640,13 +640,14 @@ def test_freeze_refuses_when_scores_were_started(tmp_path, monkeypatch):
     (o.paths["scores"]).mkdir(parents=True)
     with pytest.raises(se.SealedEventScoresError, match="holds scores"):
         se.freeze_slot(**o.args)
-    assert not o.paths["freeze_lock"].exists()  # a refusal under the lock clears it too
+    assert not o.paths["lock"].exists()  # a refusal under the lock clears it too
 
 
-def test_the_freeze_lock_sits_beside_the_slot_folders():
+def test_the_slot_lock_sits_beside_the_slot_folders():
     p = se.slot_paths(STAGE, "dev_wy2026")
-    assert p["freeze_lock"].parent == p["final"].parent == p["temp"].parent
-    assert p["freeze_lock"].name == p["final"].name + se.FREEZE_LOCK_SUFFIX
+    assert p["lock"].parent == p["final"].parent == p["temp"].parent
+    assert p["lock"].name == p["final"].name + se.SLOT_LOCK_SUFFIX == p["final"].name + ".lock"
+    assert se.LOCK_JOBS == ("freeze", "score")
 
 
 def test_a_second_freeze_job_refuses_while_the_first_runs(tmp_path, monkeypatch):
@@ -657,7 +658,7 @@ def test_a_second_freeze_job_refuses_while_the_first_runs(tmp_path, monkeypatch)
 
     def freeze_with_a_second_job_starting(**kw):
         # the second job starts while the first is writing its frozen folder
-        with pytest.raises(se.SealedEventScoresError, match="another freeze job holds the lock") as e:
+        with pytest.raises(se.SealedEventScoresError, match="another event-score job .* holds the lock") as e:
             se.freeze_slot(**o.args)
         refusals.append(str(e.value))
         assert Path(kw["out_dir"]).is_dir()  # the running job's folder was not set aside
@@ -668,21 +669,24 @@ def test_a_second_freeze_job_refuses_while_the_first_runs(tmp_path, monkeypatch)
     assert len(got["freeze"]) == 1 and len(refusals) == 1
     assert r["set_aside"] is None and (o.paths["frozen"] / ev.FROZEN_MANIFEST).is_file()
     assert not any(q.name.startswith(o.paths["temp"].name + se.FAILED_SUFFIX) for q in o.paths["temp"].parent.iterdir())
-    held = json.loads(refusals[0].split("(", 1)[1].split(")", 1)[0])
-    assert held["pid"] == os.getpid() and set(held) == {"host", "pid", "slurm_job_id", "taken_at_utc"}
-    assert not o.paths["freeze_lock"].exists()
+    held = json.loads(refusals[0].split(f"{o.paths['lock']} (", 1)[1].split(")", 1)[0])
+    assert held["pid"] == os.getpid() and held["job"] == "freeze"
+    assert set(held) == {"job", "host", "pid", "slurm_job_id", "taken_at_utc"}
+    assert "this freeze job did not start" in refusals[0]
+    assert not o.paths["lock"].exists()
 
 
 def test_a_lock_left_by_a_killed_job_refuses_and_says_how_to_clear_it(tmp_path, monkeypatch):
     o = _build(tmp_path, monkeypatch)
     got = _fake_event_code(monkeypatch)
     o.paths["frozen"].mkdir(parents=True)  # the killed job's half-made folder
-    lock = o.paths["freeze_lock"]
-    lock.write_text('{"host": "node7", "pid": 4242, "slurm_job_id": "123"}\n', encoding="utf-8")
+    lock = o.paths["lock"]
+    lock.write_text('{"job": "freeze", "host": "node7", "pid": 4242, "slurm_job_id": "123"}\n', encoding="utf-8")
     with pytest.raises(se.SealedEventScoresError) as e:
         se.freeze_slot(**o.args)
     msg = str(e.value)
     assert "node7" in msg and "4242" in msg and "squeue" in msg and f"delete {lock}" in msg
+    assert "run the freeze again" in msg
     assert got["freeze"] == [] and lock.is_file() and o.paths["temp"].is_dir()
     assert not any(q.name.startswith(o.paths["temp"].name + se.FAILED_SUFFIX) for q in o.paths["temp"].parent.iterdir())
     lock.unlink()  # the documented clearing, after confirming no freeze job runs
@@ -692,15 +696,18 @@ def test_a_lock_left_by_a_killed_job_refuses_and_says_how_to_clear_it(tmp_path, 
 
 
 def test_a_job_does_not_remove_a_lock_that_is_no_longer_its_own(tmp_path):
-    lock = tmp_path / "slot.freeze.lock"
-    holder = se._take_freeze_lock(lock, "dev_wy2026")
+    lock = tmp_path / "slot.lock"
+    holder = se._take_slot_lock(lock, "dev_wy2026", "score")
     lock.unlink()
     lock.write_text('{"pid": 1}\n', encoding="utf-8")  # cleared by hand and taken by another job
-    se._release_freeze_lock(lock, holder)
+    se._release_slot_lock(lock, holder)
     assert lock.read_text(encoding="utf-8") == '{"pid": 1}\n'
     lock.unlink()
-    holder = se._take_freeze_lock(lock, "dev_wy2026")
-    se._release_freeze_lock(lock, holder)
+    holder = se._take_slot_lock(lock, "dev_wy2026", "freeze")
+    se._release_slot_lock(lock, holder)
+    assert not lock.exists()
+    with pytest.raises(ValueError, match="lock job"):
+        se._take_slot_lock(lock, "dev_wy2026", "compare")
     assert not lock.exists()
 
 
@@ -797,6 +804,59 @@ def test_a_crashed_score_job_is_set_aside_and_scored_again(tmp_path, monkeypatch
     assert json.loads((final / name / se.FAILED_RECORD_NAME).read_text(encoding="utf-8"))["job"] == "score"
     rec = json.loads((final / w.EVENT_SCORES_RECORD_NAME).read_text(encoding="utf-8"))
     assert rec["set_aside"] == [name] and not any(k.startswith(name) for k in rec["outputs_sha256"])
+    assert not o.paths["lock"].exists()  # neither the crash nor the retry left the lock
+
+
+def test_a_crashed_score_job_clears_the_lock_so_the_retry_is_not_blocked(tmp_path, monkeypatch):
+    o = _build(tmp_path, monkeypatch)
+    _fake_event_code(monkeypatch, fail_score_cycle=1)
+    ack = se.freeze_slot(**o.args)["counts_sha256"]
+    with pytest.raises(RuntimeError, match="simulated crash"):
+        _score(o, ack)
+    assert not o.paths["lock"].exists()
+
+
+@pytest.mark.parametrize("second", ["score", "freeze"])
+def test_a_second_job_refuses_while_a_score_job_runs(tmp_path, monkeypatch, second):
+    o = _build(tmp_path, monkeypatch)
+    got = _fake_event_code(monkeypatch)
+    ack = se.freeze_slot(**o.args)["counts_sha256"]
+    first_score_cycle = ev.score_cycle
+    refusals = []
+
+    def score_cycle_with_a_second_job_starting(**kw):
+        if kw["cycle"] == 2:  # the second job starts while the first is scoring
+            with pytest.raises(se.SealedEventScoresError, match="another event-score job .* holds the lock") as e:
+                _score(o, ack) if second == "score" else se.freeze_slot(**o.args)
+            refusals.append(str(e.value))
+        return first_score_cycle(**kw)
+
+    monkeypatch.setattr(ev, "score_cycle", score_cycle_with_a_second_job_starting)
+    r = _score(o, ack)
+    assert len(refusals) == 1 and f"this {second} job did not start" in refusals[0]
+    held = json.loads(refusals[0].split(f"{o.paths['lock']} (", 1)[1].split(")", 1)[0])
+    assert held["job"] == "score" and held["pid"] == os.getpid()
+    assert [kw["cycle"] for kw in got["score_cycle"]] == list(se.CYCLES) and len(got["freeze"]) == 1
+    assert r["set_aside"] == [] and o.paths["final"].is_dir() and not o.paths["lock"].exists()
+
+
+def test_a_score_lock_left_by_a_killed_job_refuses_and_says_how_to_clear_it(tmp_path, monkeypatch):
+    o = _build(tmp_path, monkeypatch)
+    got = _fake_event_code(monkeypatch)
+    ack = se.freeze_slot(**o.args)["counts_sha256"]
+    o.paths["scores"].mkdir()  # the killed score job's half-made scores folder
+    lock = o.paths["lock"]
+    lock.write_text('{"job": "score", "host": "node9", "pid": 777, "slurm_job_id": "456"}\n', encoding="utf-8")
+    with pytest.raises(se.SealedEventScoresError) as e:
+        _score(o, ack)
+    msg = str(e.value)
+    assert "node9" in msg and "777" in msg and "squeue" in msg and f"delete {lock}" in msg
+    assert "run the score again" in msg
+    assert got["score_cycle"] == [] and lock.is_file() and o.paths["scores"].is_dir()
+    assert not any(q.name.startswith(se.SCORES_DIR + se.FAILED_SUFFIX) for q in o.paths["temp"].iterdir())
+    lock.unlink()  # the documented clearing, after confirming no event-score job runs
+    r = _score(o, ack)
+    assert r["set_aside"] == [f"{se.SCORES_DIR}{se.FAILED_SUFFIX}01"] and not lock.exists()
 
 
 def test_one_slot_job_leaves_the_other_slot_of_the_scope_untouched(tmp_path, monkeypatch):
