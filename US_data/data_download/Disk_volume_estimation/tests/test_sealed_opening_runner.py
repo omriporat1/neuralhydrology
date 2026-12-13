@@ -202,8 +202,28 @@ def test_event_score_seam_calls_the_sealed_entry(proj, tmp_path, monkeypatch):
                                         series_reader=reader) == {"ok": "score"}
     common = {k: kw[k] for k in ("stage_id", "slot", "manifest", "scoring_procedure", "dev_freeze_dir",
                                   "dev_freeze_sha256")}
-    assert calls == [("freeze", {**common, "workers": 3}),
+    assert calls == [("freeze", {**common, "workers": 3, "lift_share_acceptance_path": None,
+                                 "lift_share_acceptance_sha256": None}),
                      ("score", {**common, "ack_counts_sha256": "1" * 64, "series_reader": reader})]
+
+
+def test_event_score_seam_gives_the_lift_share_acceptance_to_the_freeze_only(proj, tmp_path, monkeypatch):
+    """Rule A4 (Omri 2026-12-13): the acceptance record goes to the freeze sub-step; the score sub-step reads it
+    from the freeze and refuses it as an argument."""
+    from src.baseline import sealed_event_scores as se
+    (sealed.scope_root(STAGE, WY) / sealed.FINAL_NAME).mkdir(parents=True)
+    calls = []
+    monkeypatch.setattr(se, "freeze_slot", lambda **k: calls.append(("freeze", k)) or {})
+    monkeypatch.setattr(se, "score_slot", lambda **k: calls.append(("score", k)) or {})
+    kw = _seam_kwargs(tmp_path, scope_id=WY, slot="dev_wy2026")
+    runner.run_event_scores_step(**kw, substep="freeze", lift_share_acceptance_path="a.json",
+                                 lift_share_acceptance_sha256="2" * 64)
+    assert calls[0][1]["lift_share_acceptance_path"] == "a.json"
+    assert calls[0][1]["lift_share_acceptance_sha256"] == "2" * 64
+    for extra in ({"lift_share_acceptance_path": "a.json"}, {"lift_share_acceptance_sha256": "2" * 64}):
+        with pytest.raises(runner.SealedOpeningRunnerError, match="freeze sub-step only"):
+            runner.run_event_scores_step(**kw, substep="score", ack_counts_sha256="1" * 64, **extra)
+    assert len(calls) == 1
 
 
 def test_event_score_seam_is_one_folder_per_slot(proj, tmp_path, monkeypatch):

@@ -45,10 +45,16 @@ prediction.
 Open point C, decided by Omri on 2026-12-13: a sealed slot takes its slope-bin edges from the WY2021-25
 development freeze, pinned by that freeze's manifest sha256, the same as the area edges (choice 5);
 flashiness stays off (no flashiness file, no flashiness bins). See :func:`_bin_edges`.
+
+Rule A4 on a sealed slot's own threshold table (Omri 2026-12-13): if the table is not the development
+freeze's, its q2-lifted share is computed on that table alone; above 3 % the freeze stops, and it goes on only
+with an Omri-approved acceptance record pinned by sha256 (:func:`lift_share_acceptance`), recorded in the
+freeze manifest's ``slot`` entry and in the closing record. Without the record the stop is final.
 """
 from __future__ import annotations
 
 import json
+import math
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -75,6 +81,10 @@ FAILED_RECORD_NAME = "FAILED_ATTEMPT.json"
 #: Open point C (build plan, section 3.4), decided by Omri on 2026-12-13: the attributes whose bin edges a
 #: sealed slot takes from the development freeze (pinned by its manifest sha256). Flashiness stays off.
 DEV_EDGE_ATTRIBUTES = ("area", "slope")
+#: The form of Omri's acceptance of a sealed table's q2-lifted share above 3 % (rule A4, Omri 2026-12-13).
+LIFT_SHARE_ACCEPTANCE_FORMAT = "flashnh_sealed_lift_share_acceptance_v1"
+#: The freeze manifest's ``slot`` entry key that records the acceptance (None when there is none).
+LIFT_SHARE_ACCEPTANCE_KEY = "lift_share_acceptance"
 
 
 class SealedEventScoresError(RuntimeError):
@@ -329,6 +339,42 @@ def _bin_edges(dev: Mapping[str, Any]) -> dict[str, Any]:
     return {"area": constants["area"], "slope": constants["slope"], "flashiness": None}
 
 
+def lift_share_acceptance(path, sha256: Optional[str], *, scope_id: str, thresholds: Mapping[str, Any],
+                          dev: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+    """Omri's acceptance of the slot's threshold table's q2-lifted share above 3 % (rule A4, Omri
+    2026-12-13), or None without one. A JSON file pinned by ``sha256``: ``{"format":
+    LIFT_SHARE_ACCEPTANCE_FORMAT, "scope_id", "thresholds_table_sha256", "observed_share", "omri_words",
+    "date"}``, naming this scope and this table. It applies only to a table other than the development
+    freeze's (that table's own acceptance is in the development freeze). The share itself is recomputed by the
+    freeze on this table alone (``wy_rotation_event_scores.lift_share_check``), which refuses an
+    ``observed_share`` that is not the table's."""
+    if path is None and sha256 is None:
+        return None
+    if path is None or not sha256:
+        raise SealedEventScoresError("the lift-share acceptance record and its sha256 go together")
+    if thresholds["sha256"] == dev["manifest"]["inputs"]["thresholds"]["sha256"]:
+        raise SealedEventScoresError("a lift-share acceptance record applies to a table other than the "
+                                     "development freeze's; this slot uses that table")
+    path = Path(path)
+    if sha256_path(path) != str(sha256).lower():
+        raise SealedEventScoresError(f"lift-share acceptance record {path}: sha256 differs from the pinned {sha256}")
+    rec = sealed._read_json(path, "lift-share acceptance record")
+    share = rec.get("observed_share")
+    ok = (rec.get("format") == LIFT_SHARE_ACCEPTANCE_FORMAT and isinstance(share, (int, float))
+          and not isinstance(share, bool) and math.isfinite(share) and 0 < share <= 1
+          and str(rec.get("omri_words") or "").strip() and str(rec.get("date") or "").strip())
+    if not ok:
+        raise SealedEventScoresError(f"lift-share acceptance record {path} needs format "
+                                     f"{LIFT_SHARE_ACCEPTANCE_FORMAT!r}, observed_share in (0, 1], omri_words and "
+                                     "date")
+    if rec.get("scope_id") != scope_id or rec.get("thresholds_table_sha256") != thresholds["sha256"]:
+        raise SealedEventScoresError(f"lift-share acceptance record {path} names scope {rec.get('scope_id')!r} "
+                                     f"and table {rec.get('thresholds_table_sha256')!r}, not this slot's "
+                                     f"{scope_id!r} and {thresholds['sha256']!r}")
+    return {"sha256": str(sha256).lower(), "observed_share": float(share), "omri_words": str(rec["omri_words"]),
+            "date": str(rec["date"])}
+
+
 # ----------------------------------------------------------------------------- shared preparation
 
 def _prepare(*, stage_id: str, slot: str, manifest: Mapping, scoring_procedure: Mapping, entry_point: str,
@@ -352,8 +398,12 @@ def _prepare(*, stage_id: str, slot: str, manifest: Mapping, scoring_procedure: 
 # ----------------------------------------------------------------------------- job 1: freeze
 
 def freeze_slot(*, stage_id: str, slot: str, manifest: Mapping, scoring_procedure: Mapping, dev_freeze_dir,
-                dev_freeze_sha256: str, workers: int = 1) -> dict[str, Any]:
+                dev_freeze_sha256: str, workers: int = 1, lift_share_acceptance_path=None,
+                lift_share_acceptance_sha256: Optional[str] = None) -> dict[str, Any]:
     """Job 1 of a slot: the frozen floods and observed counts in ``<slot folder>.staging/frozen/``.
+
+    ``lift_share_acceptance_path`` / ``_sha256``: Omri's acceptance record of the slot's own threshold table's
+    q2-lifted share above 3 % (rule A4; :func:`lift_share_acceptance`). Without it such a table stops the freeze.
 
     Returns the frozen manifest's sha256 and the counts file's sha256 (the acknowledgement Omri gives to
     job 2 after seeing the counts)."""
@@ -361,6 +411,8 @@ def freeze_slot(*, stage_id: str, slot: str, manifest: Mapping, scoring_procedur
     p = _prepare(stage_id=stage_id, slot=slot, manifest=manifest, scoring_procedure=scoring_procedure,
                  entry_point=ENTRY_FREEZE, dev_freeze_dir=dev_freeze_dir, dev_freeze_sha256=dev_freeze_sha256)
     edges = _bin_edges(p["dev"])  # before anything is set aside or frozen (verify's scoring record is written)
+    acceptance = lift_share_acceptance(lift_share_acceptance_path, lift_share_acceptance_sha256, scope_id=p["scope"],
+                                       thresholds=p["thresholds"], dev=p["dev"])
     paths = p["op"]["paths"]
     set_aside = None
     if paths["temp"].exists():
@@ -379,7 +431,8 @@ def freeze_slot(*, stage_id: str, slot: str, manifest: Mapping, scoring_procedur
         raise SealedEventScoresError(f"selection policy {policy} differs from the development freeze's")
     accept = dm["lift_check"].get("accepted_share") if dm.get("lift_check") else None
     if p["thresholds"]["sha256"] != di["thresholds"]["sha256"]:
-        accept = None  # another table: its own lift share goes to Omri if above the limit (rule A4)
+        # another table: its own share, computed on it alone; above 3 % only Omri's record lets it go on (A4)
+        accept = None if acceptance is None else acceptance["observed_share"]
     paths["frozen"].mkdir(parents=True)
     out = ev.freeze(
         project_root=root, contract_path=next(iter(sealings.values()))["sealing"].contract_path, data_dir=data_dir,
@@ -393,7 +446,7 @@ def freeze_slot(*, stage_id: str, slot: str, manifest: Mapping, scoring_procedur
         year_start_hours_are_gap=bool(dm["constants"]["year_start_hours_are_gap"]), accept_lift_share=accept,
         slot={"population": p["population"], "cycles": sealings, "package_files": package_files,
               "scoring_record": p["record"], "attribute_bin_edges": edges,
-              "record": p["slot_record"]})
+              "record": {**p["slot_record"], LIFT_SHARE_ACCEPTANCE_KEY: acceptance}})
     return {"frozen_dir": paths["frozen"], "manifest_sha256": out["manifest_sha256"],
             "counts_sha256": out["manifest"]["outputs"][ev.FROZEN_COUNTS_CSV],
             "n_small_cells": out["manifest"]["n_small_cells"], "n_cells": out["manifest"]["n_cells"],
@@ -427,7 +480,9 @@ def score_slot(*, stage_id: str, slot: str, manifest: Mapping, scoring_procedure
     fm_sha = sha256_path(fm)
     frozen = ev.load_frozen(paths["frozen"], fm_sha)
     m = frozen["manifest"]
-    if {k: v for k, v in (m.get("slot") or {}).items() if k != "water_years"} != p["slot_record"]:
+    frozen_slot = dict(m.get("slot") or {})
+    acceptance = frozen_slot.pop(LIFT_SHARE_ACCEPTANCE_KEY, None)
+    if {k: v for k, v in frozen_slot.items() if k != "water_years"} != p["slot_record"]:
         raise SealedEventScoresError(f"slot {slot}: the freeze was made for other inputs than this job's")
     counts_sha = m["outputs"][ev.FROZEN_COUNTS_CSV]
     if ack_counts_sha256.lower() != counts_sha:
@@ -466,7 +521,8 @@ def score_slot(*, stage_id: str, slot: str, manifest: Mapping, scoring_procedure
                                           for part in q.relative_to(paths["temp"]).parts)}
     closing = {"schema": "flashnh_sealed_event_scores_written", "version": SEALED_EVENT_SCORES_VERSION,
                **p["slot_record"], "head": p["record"]["head"], "frozen_manifest_sha256": fm_sha,
-               "acknowledged_counts_sha256": counts_sha, "scoring_record": p["record"],
+               "acknowledged_counts_sha256": counts_sha, LIFT_SHARE_ACCEPTANCE_KEY: acceptance,
+               "scoring_record": p["record"],
                "outputs_sha256": outputs, "set_aside": set_aside, "written_at_utc": _utc_now()}
     sealed._exclusive_write(paths["temp"] / w.EVENT_SCORES_RECORD_NAME, closing, "event-score closing record")
     if paths["final"].exists():

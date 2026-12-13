@@ -675,7 +675,8 @@ EVENT_SCORE_SUBSTEPS = ("freeze", "score")
 def run_event_scores_step(*, stage_id: str, scope_id: str, slot: str, substep: str, manifest: Mapping,
                           scoring_procedure: Mapping, dev_freeze_dir, dev_freeze_sha256: str,
                           ack_counts_sha256: Optional[str] = None, workers: int = 1,
-                          series_reader: Optional[Callable] = None) -> dict:
+                          series_reader: Optional[Callable] = None, lift_share_acceptance_path=None,
+                          lift_share_acceptance_sha256: Optional[str] = None) -> dict:
     """The event scores of one slot of a finalised opening (decision draft D7,
     D22; Omri 2026-12-08, sealed event-score choices 1-6), as two sub-steps
     (build plan BUILD_PLAN_sealed_entry.md, interface point B):
@@ -694,7 +695,10 @@ def run_event_scores_step(*, stage_id: str, scope_id: str, slot: str, substep: s
     final folder for this slot. ``series_reader``: the reader of the finalised
     opening's result files; ``None`` is the reviewed reader in the
     finalised-opening read mode (interface point A, option (i), Omri
-    2026-12-13); another reader is for tests only."""
+    2026-12-13); another reader is for tests only.
+    ``lift_share_acceptance_path`` / ``_sha256`` (freeze only): Omri's
+    acceptance record of the slot's own threshold table's q2-lifted share
+    above 3 % (rule A4, ``sealed_event_scores.lift_share_acceptance``)."""
     if slot not in scope_slots(scope_id):
         raise SealedOpeningRunnerError(f"slot {slot!r} does not belong to scope {scope_id!r} "
                                        f"(its slots: {scope_slots(scope_id)})")
@@ -717,5 +721,8 @@ def run_event_scores_step(*, stage_id: str, scope_id: str, slot: str, substep: s
         if ack_counts_sha256 is not None:
             raise SealedOpeningRunnerError("the freeze sub-step takes no acknowledgement; it is given to the score "
                                            "sub-step after the counts were seen")
-        return se.freeze_slot(**common, workers=workers)
+        return se.freeze_slot(**common, workers=workers, lift_share_acceptance_path=lift_share_acceptance_path,
+                              lift_share_acceptance_sha256=lift_share_acceptance_sha256)
+    if lift_share_acceptance_path is not None or lift_share_acceptance_sha256 is not None:
+        raise SealedOpeningRunnerError("the lift-share acceptance record is given to the freeze sub-step only")
     return se.score_slot(**common, ack_counts_sha256=ack_counts_sha256, series_reader=series_reader)

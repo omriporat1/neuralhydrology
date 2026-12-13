@@ -461,6 +461,79 @@ def test_holdout_table_may_differ_and_then_gets_no_lift_share_acceptance(tmp_pat
     assert kw["thresholds_sha256"] == sha256_path(o.table) and kw["accept_lift_share"] is None
 
 
+def _acceptance(o, slot="holdout_rotation_year", **change):
+    rec = {"format": se.LIFT_SHARE_ACCEPTANCE_FORMAT, "scope_id": w.EVALUATION_SLOTS[slot]["scope_id"],
+           "thresholds_table_sha256": sha256_path(o.table), "observed_share": 0.041,
+           "omri_words": "fake: I accept 4.1 %", "date": "2026-12-20", **change}
+    p = _dump(o.root.parent / "lift_share_acceptance.json", {k: v for k, v in rec.items() if v is not None})
+    return p, sha256_path(p)
+
+
+def test_a_lift_share_acceptance_record_lets_a_holdout_table_go_on_and_is_recorded(tmp_path, monkeypatch):
+    """Rule A4 (Omri 2026-12-13): the record's share is passed as the accepted share, and the record is kept
+    in the freeze manifest's slot entry and in the closing record."""
+    o = _build(tmp_path, monkeypatch, slot="holdout_rotation_year", dev_table_same=False)
+    got = _fake_event_code(monkeypatch)
+    path, sha = _acceptance(o)
+    ack = se.freeze_slot(**o.args, lift_share_acceptance_path=path, lift_share_acceptance_sha256=sha)["counts_sha256"]
+    kw = got["freeze"][0]
+    want = {"sha256": sha, "observed_share": 0.041, "omri_words": "fake: I accept 4.1 %", "date": "2026-12-20"}
+    assert kw["accept_lift_share"] == 0.041
+    assert kw["slot"]["record"][se.LIFT_SHARE_ACCEPTANCE_KEY] == want
+    m = json.loads((o.paths["frozen"] / ev.FROZEN_MANIFEST).read_text(encoding="utf-8"))
+    assert m["slot"][se.LIFT_SHARE_ACCEPTANCE_KEY] == want
+    r = _score(o, ack)
+    rec = json.loads((r["final"] / w.EVENT_SCORES_RECORD_NAME).read_text(encoding="utf-8"))
+    assert rec[se.LIFT_SHARE_ACCEPTANCE_KEY] == want
+    # the score job does not take the record again: it reads it from the freeze
+    assert all(se.LIFT_SHARE_ACCEPTANCE_KEY not in c["slot"]["record"] for c in got["score_cycle"])
+
+
+def test_without_an_acceptance_record_the_slot_records_none(tmp_path, monkeypatch):
+    o = _build(tmp_path, monkeypatch, slot="holdout_rotation_year", dev_table_same=False)
+    got = _fake_event_code(monkeypatch)
+    ack = se.freeze_slot(**o.args)["counts_sha256"]
+    assert got["freeze"][0]["slot"]["record"][se.LIFT_SHARE_ACCEPTANCE_KEY] is None
+    rec = json.loads((_score(o, ack)["final"] / w.EVENT_SCORES_RECORD_NAME).read_text(encoding="utf-8"))
+    assert rec[se.LIFT_SHARE_ACCEPTANCE_KEY] is None
+
+
+@pytest.mark.parametrize("change, match", [
+    ({"sha": "0" * 64}, "sha256 differs"),
+    ({"sha": None}, "go together"),
+    ({"path": None}, "go together"),
+    ({"format": "other"}, "needs format"),
+    ({"observed_share": 0.0}, "needs format"),
+    ({"observed_share": 1.5}, "needs format"),
+    ({"observed_share": True}, "needs format"),
+    ({"observed_share": "0.04"}, "needs format"),
+    ({"omri_words": " "}, "needs format"),
+    ({"omri_words": None}, "needs format"),
+    ({"date": None}, "needs format"),
+    ({"scope_id": "other_scope"}, "not this slot's"),
+    ({"thresholds_table_sha256": "0" * 64}, "not this slot's"),
+])
+def test_a_bad_lift_share_acceptance_record_refuses_before_anything_is_frozen(tmp_path, monkeypatch, change, match):
+    o = _build(tmp_path, monkeypatch, slot="holdout_rotation_year", dev_table_same=False)
+    got = _fake_event_code(monkeypatch)
+    change = dict(change)
+    over = {k: change.pop(k) for k in ("sha", "path") if k in change}
+    path, sha = _acceptance(o, **change)
+    path, sha = over.get("path", path), over.get("sha", sha)
+    with pytest.raises(se.SealedEventScoresError, match=match):
+        se.freeze_slot(**o.args, lift_share_acceptance_path=path, lift_share_acceptance_sha256=sha)
+    assert got["freeze"] == [] and not o.paths["temp"].exists()
+
+
+def test_the_development_table_takes_no_lift_share_acceptance_record(tmp_path, monkeypatch):
+    o = _build(tmp_path, monkeypatch)
+    got = _fake_event_code(monkeypatch)
+    path, sha = _acceptance(o, slot="dev_wy2026")
+    with pytest.raises(se.SealedEventScoresError, match="table other than the development freeze's"):
+        se.freeze_slot(**o.args, lift_share_acceptance_path=path, lift_share_acceptance_sha256=sha)
+    assert got["freeze"] == []
+
+
 def test_a_threshold_record_for_another_population_refuses(tmp_path, monkeypatch):
     o = _build(tmp_path, monkeypatch)
     t = json.loads(o.trec.read_text(encoding="utf-8"))
