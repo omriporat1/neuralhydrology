@@ -58,7 +58,9 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
+import socket
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
@@ -80,6 +82,8 @@ SCORES_DIR = "scores"
 COMPARE_DIR = "compare"
 FAILED_SUFFIX = ".failed_attempt"
 FAILED_RECORD_NAME = "FAILED_ATTEMPT.json"
+#: The freeze job's lock, ``<slot folder>.freeze.lock`` beside the slot's folders (one freeze job per slot).
+FREEZE_LOCK_SUFFIX = ".freeze.lock"
 
 #: Open point C (build plan, section 3.4), decided by Omri on 2026-12-13: the attributes whose bin edges a
 #: sealed slot takes from the development freeze (pinned by its manifest sha256). Flashiness stays off.
@@ -112,7 +116,8 @@ def slot_paths(stage_id: str, slot: str) -> dict[str, Path]:
     final = w.event_scores_slot_dir(stage_id, slot)
     temp = final.parent / f"{final.name}{w.EVENT_SCORES_TEMP_SUFFIX}"
     return {"final": final, "temp": temp, "frozen": temp / FROZEN_DIR, "scores": temp / SCORES_DIR,
-            "compare": temp / SCORES_DIR / COMPARE_DIR}
+            "compare": temp / SCORES_DIR / COMPARE_DIR,
+            "freeze_lock": final.parent / f"{final.name}{FREEZE_LOCK_SUFFIX}"}
 
 
 def _utc_now() -> str:
@@ -130,6 +135,44 @@ def _set_aside(folder: Path, *, reason: str, job: str) -> Path:
                             {"set_aside_from": folder.name, "reason": reason, "job": job,
                              "set_aside_at_utc": _utc_now()}, "failure record")
     return dst
+
+
+def _take_freeze_lock(lock: Path, slot: str) -> str:
+    """Create the slot's freeze lock (exclusive create) or refuse: a second freeze job on the same slot would
+    set the running job's temporary folder aside as a crashed attempt. Returns the text written into it."""
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    holder = json.dumps({"host": socket.gethostname(), "pid": os.getpid(),
+                         "slurm_job_id": os.environ.get("SLURM_JOB_ID"), "taken_at_utc": _utc_now()},
+                        sort_keys=True)
+    try:
+        fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    except FileExistsError:
+        try:
+            held = lock.read_text(encoding="utf-8").strip() or "empty"
+        except OSError as exc:
+            held = f"unreadable: {exc}"
+        raise SealedEventScoresError(
+            f"slot {slot}: another freeze job holds the lock {lock} ({held}). If no freeze job for this slot is "
+            "still running (check squeue, or the host and pid named in the lock), that job was killed before it "
+            f"could clear the lock: delete {lock} by hand and run the freeze again; the retry sets the killed "
+            "attempt's folder aside.") from None
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(holder + "\n")
+    except BaseException:
+        lock.unlink(missing_ok=True)
+        raise
+    return holder
+
+
+def _release_freeze_lock(lock: Path, holder: str) -> None:
+    """Remove the lock if it is still this job's (it may have been cleared by hand and taken by another job).
+    A lock that cannot be removed stays, and the next freeze names it with the way to clear it."""
+    try:
+        if lock.read_text(encoding="utf-8").strip() == holder:
+            lock.unlink()
+    except OSError:
+        pass
 
 
 # ----------------------------------------------------------------------------- the opening's checks
@@ -412,6 +455,14 @@ def freeze_slot(*, stage_id: str, slot: str, manifest: Mapping, scoring_procedur
     ``lift_share_acceptance_path`` / ``_sha256``: Omri's acceptance record of the slot's own threshold table's
     q2-lifted share above 3 % (rule A4; :func:`lift_share_acceptance`). Without it such a table stops the freeze.
 
+    One freeze job per slot: the job holds ``<slot folder>.freeze.lock`` (beside the slot's folders) from just
+    before it looks at the temporary folder until it ends, and a second freeze job on the same slot refuses
+    while the lock is there. The lock is removed when the job ends, also when it fails with an error, so a
+    retry after an ordinary crash is not blocked and sets the crashed attempt's folder aside as before. Only a
+    job killed outright (out of time, node loss) leaves the lock behind; the refusal then names the lock's
+    holder (host, pid, Slurm job id) and says how to clear it: confirm that no freeze job for the slot is still
+    running, delete the lock file by hand and run the freeze again.
+
     Returns the frozen manifest's sha256 and the counts file's sha256 (the acknowledgement Omri gives to
     job 2 after seeing the counts)."""
     _check_slot(slot)
@@ -421,6 +472,17 @@ def freeze_slot(*, stage_id: str, slot: str, manifest: Mapping, scoring_procedur
     acceptance = lift_share_acceptance(lift_share_acceptance_path, lift_share_acceptance_sha256, scope_id=p["scope"],
                                        thresholds=p["thresholds"], dev=p["dev"])
     paths = p["op"]["paths"]
+    lock = paths["freeze_lock"]
+    holder = _take_freeze_lock(lock, slot)
+    try:
+        return _freeze_locked(slot, p, paths, acceptance, edges, workers)
+    finally:
+        _release_freeze_lock(lock, holder)
+
+
+def _freeze_locked(slot: str, p: Mapping[str, Any], paths: Mapping[str, Path], acceptance, edges,
+                   workers: int) -> dict[str, Any]:
+    """The part of the freeze job that runs under the slot's freeze lock."""
     set_aside = None
     if paths["temp"].exists():
         if paths["scores"].exists():

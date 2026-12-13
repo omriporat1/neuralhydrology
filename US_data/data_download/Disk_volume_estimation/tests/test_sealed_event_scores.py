@@ -9,6 +9,7 @@ tests/test_wy_rotation_event_scores.py on the fixture world.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -623,8 +624,10 @@ def test_a_crashed_freeze_is_set_aside_with_a_failure_record_and_frozen_again(tm
     with pytest.raises(RuntimeError, match="simulated crash"):
         se.freeze_slot(**o.args)
     assert o.paths["temp"].exists() and not (o.paths["frozen"] / ev.FROZEN_MANIFEST).exists()
+    assert not o.paths["freeze_lock"].exists()  # the crash left no lock: the honest retry is not blocked
     _fake_event_code(monkeypatch)
     r = se.freeze_slot(**o.args)
+    assert not o.paths["freeze_lock"].exists()
     aside = Path(r["set_aside"])
     assert aside.name == f"{o.paths['temp'].name}{se.FAILED_SUFFIX}01"
     rec = json.loads((aside / se.FAILED_RECORD_NAME).read_text(encoding="utf-8"))
@@ -637,6 +640,68 @@ def test_freeze_refuses_when_scores_were_started(tmp_path, monkeypatch):
     (o.paths["scores"]).mkdir(parents=True)
     with pytest.raises(se.SealedEventScoresError, match="holds scores"):
         se.freeze_slot(**o.args)
+    assert not o.paths["freeze_lock"].exists()  # a refusal under the lock clears it too
+
+
+def test_the_freeze_lock_sits_beside_the_slot_folders():
+    p = se.slot_paths(STAGE, "dev_wy2026")
+    assert p["freeze_lock"].parent == p["final"].parent == p["temp"].parent
+    assert p["freeze_lock"].name == p["final"].name + se.FREEZE_LOCK_SUFFIX
+
+
+def test_a_second_freeze_job_refuses_while_the_first_runs(tmp_path, monkeypatch):
+    o = _build(tmp_path, monkeypatch)
+    got = _fake_event_code(monkeypatch)
+    first_freeze = ev.freeze
+    refusals = []
+
+    def freeze_with_a_second_job_starting(**kw):
+        # the second job starts while the first is writing its frozen folder
+        with pytest.raises(se.SealedEventScoresError, match="another freeze job holds the lock") as e:
+            se.freeze_slot(**o.args)
+        refusals.append(str(e.value))
+        assert Path(kw["out_dir"]).is_dir()  # the running job's folder was not set aside
+        return first_freeze(**kw)
+
+    monkeypatch.setattr(ev, "freeze", freeze_with_a_second_job_starting)
+    r = se.freeze_slot(**o.args)
+    assert len(got["freeze"]) == 1 and len(refusals) == 1
+    assert r["set_aside"] is None and (o.paths["frozen"] / ev.FROZEN_MANIFEST).is_file()
+    assert not any(q.name.startswith(o.paths["temp"].name + se.FAILED_SUFFIX) for q in o.paths["temp"].parent.iterdir())
+    held = json.loads(refusals[0].split("(", 1)[1].split(")", 1)[0])
+    assert held["pid"] == os.getpid() and set(held) == {"host", "pid", "slurm_job_id", "taken_at_utc"}
+    assert not o.paths["freeze_lock"].exists()
+
+
+def test_a_lock_left_by_a_killed_job_refuses_and_says_how_to_clear_it(tmp_path, monkeypatch):
+    o = _build(tmp_path, monkeypatch)
+    got = _fake_event_code(monkeypatch)
+    o.paths["frozen"].mkdir(parents=True)  # the killed job's half-made folder
+    lock = o.paths["freeze_lock"]
+    lock.write_text('{"host": "node7", "pid": 4242, "slurm_job_id": "123"}\n', encoding="utf-8")
+    with pytest.raises(se.SealedEventScoresError) as e:
+        se.freeze_slot(**o.args)
+    msg = str(e.value)
+    assert "node7" in msg and "4242" in msg and "squeue" in msg and f"delete {lock}" in msg
+    assert got["freeze"] == [] and lock.is_file() and o.paths["temp"].is_dir()
+    assert not any(q.name.startswith(o.paths["temp"].name + se.FAILED_SUFFIX) for q in o.paths["temp"].parent.iterdir())
+    lock.unlink()  # the documented clearing, after confirming no freeze job runs
+    r = se.freeze_slot(**o.args)
+    assert Path(r["set_aside"]).name == f"{o.paths['temp'].name}{se.FAILED_SUFFIX}01"
+    assert (o.paths["frozen"] / ev.FROZEN_MANIFEST).is_file() and not lock.exists()
+
+
+def test_a_job_does_not_remove_a_lock_that_is_no_longer_its_own(tmp_path):
+    lock = tmp_path / "slot.freeze.lock"
+    holder = se._take_freeze_lock(lock, "dev_wy2026")
+    lock.unlink()
+    lock.write_text('{"pid": 1}\n', encoding="utf-8")  # cleared by hand and taken by another job
+    se._release_freeze_lock(lock, holder)
+    assert lock.read_text(encoding="utf-8") == '{"pid": 1}\n'
+    lock.unlink()
+    holder = se._take_freeze_lock(lock, "dev_wy2026")
+    se._release_freeze_lock(lock, holder)
+    assert not lock.exists()
 
 
 # ----------------------------------------------------------------------------- job 2: score, compare, move
