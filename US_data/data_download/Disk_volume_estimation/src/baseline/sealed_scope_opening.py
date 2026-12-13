@@ -160,6 +160,9 @@ MIN_SCORING_FILES = (
     "src/baseline/wy_rotation_assessment.py",                   # imported by the event scores (review 2026-12-13, F2)
     "src/baseline/compact_selection.py",                        # imported by the event scores (review 2026-12-13, F2)
 )
+# Kept on purpose (Omri 2026-12-13, round 2 item 5): the sealed score path reads each run's sealing through
+# nh_raw_space_evaluation._opening_sealing (a private helper of a frozen file above), not through a copy in the
+# entry. It stays that way: nh_raw_space_evaluation.py is in this list, so the helper is frozen with the scores.
 SCORING_PROCEDURE_KEYS = ("procedure_id", "stage_id", "scoring_commit", "scoring_files", "threshold_method",
                           "threshold_method_sha256", "metric_spec", "event_rule", "comparisons", "presentation")
 # What every opening of one stage must share; a difference needs a logged decision.
