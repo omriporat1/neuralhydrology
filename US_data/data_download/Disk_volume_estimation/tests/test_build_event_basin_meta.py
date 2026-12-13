@@ -144,3 +144,37 @@ def test_refuses_a_list_holding_a_holdout_basin_even_if_the_contract_agrees(tmp_
     monkeypatch.setattr(wy, "verify_basin_population", lambda c, root: list(IDS))
     with pytest.raises(SystemExit, match=r"holdout / sealed basins: \['05050505'\]"):
         _build(tmp_path, attrs, static, dev, split_contract=contract, project_root=tmp_path)
+
+
+def _contract_fixture(tmp_path, monkeypatch):
+    attrs, static, dev = _inputs(tmp_path)
+    cfg = tmp_path / "config" / "stage1_baseline_splits_v001"
+    cfg.mkdir(parents=True)
+    contract = tmp_path / "contract.json"
+    contract.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(wy, "load_split_contract", lambda p: {})
+    monkeypatch.setattr(wy, "verify_basin_population", lambda c, root: list(IDS))
+    return attrs, static, dev, cfg, contract
+
+
+def test_time_slice_lists_equal_to_the_development_list_do_not_stop_the_build(tmp_path, monkeypatch):
+    """temporal_test.txt / validation.txt hold the development basins by design (time slices, not basin holdouts)."""
+    attrs, static, dev, cfg, contract = _contract_fixture(tmp_path, monkeypatch)
+    for name in ("temporal_test.txt", "validation.txt"):
+        (cfg / name).write_text("\n".join(IDS) + "\n", encoding="utf-8")
+    m = _build(tmp_path, attrs, static, dev, split_contract=contract, project_root=tmp_path)
+    assert m["development_list_checked_against_contract"]
+
+
+@pytest.mark.parametrize("name", list(bm.HOLDOUT_LISTS))
+def test_every_basin_holdout_list_overlapping_the_development_list_still_stops(tmp_path, monkeypatch, name):
+    attrs, static, dev, cfg, contract = _contract_fixture(tmp_path, monkeypatch)
+    (cfg / "temporal_test.txt").write_text("\n".join(IDS) + "\n", encoding="utf-8")
+    (cfg / name).write_text("07070707\n", encoding="utf-8")
+    with pytest.raises(SystemExit, match=r"holdout / sealed basins: \['07070707'\]"):
+        _build(tmp_path, attrs, static, dev, split_contract=contract, project_root=tmp_path)
+
+
+def test_holdout_lists_exclude_the_development_time_slices():
+    assert set(bm.HOLDOUT_LISTS) == {"spatial_holdout_nonca.txt", "california_all.txt", "california_holdout.txt",
+                                     "california_finetune_train.txt"}

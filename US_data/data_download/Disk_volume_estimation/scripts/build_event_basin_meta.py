@@ -38,7 +38,9 @@ def _sha(path: Path) -> str:
 
 
 EXPECTED_COUNT = 2307
-HOLDOUT_LISTS = ("spatial_holdout_nonca.txt", "temporal_test.txt", "california_all.txt", "california_holdout.txt",
+# Basin holdouts only. temporal_test.txt and validation.txt are time slices of the development basins (they hold the
+# same 2,307 basins by design), so they are not basin holdouts and must not be listed here.
+HOLDOUT_LISTS = ("spatial_holdout_nonca.txt", "california_all.txt", "california_holdout.txt",
                  "california_finetune_train.txt")
 
 
