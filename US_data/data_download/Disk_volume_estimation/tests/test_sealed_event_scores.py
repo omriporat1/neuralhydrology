@@ -104,6 +104,14 @@ def _build(tmp_path: Path, monkeypatch, slot: str = "dev_wy2026", *, dev_table_s
                "package_files": {PKG: {"manifest_sha256": "k" * 64, "files": files,
                                        "package_level_files": {"masks/gap_timestamps.json": sha256_path(gap)}}},
                "slot_packages": {s: PKG for s, v in w.EVALUATION_SLOTS.items() if v["scope_id"] == scope}}
+    ho_table = None
+    if scope == w.HOLDOUT_SCOPE_ID:  # the pinned held-out basin information table and the claim's coverage record
+        ho_table = _holdout_table(tmp_path / "holdout_basin_info.csv")
+        sha = sha256_path(ho_table)
+        receipt["holdout_attribute_coverage"] = {
+            "area": {"path": ho_table.as_posix(), "sha256": sha, "column": se.HOLDOUT_AREA_COLUMN},
+            "slope": {"path": ho_table.as_posix(), "sha256": sha, "column": se.HOLDOUT_SLOPE_COLUMN},
+            "n_basins": len(POP), "missing": {"area": [], "slope": []}, "gap_list_sha256": None}
     receipt_path = _dump(root / sealed.RECEIPT_NAME, receipt)
     table = _bytes(root / sealed.THRESHOLDS_TABLE_NAME, b"STAID,q2\n01000001,1.0\n")
     trec = _dump(root / sealed.THRESHOLDS_NAME, {
@@ -144,8 +152,17 @@ def _build(tmp_path: Path, monkeypatch, slot: str = "dev_wy2026", *, dev_table_s
     args = {"stage_id": STAGE, "slot": slot, "manifest": manifest,
             "scoring_procedure": {"fake": True, "event_rule": {sealed.DEV_FREEZE_PIN_KEY: dev_sha}},
             "dev_freeze_dir": dev_dir, "dev_freeze_sha256": dev_sha}
+    fargs = args if ho_table is None else {**args, "holdout_table_path": ho_table,
+                                           "holdout_table_sha256": sha256_path(ho_table)}
     return SimpleNamespace(root=root, final=final, receipt=receipt_path, table=table, trec=trec, pkg=pkg,
-                           args=args, calls=calls, paths=se.slot_paths(STAGE, slot), sd=sd)
+                           args=args, fargs=fargs, ho_table=ho_table, calls=calls, paths=se.slot_paths(STAGE, slot),
+                           sd=sd)
+
+
+def _holdout_table(path: Path, rows=None) -> Path:
+    """A fake held-out basin information table: the freeze's basin columns plus the slope, one row per basin."""
+    rows = rows if rows is not None else [f"{b},{10.0 + i},02,0.1,{1.5 + i}" for i, b in enumerate(POP)]
+    return _bytes(path, ("STAID,DRAIN_SQKM,HUC02,frac_snow,SLOPE_PCT\n" + "\n".join(rows) + "\n").encode())
 
 
 def _fake_event_code(monkeypatch, *, fail_freeze=False, fail_score_cycle=None):
@@ -198,7 +215,7 @@ def _forbid_reads(monkeypatch):
 
 
 def _freeze(o, monkeypatch, **kw):
-    return se.freeze_slot(**o.args, **kw)
+    return se.freeze_slot(**o.fargs, **kw)
 
 
 def _score(o, ack, **kw):
@@ -227,7 +244,7 @@ def test_verify_is_the_first_call_and_its_refusal_stops_everything(tmp_path, mon
 
     monkeypatch.setattr(sealed, "verify_scope_for_scoring", refuse)
     with pytest.raises(sealed.SealedScopeOpeningError, match="scoring files differ"):
-        se.freeze_slot(**o.args)
+        se.freeze_slot(**o.fargs)
     with pytest.raises(sealed.SealedScopeOpeningError, match="scoring files differ"):
         _score(o, "a" * 64)
     assert not o.paths["temp"].exists() and not o.paths["final"].exists()
@@ -247,7 +264,7 @@ def test_the_real_verify_refuses_an_unclaimed_scope(tmp_path, monkeypatch):
 def test_entry_points_are_named_in_the_scoring_record(tmp_path, monkeypatch):
     o = _build(tmp_path, monkeypatch)
     _fake_event_code(monkeypatch)
-    r = se.freeze_slot(**o.args)
+    r = se.freeze_slot(**o.fargs)
     _score(o, r["counts_sha256"])
     assert o.calls == [("verify", se.ENTRY_FREEZE), ("verify", se.ENTRY_SCORE)]
 
@@ -257,7 +274,7 @@ def test_point_a_the_default_reader_runs_inside_the_finalised_opening_read_mode(
     # check_opening_run_folder grants only for this job's scoring record; off again after the job
     o = _build(tmp_path, monkeypatch)
     got = _fake_event_code(monkeypatch)
-    ack = se.freeze_slot(**o.args)["counts_sha256"]
+    ack = se.freeze_slot(**o.fargs)["counts_sha256"]
     assert nre._FINALISED_READ_GRANT.get() is None  # the freeze reads no prediction
     seen = []
     fake_score_cycle = ev.score_cycle
@@ -278,7 +295,7 @@ def test_point_a_the_default_reader_runs_inside_the_finalised_opening_read_mode(
 def test_point_a_the_read_mode_ends_when_a_cycle_crashes(tmp_path, monkeypatch):
     o = _build(tmp_path, monkeypatch)
     _fake_event_code(monkeypatch, fail_score_cycle=se.CYCLES[0])
-    ack = se.freeze_slot(**o.args)["counts_sha256"]
+    ack = se.freeze_slot(**o.fargs)["counts_sha256"]
     with pytest.raises(RuntimeError, match="simulated crash in score_cycle"):
         se.score_slot(**o.args, ack_counts_sha256=ack)
     assert nre._FINALISED_READ_GRANT.get() is None
@@ -341,7 +358,7 @@ def test_opening_state_refusals_come_before_any_read_of_the_opening(tmp_path, mo
     monkeypatch.setattr(nre, "read_run_rotation_sealing", lambda *a, **k: pytest.fail("a sealing was read"))
     monkeypatch.setattr(ev, "load_frozen", lambda *a, **k: pytest.fail("a freeze was read"))
     with pytest.raises(se.SealedEventScoresError, match=match):
-        se.freeze_slot(**o.args)
+        se.freeze_slot(**o.fargs)
     with pytest.raises(se.SealedEventScoresError, match=match):
         _score(o, "a" * 64)
     assert got["freeze"] == [] and got["score_cycle"] == []
@@ -362,7 +379,7 @@ def test_an_opening_file_that_differs_from_the_outputs_manifest_refuses_before_i
     monkeypatch.setattr(hs, "read_run_config", lambda *a, **k: pytest.fail("a run config was read"))
     monkeypatch.setattr(nre, "read_run_rotation_sealing", lambda *a, **k: pytest.fail("a sealing was read"))
     with pytest.raises(se.SealedEventScoresError, match="differs from the outputs manifest"):
-        se.freeze_slot(**o.args)
+        se.freeze_slot(**o.fargs)
     assert got["freeze"] == [] and not o.paths["temp"].exists()
 
 
@@ -371,7 +388,7 @@ def test_an_outputs_manifest_for_another_receipt_refuses(tmp_path, monkeypatch):
     om = json.loads((o.final / sealed.OUTPUTS_MANIFEST_NAME).read_text(encoding="utf-8"))
     _dump(o.final / sealed.OUTPUTS_MANIFEST_NAME, {**om, "receipt_sha256": "0" * 64})
     with pytest.raises(se.SealedEventScoresError, match="outputs manifest does not name"):
-        se.freeze_slot(**o.args)
+        se.freeze_slot(**o.fargs)
 
 
 # ----------------------------------------------------------------------------- population, sealing, package
@@ -393,7 +410,7 @@ def test_a_population_other_than_the_receipts_refuses(tmp_path, monkeypatch):
     got = _fake_event_code(monkeypatch)
     _rewrite_summaries(o, lambda k, s: s.update(population_basin_ids=POP[:2]))
     with pytest.raises(se.SealedEventScoresError, match="not the receipt's"):
-        se.freeze_slot(**o.args)
+        se.freeze_slot(**o.fargs)
     assert got["freeze"] == []
 
 
@@ -401,7 +418,7 @@ def test_populations_that_differ_across_cycles_refuse(tmp_path, monkeypatch):
     o = _build(tmp_path, monkeypatch)
     _rewrite_summaries(o, lambda k, s: s.update(population_basin_ids=POP[:2]) if k == 4 else None)
     with pytest.raises(se.SealedEventScoresError, match="different populations"):
-        se.freeze_slot(**o.args)
+        se.freeze_slot(**o.fargs)
 
 
 def test_a_sealing_of_another_slot_refuses(tmp_path, monkeypatch):
@@ -415,14 +432,14 @@ def test_a_sealing_of_another_slot_refuses(tmp_path, monkeypatch):
 
     monkeypatch.setattr(nre, "read_run_rotation_sealing", other)
     with pytest.raises(se.SealedEventScoresError, match="not an opening-mode run of slot"):
-        se.freeze_slot(**o.args)
+        se.freeze_slot(**o.fargs)
 
 
 def test_a_sealing_other_than_the_hour_scores_refuses(tmp_path, monkeypatch):
     o = _build(tmp_path, monkeypatch)
     _rewrite_summaries(o, lambda k, s: s["sealing"].update(lead_hours=2) if k == 3 else None)
     with pytest.raises(se.SealedEventScoresError, match="sealings differ"):
-        se.freeze_slot(**o.args)
+        se.freeze_slot(**o.fargs)
 
 
 def test_a_run_data_dir_other_than_the_receipt_package_refuses(tmp_path, monkeypatch):
@@ -430,7 +447,7 @@ def test_a_run_data_dir_other_than_the_receipt_package_refuses(tmp_path, monkeyp
     _fake_event_code(monkeypatch)
     monkeypatch.setattr(hs, "read_run_config", lambda d: {"data_dir": str(tmp_path / "elsewhere")})
     with pytest.raises(se.SealedEventScoresError, match="is not the receipt's package"):
-        se.freeze_slot(**o.args)
+        se.freeze_slot(**o.fargs)
 
 
 # ----------------------------------------------------------------------------- development freeze, thresholds
@@ -481,14 +498,14 @@ def test_dev_wy2026_table_other_than_the_development_freeze_refuses(tmp_path, mo
     o = _build(tmp_path, monkeypatch, dev_table_same=False)
     got = _fake_event_code(monkeypatch)
     with pytest.raises(se.SealedEventScoresError, match="is not the WY2021-25 freeze's"):
-        se.freeze_slot(**o.args)
+        se.freeze_slot(**o.fargs)
     assert got["freeze"] == []
 
 
 def test_holdout_table_may_differ_and_then_gets_no_lift_share_acceptance(tmp_path, monkeypatch):
     o = _build(tmp_path, monkeypatch, slot="holdout_rotation_year", dev_table_same=False)
     got = _fake_event_code(monkeypatch)
-    se.freeze_slot(**o.args)
+    se.freeze_slot(**o.fargs)
     kw = got["freeze"][0]
     assert kw["thresholds_sha256"] == sha256_path(o.table) and kw["accept_lift_share"] is None
 
@@ -507,7 +524,7 @@ def test_a_lift_share_acceptance_record_lets_a_holdout_table_go_on_and_is_record
     o = _build(tmp_path, monkeypatch, slot="holdout_rotation_year", dev_table_same=False)
     got = _fake_event_code(monkeypatch)
     path, sha = _acceptance(o)
-    ack = se.freeze_slot(**o.args, lift_share_acceptance_path=path, lift_share_acceptance_sha256=sha)["counts_sha256"]
+    ack = se.freeze_slot(**o.fargs, lift_share_acceptance_path=path, lift_share_acceptance_sha256=sha)["counts_sha256"]
     kw = got["freeze"][0]
     want = {"sha256": sha, "observed_share": 0.041, "omri_words": "fake: I accept 4.1 %", "date": "2026-12-20"}
     assert kw["accept_lift_share"] == 0.041
@@ -524,7 +541,7 @@ def test_a_lift_share_acceptance_record_lets_a_holdout_table_go_on_and_is_record
 def test_without_an_acceptance_record_the_slot_records_none(tmp_path, monkeypatch):
     o = _build(tmp_path, monkeypatch, slot="holdout_rotation_year", dev_table_same=False)
     got = _fake_event_code(monkeypatch)
-    ack = se.freeze_slot(**o.args)["counts_sha256"]
+    ack = se.freeze_slot(**o.fargs)["counts_sha256"]
     assert got["freeze"][0]["slot"]["record"][se.LIFT_SHARE_ACCEPTANCE_KEY] is None
     rec = json.loads((_score(o, ack)["final"] / w.EVENT_SCORES_RECORD_NAME).read_text(encoding="utf-8"))
     assert rec[se.LIFT_SHARE_ACCEPTANCE_KEY] is None
@@ -553,7 +570,7 @@ def test_a_bad_lift_share_acceptance_record_refuses_before_anything_is_frozen(tm
     path, sha = _acceptance(o, **change)
     path, sha = over.get("path", path), over.get("sha", sha)
     with pytest.raises(se.SealedEventScoresError, match=match):
-        se.freeze_slot(**o.args, lift_share_acceptance_path=path, lift_share_acceptance_sha256=sha)
+        se.freeze_slot(**o.fargs, lift_share_acceptance_path=path, lift_share_acceptance_sha256=sha)
     assert got["freeze"] == [] and not o.paths["temp"].exists()
 
 
@@ -562,7 +579,7 @@ def test_the_development_table_takes_no_lift_share_acceptance_record(tmp_path, m
     got = _fake_event_code(monkeypatch)
     path, sha = _acceptance(o, slot="dev_wy2026")
     with pytest.raises(se.SealedEventScoresError, match="table other than the development freeze's"):
-        se.freeze_slot(**o.args, lift_share_acceptance_path=path, lift_share_acceptance_sha256=sha)
+        se.freeze_slot(**o.fargs, lift_share_acceptance_path=path, lift_share_acceptance_sha256=sha)
     assert got["freeze"] == []
 
 
@@ -576,7 +593,7 @@ def test_a_threshold_record_for_another_population_refuses(tmp_path, monkeypatch
     om = json.loads((o.final / sealed.OUTPUTS_MANIFEST_NAME).read_text(encoding="utf-8"))
     _dump(o.final / sealed.OUTPUTS_MANIFEST_NAME, {**om, "thresholds_sha256": sha256_path(o.trec)})
     with pytest.raises(se.SealedEventScoresError, match="threshold record's population"):
-        se.freeze_slot(**o.args)
+        se.freeze_slot(**o.fargs)
 
 
 # ----------------------------------------------------------------------------- job 1: the freeze
@@ -584,7 +601,7 @@ def test_a_threshold_record_for_another_population_refuses(tmp_path, monkeypatch
 def test_freeze_passes_the_slot_inputs_and_writes_only_the_temporary_folder(tmp_path, monkeypatch):
     o = _build(tmp_path, monkeypatch)
     got = _fake_event_code(monkeypatch)
-    r = se.freeze_slot(**o.args)
+    r = se.freeze_slot(**o.fargs)
     kw = got["freeze"][0]
     assert Path(kw["out_dir"]) == o.paths["frozen"] and not o.paths["final"].exists()
     assert kw["floor_mm_h"] == DEV_FLOOR
@@ -609,12 +626,98 @@ def test_freeze_passes_the_slot_inputs_and_writes_only_the_temporary_folder(tmp_
     assert r["counts_sha256"] == sha256_path(o.paths["frozen"] / ev.FROZEN_COUNTS_CSV)
 
 
+@pytest.mark.parametrize("slot", ["holdout_rotation_year", "holdout_wy2026"])
+def test_a_holdout_freeze_reads_the_pinned_holdout_table_for_basins_and_slope(tmp_path, monkeypatch, slot):
+    """Omri 2026-12-13 ("Separate held-out table", must-fix 2): the held-out freeze reads the one pinned
+    held-out table, the file whose sha256 the claim's coverage check recorded in the receipt."""
+    o = _build(tmp_path, monkeypatch, slot=slot)
+    got = _fake_event_code(monkeypatch)
+    se.freeze_slot(**o.fargs)
+    kw = got["freeze"][0]
+    sha = sha256_path(o.ho_table)
+    assert kw["basin_meta"] == o.ho_table and kw["basin_meta_sha256"] == sha
+    assert kw["slope_path"] == o.ho_table and kw["slope_sha256"] == sha and kw["slope_column"] == "SLOPE_PCT"
+    assert kw["flashiness_path"] is None
+
+
+def test_the_development_slot_keeps_the_development_basin_files(tmp_path, monkeypatch):
+    o = _build(tmp_path, monkeypatch)
+    got = _fake_event_code(monkeypatch)
+    se.freeze_slot(**o.fargs)
+    kw = got["freeze"][0]
+    assert kw["basin_meta"].name == "basin_meta.csv" and kw["basin_meta_sha256"] == "b" * 64
+    assert kw["slope_path"].name == "slope.csv" and kw["slope_sha256"] == "s" * 64
+
+
+def test_the_holdout_table_columns_are_the_freeze_basin_columns_and_the_slope():
+    assert se.HOLDOUT_TABLE_COLUMNS == tuple(ev.BASIN_META_COLUMNS) + (ev.DEFAULT_SLOPE_COLUMN,)
+    assert se.HOLDOUT_AREA_COLUMN == "DRAIN_SQKM" and se.HOLDOUT_SLOPE_COLUMN == ev.DEFAULT_SLOPE_COLUMN == "SLOPE_PCT"
+
+
+@pytest.mark.parametrize("case, match", [
+    ("no table", "needs the pinned held-out basin information table"),
+    ("no sha", "needs the pinned held-out basin information table"),
+    ("other file", "not the one the claim's coverage check recorded"),
+    ("file changed", "sha256 differs from the pinned"),
+])
+def test_a_holdout_freeze_refuses_a_table_other_than_the_checked_one(tmp_path, monkeypatch, case, match):
+    o = _build(tmp_path, monkeypatch, slot="holdout_rotation_year")
+    got = _fake_event_code(monkeypatch)
+    args = dict(o.fargs)
+    if case == "no table":
+        args["holdout_table_path"] = None
+    elif case == "no sha":
+        args["holdout_table_sha256"] = None
+    elif case == "other file":
+        other = _holdout_table(tmp_path / "other_table.csv", rows=[f"{b},5.0,02,0.1,2.0" for b in POP])
+        args.update(holdout_table_path=other, holdout_table_sha256=sha256_path(other))
+    elif case == "file changed":
+        o.ho_table.write_bytes(o.ho_table.read_bytes() + b"\n")
+    with pytest.raises(se.SealedEventScoresError, match=match):
+        se.freeze_slot(**args)
+    assert got["freeze"] == [] and not o.paths["temp"].exists() and not o.paths["lock"].exists()
+
+
+@pytest.mark.parametrize("change, match", [
+    (lambda c: None, None),
+    (lambda c: c.clear(), "not the one the claim's coverage check recorded"),
+    (lambda c: c["slope"].update(sha256="9" * 64), "not the one the claim's coverage check recorded"),
+    (lambda c: c["area"].update(sha256="9" * 64), "not the one the claim's coverage check recorded"),
+    (lambda c: c["area"].update(column="AREA"), "not the one the claim's coverage check recorded"),
+    (lambda c: c["slope"].update(column="SLOPE"), "not the one the claim's coverage check recorded"),
+    (lambda c: c.update(slope="x"), "not the one the claim's coverage check recorded"),
+])
+def test_the_holdout_table_must_be_the_one_the_receipt_records(tmp_path, change, match):
+    table = _holdout_table(tmp_path / "t.csv")
+    sha = sha256_path(table)
+    cov = {"area": {"sha256": sha, "column": "DRAIN_SQKM"}, "slope": {"sha256": sha, "column": "SLOPE_PCT"}}
+    change(cov)
+    if match is None:
+        assert se.holdout_table("holdout_wy2026", {"holdout_attribute_coverage": cov}, table, sha.upper()) == \
+            {"path": table, "sha256": sha}
+    else:
+        with pytest.raises(se.SealedEventScoresError, match=match):
+            se.holdout_table("holdout_wy2026", {"holdout_attribute_coverage": cov}, table, sha)
+    for receipt in ({}, {"holdout_attribute_coverage": None}, {"holdout_attribute_coverage": "x"}):
+        with pytest.raises(se.SealedEventScoresError, match="no held-out attribute coverage record"):
+            se.holdout_table("holdout_rotation_year", receipt, table, sha)
+
+
+def test_the_development_slot_takes_no_holdout_table(tmp_path, monkeypatch):
+    o = _build(tmp_path, monkeypatch)
+    got = _fake_event_code(monkeypatch)
+    table = _holdout_table(tmp_path / "holdout_basin_info.csv")
+    with pytest.raises(se.SealedEventScoresError, match="applies to the held-out slots only"):
+        se.freeze_slot(**o.fargs, holdout_table_path=table, holdout_table_sha256=sha256_path(table))
+    assert got["freeze"] == [] and not o.paths["temp"].exists()
+
+
 def test_a_second_freeze_refuses_once_frozen(tmp_path, monkeypatch):
     o = _build(tmp_path, monkeypatch)
     got = _fake_event_code(monkeypatch)
-    se.freeze_slot(**o.args)
+    se.freeze_slot(**o.fargs)
     with pytest.raises(se.SealedEventScoresError, match="already frozen"):
-        se.freeze_slot(**o.args)
+        se.freeze_slot(**o.fargs)
     assert len(got["freeze"]) == 1
 
 
@@ -622,11 +725,11 @@ def test_a_crashed_freeze_is_set_aside_with_a_failure_record_and_frozen_again(tm
     o = _build(tmp_path, monkeypatch)
     _fake_event_code(monkeypatch, fail_freeze=True)
     with pytest.raises(RuntimeError, match="simulated crash"):
-        se.freeze_slot(**o.args)
+        se.freeze_slot(**o.fargs)
     assert o.paths["temp"].exists() and not (o.paths["frozen"] / ev.FROZEN_MANIFEST).exists()
     assert not o.paths["lock"].exists()  # the crash left no lock: the honest retry is not blocked
     _fake_event_code(monkeypatch)
-    r = se.freeze_slot(**o.args)
+    r = se.freeze_slot(**o.fargs)
     assert not o.paths["lock"].exists()
     aside = Path(r["set_aside"])
     assert aside.name == f"{o.paths['temp'].name}{se.FAILED_SUFFIX}01"
@@ -639,7 +742,7 @@ def test_freeze_refuses_when_scores_were_started(tmp_path, monkeypatch):
     o = _build(tmp_path, monkeypatch)
     (o.paths["scores"]).mkdir(parents=True)
     with pytest.raises(se.SealedEventScoresError, match="holds scores"):
-        se.freeze_slot(**o.args)
+        se.freeze_slot(**o.fargs)
     assert not o.paths["lock"].exists()  # a refusal under the lock clears it too
 
 
@@ -659,13 +762,13 @@ def test_a_second_freeze_job_refuses_while_the_first_runs(tmp_path, monkeypatch)
     def freeze_with_a_second_job_starting(**kw):
         # the second job starts while the first is writing its frozen folder
         with pytest.raises(se.SealedEventScoresError, match="another event-score job .* holds the lock") as e:
-            se.freeze_slot(**o.args)
+            se.freeze_slot(**o.fargs)
         refusals.append(str(e.value))
         assert Path(kw["out_dir"]).is_dir()  # the running job's folder was not set aside
         return first_freeze(**kw)
 
     monkeypatch.setattr(ev, "freeze", freeze_with_a_second_job_starting)
-    r = se.freeze_slot(**o.args)
+    r = se.freeze_slot(**o.fargs)
     assert len(got["freeze"]) == 1 and len(refusals) == 1
     assert r["set_aside"] is None and (o.paths["frozen"] / ev.FROZEN_MANIFEST).is_file()
     assert not any(q.name.startswith(o.paths["temp"].name + se.FAILED_SUFFIX) for q in o.paths["temp"].parent.iterdir())
@@ -683,14 +786,14 @@ def test_a_lock_left_by_a_killed_job_refuses_and_says_how_to_clear_it(tmp_path, 
     lock = o.paths["lock"]
     lock.write_text('{"job": "freeze", "host": "node7", "pid": 4242, "slurm_job_id": "123"}\n', encoding="utf-8")
     with pytest.raises(se.SealedEventScoresError) as e:
-        se.freeze_slot(**o.args)
+        se.freeze_slot(**o.fargs)
     msg = str(e.value)
     assert "node7" in msg and "4242" in msg and "squeue" in msg and f"delete {lock}" in msg
     assert "run the freeze again" in msg
     assert got["freeze"] == [] and lock.is_file() and o.paths["temp"].is_dir()
     assert not any(q.name.startswith(o.paths["temp"].name + se.FAILED_SUFFIX) for q in o.paths["temp"].parent.iterdir())
     lock.unlink()  # the documented clearing, after confirming no freeze job runs
-    r = se.freeze_slot(**o.args)
+    r = se.freeze_slot(**o.fargs)
     assert Path(r["set_aside"]).name == f"{o.paths['temp'].name}{se.FAILED_SUFFIX}01"
     assert (o.paths["frozen"] / ev.FROZEN_MANIFEST).is_file() and not lock.exists()
 
@@ -724,7 +827,7 @@ def test_score_refuses_without_a_freeze(tmp_path, monkeypatch):
 def test_score_refuses_a_wrong_acknowledgement(tmp_path, monkeypatch):
     o = _build(tmp_path, monkeypatch)
     got = _fake_event_code(monkeypatch)
-    se.freeze_slot(**o.args)
+    se.freeze_slot(**o.fargs)
     with pytest.raises(se.SealedEventScoresError, match="is not the frozen counts' sha256"):
         _score(o, "a" * 64)
     assert got["score_cycle"] == [] and not o.paths["scores"].exists()
@@ -733,7 +836,7 @@ def test_score_refuses_a_wrong_acknowledgement(tmp_path, monkeypatch):
 def test_score_refuses_a_frozen_floor_other_than_development(tmp_path, monkeypatch):
     o = _build(tmp_path, monkeypatch)
     _fake_event_code(monkeypatch)
-    r = se.freeze_slot(**o.args)
+    r = se.freeze_slot(**o.fargs)
     fm = o.paths["frozen"] / ev.FROZEN_MANIFEST
     m = json.loads(fm.read_text(encoding="utf-8"))
     m["constants"]["floor_mm_h"] = 0.05
@@ -746,7 +849,7 @@ def test_score_refuses_a_frozen_floor_other_than_development(tmp_path, monkeypat
 def test_score_refuses_a_freeze_made_for_other_inputs(tmp_path, monkeypatch):
     o = _build(tmp_path, monkeypatch)
     _fake_event_code(monkeypatch)
-    r = se.freeze_slot(**o.args)
+    r = se.freeze_slot(**o.fargs)
     fm = o.paths["frozen"] / ev.FROZEN_MANIFEST
     m = json.loads(fm.read_text(encoding="utf-8"))
     m["slot"]["dev_freeze_manifest_sha256"] = "0" * 64
@@ -760,7 +863,7 @@ def test_score_refuses_a_freeze_made_for_other_inputs(tmp_path, monkeypatch):
 def test_score_writes_the_slot_folder_once_with_its_closing_record(tmp_path, monkeypatch, slot):
     o = _build(tmp_path, monkeypatch, slot=slot)
     got = _fake_event_code(monkeypatch)
-    ack = se.freeze_slot(**o.args)["counts_sha256"]
+    ack = se.freeze_slot(**o.fargs)["counts_sha256"]
     r = _score(o, ack)
     assert [kw["cycle"] for kw in got["score_cycle"]] == list(se.CYCLES)
     for kw in got["score_cycle"]:
@@ -786,13 +889,13 @@ def test_score_writes_the_slot_folder_once_with_its_closing_record(tmp_path, mon
     with pytest.raises(se.SealedEventScoresError, match="already written"):
         _score(o, ack)
     with pytest.raises(se.SealedEventScoresError, match="already written"):
-        se.freeze_slot(**o.args)
+        se.freeze_slot(**o.fargs)
 
 
 def test_a_crashed_score_job_is_set_aside_and_scored_again(tmp_path, monkeypatch):
     o = _build(tmp_path, monkeypatch)
     _fake_event_code(monkeypatch, fail_score_cycle=3)
-    ack = se.freeze_slot(**o.args)["counts_sha256"]
+    ack = se.freeze_slot(**o.fargs)["counts_sha256"]
     with pytest.raises(RuntimeError, match="simulated crash"):
         _score(o, ack)
     assert o.paths["scores"].is_dir() and not o.paths["final"].exists()
@@ -810,7 +913,7 @@ def test_a_crashed_score_job_is_set_aside_and_scored_again(tmp_path, monkeypatch
 def test_a_crashed_score_job_clears_the_lock_so_the_retry_is_not_blocked(tmp_path, monkeypatch):
     o = _build(tmp_path, monkeypatch)
     _fake_event_code(monkeypatch, fail_score_cycle=1)
-    ack = se.freeze_slot(**o.args)["counts_sha256"]
+    ack = se.freeze_slot(**o.fargs)["counts_sha256"]
     with pytest.raises(RuntimeError, match="simulated crash"):
         _score(o, ack)
     assert not o.paths["lock"].exists()
@@ -820,14 +923,14 @@ def test_a_crashed_score_job_clears_the_lock_so_the_retry_is_not_blocked(tmp_pat
 def test_a_second_job_refuses_while_a_score_job_runs(tmp_path, monkeypatch, second):
     o = _build(tmp_path, monkeypatch)
     got = _fake_event_code(monkeypatch)
-    ack = se.freeze_slot(**o.args)["counts_sha256"]
+    ack = se.freeze_slot(**o.fargs)["counts_sha256"]
     first_score_cycle = ev.score_cycle
     refusals = []
 
     def score_cycle_with_a_second_job_starting(**kw):
         if kw["cycle"] == 2:  # the second job starts while the first is scoring
             with pytest.raises(se.SealedEventScoresError, match="another event-score job .* holds the lock") as e:
-                _score(o, ack) if second == "score" else se.freeze_slot(**o.args)
+                _score(o, ack) if second == "score" else se.freeze_slot(**o.fargs)
             refusals.append(str(e.value))
         return first_score_cycle(**kw)
 
@@ -843,7 +946,7 @@ def test_a_second_job_refuses_while_a_score_job_runs(tmp_path, monkeypatch, seco
 def test_a_score_lock_left_by_a_killed_job_refuses_and_says_how_to_clear_it(tmp_path, monkeypatch):
     o = _build(tmp_path, monkeypatch)
     got = _fake_event_code(monkeypatch)
-    ack = se.freeze_slot(**o.args)["counts_sha256"]
+    ack = se.freeze_slot(**o.fargs)["counts_sha256"]
     o.paths["scores"].mkdir()  # the killed score job's half-made scores folder
     lock = o.paths["lock"]
     lock.write_text('{"job": "score", "host": "node9", "pid": 777, "slurm_job_id": "456"}\n', encoding="utf-8")
@@ -864,7 +967,7 @@ def test_one_slot_job_leaves_the_other_slot_of_the_scope_untouched(tmp_path, mon
     other = se.slot_paths(STAGE, "holdout_wy2026")
     _bytes(other["temp"] / "frozen" / "marker.txt", b"other slot")
     _fake_event_code(monkeypatch)
-    ack = se.freeze_slot(**o.args)["counts_sha256"]
+    ack = se.freeze_slot(**o.fargs)["counts_sha256"]
     _score(o, ack)
     assert (other["temp"] / "frozen" / "marker.txt").read_bytes() == b"other slot"
     assert not other["final"].exists()

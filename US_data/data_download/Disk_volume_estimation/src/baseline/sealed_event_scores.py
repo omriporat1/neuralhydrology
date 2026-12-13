@@ -53,6 +53,14 @@ freeze manifest's ``slot`` entry and in the closing record. Without the record t
 
 The development freeze (the 0.02-floor WY2021-25 freeze) is pinned in the scoring procedure the claim
 records (``event_rule[sealed.DEV_FREEZE_PIN_KEY]``, Omri 2026-12-13); both jobs refuse any other.
+
+Held-out basin information (Omri 2026-12-13, "Separate held-out table"): the held-out slots' freeze reads
+the basins' area, HUC02, snow fraction and slope from one separate held-out table, built before the
+held-out claim with the development table's builder and sources (static attributes only) and pinned by
+sha256. The claim's attribute coverage check ran on that same file and the receipt keeps its record
+(``holdout_attribute_coverage``); the freeze takes the table as an argument and refuses it unless its sha256
+is the one in that record (:func:`holdout_table`). The development slot keeps the development freeze's
+``basin_meta`` and slope files.
 """
 from __future__ import annotations
 
@@ -91,6 +99,12 @@ LOCK_JOBS = ("freeze", "score")
 #: Open point C (build plan, section 3.4), decided by Omri on 2026-12-13: the attributes whose bin edges a
 #: sealed slot takes from the development freeze (pinned by its manifest sha256). Flashiness stays off.
 DEV_EDGE_ATTRIBUTES = ("area", "slope")
+#: The pinned held-out basin information table (Omri 2026-12-13, "Separate held-out table"): the freeze's
+#: basin columns and the slope column, one row per held-out basin. The claim's coverage check reads area from
+#: ``HOLDOUT_AREA_COLUMN`` and slope from ``HOLDOUT_SLOPE_COLUMN`` of this same file.
+HOLDOUT_TABLE_COLUMNS = tuple(ev.BASIN_META_COLUMNS) + (ev.DEFAULT_SLOPE_COLUMN,)
+HOLDOUT_AREA_COLUMN = "DRAIN_SQKM"
+HOLDOUT_SLOPE_COLUMN = ev.DEFAULT_SLOPE_COLUMN
 #: The form of Omri's acceptance of a sealed table's q2-lifted share above 3 % (rule A4, Omri 2026-12-13).
 LIFT_SHARE_ACCEPTANCE_FORMAT = "flashnh_sealed_lift_share_acceptance_v1"
 #: The freeze manifest's ``slot`` entry key that records the acceptance (None when there is none).
@@ -427,6 +441,39 @@ def lift_share_acceptance(path, sha256: Optional[str], *, scope_id: str, thresho
             "date": str(rec["date"])}
 
 
+def holdout_table(slot: str, receipt: Mapping[str, Any], path, sha256: Optional[str]) -> Optional[dict[str, Any]]:
+    """The pinned held-out basin information table the freeze of a held-out slot reads (Omri 2026-12-13,
+    "Separate held-out table"), or None for the development slot (which takes neither argument).
+
+    For a held-out slot, ``path`` and ``sha256`` are required; ``sha256`` must be the one the claim's coverage
+    check recorded in the receipt (``holdout_attribute_coverage``) for both area and slope, with the columns
+    :data:`HOLDOUT_AREA_COLUMN` and :data:`HOLDOUT_SLOPE_COLUMN`, and the file must hash to it."""
+    held_out = w.EVALUATION_SLOTS[slot]["scope_id"] == w.HOLDOUT_SCOPE_ID
+    if not held_out:
+        if path is not None or sha256 is not None:
+            raise SealedEventScoresError(f"slot {slot}: a held-out basin information table applies to the held-out "
+                                         "slots only; this slot uses the development freeze's basin files")
+        return None
+    if path is None or not sha256:
+        raise SealedEventScoresError(f"slot {slot}: the freeze needs the pinned held-out basin information table "
+                                     "and its sha256 (the file the claim's attribute coverage check used)")
+    sha = str(sha256).lower()
+    cov = receipt.get("holdout_attribute_coverage")
+    if not isinstance(cov, Mapping):
+        raise SealedEventScoresError(f"slot {slot}: the receipt has no held-out attribute coverage record")
+    parts = {a: cov.get(a) if isinstance(cov.get(a), Mapping) else {} for a in ("area", "slope")}
+    recorded = {a: (str(v.get("sha256") or "").lower(), v.get("column")) for a, v in parts.items()}
+    expected = {"area": (sha, HOLDOUT_AREA_COLUMN), "slope": (sha, HOLDOUT_SLOPE_COLUMN)}
+    if recorded != expected:
+        raise SealedEventScoresError(f"slot {slot}: held-out table {sha} (area column {HOLDOUT_AREA_COLUMN}, slope "
+                                     f"column {HOLDOUT_SLOPE_COLUMN}) is not the one the claim's coverage check "
+                                     f"recorded in the receipt: {recorded}")
+    path = Path(path)
+    if not path.is_file() or sha256_path(path) != sha:
+        raise SealedEventScoresError(f"held-out table {path}: missing, or its sha256 differs from the pinned {sha}")
+    return {"path": path, "sha256": sha}
+
+
 # ----------------------------------------------------------------------------- shared preparation
 
 def _prepare(*, stage_id: str, slot: str, manifest: Mapping, scoring_procedure: Mapping, entry_point: str,
@@ -455,8 +502,12 @@ def _prepare(*, stage_id: str, slot: str, manifest: Mapping, scoring_procedure: 
 
 def freeze_slot(*, stage_id: str, slot: str, manifest: Mapping, scoring_procedure: Mapping, dev_freeze_dir,
                 dev_freeze_sha256: str, workers: int = 1, lift_share_acceptance_path=None,
-                lift_share_acceptance_sha256: Optional[str] = None) -> dict[str, Any]:
+                lift_share_acceptance_sha256: Optional[str] = None, holdout_table_path=None,
+                holdout_table_sha256: Optional[str] = None) -> dict[str, Any]:
     """Job 1 of a slot: the frozen floods and observed counts in ``<slot folder>.staging/frozen/``.
+
+    ``holdout_table_path`` / ``_sha256`` (held-out slots only, required there): the pinned held-out basin
+    information table, read as the freeze's basin table and slope file (:func:`holdout_table`).
 
     ``lift_share_acceptance_path`` / ``_sha256``: Omri's acceptance record of the slot's own threshold table's
     q2-lifted share above 3 % (rule A4; :func:`lift_share_acceptance`). Without it such a table stops the freeze.
@@ -478,17 +529,18 @@ def freeze_slot(*, stage_id: str, slot: str, manifest: Mapping, scoring_procedur
     edges = _bin_edges(p["dev"])  # before anything is set aside or frozen (verify's scoring record is written)
     acceptance = lift_share_acceptance(lift_share_acceptance_path, lift_share_acceptance_sha256, scope_id=p["scope"],
                                        thresholds=p["thresholds"], dev=p["dev"])
+    basins = holdout_table(slot, p["op"]["receipt"], holdout_table_path, holdout_table_sha256)
     paths = p["op"]["paths"]
     lock = paths["lock"]
     holder = _take_slot_lock(lock, slot, "freeze")
     try:
-        return _freeze_locked(slot, p, paths, acceptance, edges, workers)
+        return _freeze_locked(slot, p, paths, acceptance, edges, workers, basins)
     finally:
         _release_slot_lock(lock, holder)
 
 
 def _freeze_locked(slot: str, p: Mapping[str, Any], paths: Mapping[str, Path], acceptance, edges,
-                   workers: int) -> dict[str, Any]:
+                   workers: int, basins: Optional[Mapping[str, Any]]) -> dict[str, Any]:
     """The part of the freeze job that runs under the slot's lock."""
     set_aside = None
     if paths["temp"].exists():
@@ -509,14 +561,19 @@ def _freeze_locked(slot: str, p: Mapping[str, Any], paths: Mapping[str, Path], a
     if p["thresholds"]["sha256"] != di["thresholds"]["sha256"]:
         # another table: its own share, computed on it alone; above 3 % only Omri's record lets it go on (A4)
         accept = None if acceptance is None else acceptance["observed_share"]
+    if basins is None:  # the development slot: the development freeze's basin and slope files
+        meta = {"basin_meta": _resolve(di["basin_meta"]["path"], root), "basin_meta_sha256": di["basin_meta"]["sha256"],
+                "slope_path": _resolve(di["slope"]["path"], root), "slope_sha256": di["slope"]["sha256"],
+                "slope_column": di["slope"]["column"]}
+    else:  # a held-out slot: the one pinned held-out table (Omri 2026-12-13)
+        meta = {"basin_meta": basins["path"], "basin_meta_sha256": basins["sha256"], "slope_path": basins["path"],
+                "slope_sha256": basins["sha256"], "slope_column": HOLDOUT_SLOPE_COLUMN}
     paths["frozen"].mkdir(parents=True)
     out = ev.freeze(
         project_root=root, contract_path=next(iter(sealings.values()))["sealing"].contract_path, data_dir=data_dir,
         thresholds_path=p["thresholds"]["path"], thresholds_sha256=p["thresholds"]["sha256"],
         floor_mm_h=float(dm["constants"]["floor_mm_h"]),
-        basin_meta=_resolve(di["basin_meta"]["path"], root), basin_meta_sha256=di["basin_meta"]["sha256"],
-        out_dir=paths["frozen"], slope_path=_resolve(di["slope"]["path"], root), slope_sha256=di["slope"]["sha256"],
-        slope_column=di["slope"]["column"],
+        **meta, out_dir=paths["frozen"],
         flashiness_path=None, flashiness_sha256=None, flashiness_column=ev.DEFAULT_FLASHINESS_COLUMN,  # off (point C)
         selection_policy=policy, workers=workers,
         year_start_hours_are_gap=bool(dm["constants"]["year_start_hours_are_gap"]), accept_lift_share=accept,

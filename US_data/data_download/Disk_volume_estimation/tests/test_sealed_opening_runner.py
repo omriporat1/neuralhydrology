@@ -203,7 +203,8 @@ def test_event_score_seam_calls_the_sealed_entry(proj, tmp_path, monkeypatch):
     common = {k: kw[k] for k in ("stage_id", "slot", "manifest", "scoring_procedure", "dev_freeze_dir",
                                   "dev_freeze_sha256")}
     assert calls == [("freeze", {**common, "workers": 3, "lift_share_acceptance_path": None,
-                                 "lift_share_acceptance_sha256": None}),
+                                 "lift_share_acceptance_sha256": None, "holdout_table_path": None,
+                                 "holdout_table_sha256": None}),
                      ("score", {**common, "ack_counts_sha256": "1" * 64, "series_reader": reader})]
 
 
@@ -221,6 +222,22 @@ def test_event_score_seam_gives_the_lift_share_acceptance_to_the_freeze_only(pro
     assert calls[0][1]["lift_share_acceptance_path"] == "a.json"
     assert calls[0][1]["lift_share_acceptance_sha256"] == "2" * 64
     for extra in ({"lift_share_acceptance_path": "a.json"}, {"lift_share_acceptance_sha256": "2" * 64}):
+        with pytest.raises(runner.SealedOpeningRunnerError, match="freeze sub-step only"):
+            runner.run_event_scores_step(**kw, substep="score", ack_counts_sha256="1" * 64, **extra)
+    assert len(calls) == 1
+
+
+def test_event_score_seam_gives_the_holdout_table_to_the_freeze_only(proj, tmp_path, monkeypatch):
+    """Omri 2026-12-13 ("Separate held-out table"): the pinned held-out table goes to the freeze sub-step."""
+    from src.baseline import sealed_event_scores as se
+    (sealed.scope_root(STAGE, HO) / sealed.FINAL_NAME).mkdir(parents=True)
+    calls = []
+    monkeypatch.setattr(se, "freeze_slot", lambda **k: calls.append(("freeze", k)) or {})
+    monkeypatch.setattr(se, "score_slot", lambda **k: calls.append(("score", k)) or {})
+    kw = _seam_kwargs(tmp_path, scope_id=HO, slot="holdout_wy2026")
+    runner.run_event_scores_step(**kw, substep="freeze", holdout_table_path="t.csv", holdout_table_sha256="3" * 64)
+    assert calls[0][1]["holdout_table_path"] == "t.csv" and calls[0][1]["holdout_table_sha256"] == "3" * 64
+    for extra in ({"holdout_table_path": "t.csv"}, {"holdout_table_sha256": "3" * 64}):
         with pytest.raises(runner.SealedOpeningRunnerError, match="freeze sub-step only"):
             runner.run_event_scores_step(**kw, substep="score", ack_counts_sha256="1" * 64, **extra)
     assert len(calls) == 1
