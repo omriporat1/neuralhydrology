@@ -4,7 +4,9 @@ One scope per opening; the steps run in this order, each refusing unless the
 one before it is done:
 
 1. :func:`step_claim` (CPU job): refuse a finalised scope or a pending re-score
-   (re-check point a); refuse a scope whose threshold source is not built;
+   (re-check point a); for the held-out scope, refuse unless every held-out
+   basin has an area and a slope value (or an approved gap list names it);
+   refuse a scope whose threshold source is not built;
    hash every package file a slot reads against its package manifest (the
    receipt records each file's sha256, D16); claim
    (``sealed_scope_opening.claim_scope_opening``, the one-time receipt);
@@ -39,7 +41,9 @@ period through the loader's opening mode.
 """
 from __future__ import annotations
 
+import csv
 import json
+import math
 import time
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
@@ -297,9 +301,90 @@ def _gap_file_identity(name: str, folder: Path, mpath: Path) -> dict[str, str]:
     return {sc.GAP_TIMESTAMPS_RELATIVE: sha}
 
 
+HOLDOUT_ATTRIBUTE_KEYS = ("area_file", "area_sha256", "area_column", "slope_file", "slope_sha256", "slope_column")
+ATTRIBUTE_ID_COLUMNS = ("STAID", "gauge_id")
+GAP_LIST_FORMAT = "flashnh_holdout_attribute_gap_list_v1"
+
+
+def _attribute_values(path, *, sha256: str, column: str, what: str) -> dict[str, str]:
+    """{basin id: text value} of one column of a CSV pinned by sha256 (id column ``STAID`` or ``gauge_id``,
+    as the event freeze reads it). Reads the whole file: the caller keeps only the ids it asks about."""
+    path = Path(path)
+    if not sha256 or sha256_path(path) != str(sha256).lower():
+        raise SealedOpeningRunnerError(f"{what} file {path}: sha256 differs from the pinned {sha256!r}")
+    with path.open(encoding="utf-8", newline="") as f:
+        reader = csv.DictReader(f)
+        header = reader.fieldnames or []
+        ids = [c for c in ATTRIBUTE_ID_COLUMNS if c in header]
+        if len(ids) != 1 or column not in header:
+            raise SealedOpeningRunnerError(f"{what} file {path} needs exactly one id column of "
+                                           f"{ATTRIBUTE_ID_COLUMNS} and a column {column!r}")
+        out: dict[str, str] = {}
+        for row in reader:
+            b = str(row[ids[0]]).strip()
+            if b in out:
+                raise SealedOpeningRunnerError(f"{what} file {path} has a duplicate row for {b}")
+            out[b] = row[column]
+    return out
+
+
+def _has_value(text) -> bool:
+    try:
+        return math.isfinite(float(text))
+    except (TypeError, ValueError):
+        return False
+
+
+def check_holdout_attribute_coverage(basin_ids: Sequence[str], *, area_file, area_sha256: str,
+                                     area_column: str, slope_file, slope_sha256: str, slope_column: str,
+                                     gap_list=None, gap_list_sha256: Optional[str] = None) -> dict[str, Any]:
+    """Before a held-out slot can be claimed (Omri 2026-12-13): every held-out basin needs a finite area value
+    and a finite slope value in the basin attribute files the held-out freeze uses, each pinned by sha256.
+    Otherwise it refuses and names the basins without one, unless an Omri-approved gap list is given, pinned by
+    sha256: a JSON file ``{"format": GAP_LIST_FORMAT, "basin_ids": [...], "omri_words": ..., "date": ...}``
+    that names every basin without a value (it may not name a basin outside ``basin_ids``). Returns the record
+    the claim result carries: the files' sha256, the basins without a value and the gap list's sha256."""
+    ids = sorted({str(b).strip() for b in basin_ids})
+    if not ids:
+        raise SealedOpeningRunnerError("the held-out attribute check needs the held-out basin ids")
+    area = _attribute_values(area_file, sha256=area_sha256, column=area_column, what="area")
+    slope = _attribute_values(slope_file, sha256=slope_sha256, column=slope_column, what="slope")
+    missing = {"area": [b for b in ids if not _has_value(area.get(b))],
+               "slope": [b for b in ids if not _has_value(slope.get(b))]}
+    uncovered = sorted(set(missing["area"]) | set(missing["slope"]))
+    gaps: list[str] = []
+    if (gap_list is None) != (gap_list_sha256 is None):
+        raise SealedOpeningRunnerError("the gap list and its sha256 go together: give both or neither")
+    if gap_list is not None:
+        if sha256_path(Path(gap_list)) != str(gap_list_sha256).lower():
+            raise SealedOpeningRunnerError(f"gap list {gap_list}: sha256 differs from the pinned {gap_list_sha256!r}")
+        g = json.loads(Path(gap_list).read_text(encoding="utf-8"))
+        if (not isinstance(g, dict) or g.get("format") != GAP_LIST_FORMAT or not isinstance(g.get("basin_ids"), list)
+                or not str(g.get("omri_words") or "").strip() or not str(g.get("date") or "").strip()):
+            raise SealedOpeningRunnerError(f"gap list {gap_list} needs format {GAP_LIST_FORMAT!r}, basin_ids, "
+                                           "omri_words and date")
+        gaps = sorted({str(b).strip() for b in g["basin_ids"]})
+        outside = sorted(set(gaps) - set(ids))
+        if outside:
+            raise SealedOpeningRunnerError(f"gap list {gap_list} names basin(s) outside the held-out list: {outside}")
+    not_approved = sorted(set(uncovered) - set(gaps))
+    if not_approved:
+        detail = "; ".join(f"no {a} value: {[b for b in m if b in not_approved]}" for a, m in missing.items()
+                           if any(b in not_approved for b in m))
+        raise SealedOpeningRunnerError(
+            f"{len(not_approved)} held-out basin(s) lack an attribute value the held-out freeze needs ({detail}); "
+            "the held-out slot is not claimed without an Omri-approved gap list naming them")
+    return {"area": {"path": Path(area_file).as_posix(), "sha256": str(area_sha256).lower(), "column": area_column},
+            "slope": {"path": Path(slope_file).as_posix(), "sha256": str(slope_sha256).lower(),
+                      "column": slope_column},
+            "n_basins": len(ids), "missing": missing,
+            "gap_list_sha256": None if gap_list is None else str(gap_list_sha256).lower()}
+
+
 def step_claim(*, stage_id: str, scope_id: str, approval_path, manifest: Mapping, scoring_procedure: Mapping,
                packages: Mapping[str, Mapping[str, str]], slot_packages: Mapping[str, str], threshold_table,
-               holdout_basin_file=None, job_id: Optional[str] = None, project_root=None) -> dict:
+               holdout_basin_file=None, holdout_attributes: Optional[Mapping[str, Any]] = None,
+               job_id: Optional[str] = None, project_root=None) -> dict:
     """Claim, freeze the thresholds, materialise every run folder.
 
     ``packages``: {name: {"dir": folder, "sha256": identity}} of every data
@@ -307,9 +392,24 @@ def step_claim(*, stage_id: str, scope_id: str, approval_path, manifest: Mapping
     ``slot_packages``: {slot: package name} for each slot of the scope.
     Every file a slot reads is hashed before the claim
     (:func:`package_file_identities`) and the receipt records each sha256.
+    For the held-out scope, ``holdout_attributes`` ({key: value} for
+    ``HOLDOUT_ATTRIBUTE_KEYS``, optionally ``gap_list`` and ``gap_list_sha256``)
+    is required and :func:`check_holdout_attribute_coverage` runs before
+    anything else of the scope is read.
     Returns {receipt, ledger_line, thresholds, run_folders}."""
     project_root = Path(project_root or sealed.project_root())
     check_no_rescore_path_needed(stage_id, scope_id)
+    if scope_id == w.HOLDOUT_SCOPE_ID:
+        if holdout_basin_file is None or not holdout_attributes:
+            raise SealedOpeningRunnerError(f"scope {scope_id}: the held-out basin file and the held-out attribute "
+                                           "files (area, slope) are required before the claim")
+        given = set(holdout_attributes) - {"gap_list", "gap_list_sha256"}
+        if given != set(HOLDOUT_ATTRIBUTE_KEYS):
+            raise SealedOpeningRunnerError(f"held-out attributes need exactly {HOLDOUT_ATTRIBUTE_KEYS} (and "
+                                           f"optionally gap_list, gap_list_sha256); got {sorted(holdout_attributes)}")
+        check_holdout_attribute_coverage(w._basin_list(Path(holdout_basin_file)), **holdout_attributes)
+    elif holdout_attributes is not None:
+        raise SealedOpeningRunnerError(f"scope {scope_id}: held-out attributes apply to {w.HOLDOUT_SCOPE_ID} only")
     if threshold_source(scope_id) == "frozen_table" and threshold_table is None:
         raise SealedOpeningRunnerError(f"scope {scope_id}: the frozen threshold table is required")
     slots = scope_slots(scope_id)

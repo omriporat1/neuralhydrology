@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import pickle
+import re
 import shutil
 import subprocess
 import sys
@@ -319,9 +320,107 @@ def test_claim_refuses_before_claiming(C):
         C.step_claim(slot_packages={"dev_wy2026": "unknown"})
     with pytest.raises(runner.SealedOpeningRunnerError, match="slot packages"):
         C.step_claim(slot_packages={"holdout_wy2026": "wy2026_package"})
-    with pytest.raises(runner.SealedOpeningRunnerError, match="not built"):
+    with pytest.raises(runner.SealedOpeningRunnerError, match="held-out basin file and the held-out attribute"):
         C.step_claim(scope_id=HO)
+    with pytest.raises(runner.SealedOpeningRunnerError, match="apply to .* only"):
+        C.step_claim(holdout_attributes={})
     assert not sealed.scope_root(STAGE, WY).exists()
+
+
+# ----------------------------------------------------------------------------- held-out attribute coverage
+# Omri 2026-12-13: every held-out basin needs an area and a slope value before a held-out slot is claimed.
+# Made-up ids and files only; no held-out list is read.
+
+FAKE_HO = ["09000001", "09000002", "09000003"]
+
+
+def _csv(path: Path, text: str) -> tuple[Path, str]:
+    path.write_text(text, encoding="utf-8")
+    return path, hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _attrs(tmp_path, *, area_rows=None, slope_rows=None, **extra):
+    area_rows = area_rows if area_rows is not None else {b: "12.5" for b in FAKE_HO}
+    slope_rows = slope_rows if slope_rows is not None else {b: "1.5" for b in FAKE_HO}
+    area, area_sha = _csv(tmp_path / "area.csv", "STAID,DRAIN_SQKM,HUC02\n" + "".join(
+        f"{b},{v},01\n" for b, v in area_rows.items()))
+    slope, slope_sha = _csv(tmp_path / "slope.csv", "gauge_id,SLOPE_PCT\n" + "".join(
+        f"{b},{v}\n" for b, v in slope_rows.items()))
+    return {"area_file": area, "area_sha256": area_sha, "area_column": "DRAIN_SQKM", "slope_file": slope,
+            "slope_sha256": slope_sha, "slope_column": "SLOPE_PCT", **extra}
+
+
+def _gap_list(tmp_path, ids, **override):
+    body = {"format": runner.GAP_LIST_FORMAT, "basin_ids": ids, "omri_words": "approved: no slope for these",
+            "date": "2026-12-20", **override}
+    p, sha = _csv(tmp_path / "gaps.json", json.dumps(body))
+    return {"gap_list": p, "gap_list_sha256": sha}
+
+
+def test_holdout_coverage_passes_when_every_basin_has_both_values(tmp_path):
+    rec = runner.check_holdout_attribute_coverage(FAKE_HO, **_attrs(tmp_path))
+    assert rec["n_basins"] == 3 and rec["missing"] == {"area": [], "slope": []} and rec["gap_list_sha256"] is None
+    # rows of other basins (the development basins) in the same files do not matter
+    extra = {**{b: "3.0" for b in FAKE_HO}, "01000001": "7.0"}
+    assert runner.check_holdout_attribute_coverage(FAKE_HO, **_attrs(tmp_path, area_rows=extra))["n_basins"] == 3
+
+
+@pytest.mark.parametrize("area_rows, slope_rows, named", [
+    ({"09000001": "1.0", "09000002": "2.0"}, None, "no area value: ['09000003']"),
+    (None, {"09000001": "1.0", "09000002": "nan", "09000003": ""}, "no slope value: ['09000002', '09000003']"),
+    ({"09000001": "x", "09000002": "2.0", "09000003": "inf"}, None, "no area value: ['09000001', '09000003']"),
+])
+def test_holdout_coverage_refuses_and_names_the_basins_without_a_value(tmp_path, area_rows, slope_rows, named):
+    with pytest.raises(runner.SealedOpeningRunnerError, match=re.escape(named)):
+        runner.check_holdout_attribute_coverage(FAKE_HO, **_attrs(tmp_path, area_rows=area_rows,
+                                                                  slope_rows=slope_rows))
+
+
+def test_holdout_coverage_accepts_only_a_pinned_approved_gap_list_naming_every_gap(tmp_path):
+    slope_rows = {"09000001": "1.0", "09000002": "nan"}
+    attrs = _attrs(tmp_path, slope_rows=slope_rows)
+    rec = runner.check_holdout_attribute_coverage(FAKE_HO, **attrs, **_gap_list(tmp_path, ["09000002", "09000003"]))
+    assert rec["missing"]["slope"] == ["09000002", "09000003"] and rec["gap_list_sha256"]
+    with pytest.raises(runner.SealedOpeningRunnerError, match=re.escape("no slope value: ['09000003']")):
+        runner.check_holdout_attribute_coverage(FAKE_HO, **attrs, **_gap_list(tmp_path, ["09000002"]))
+    with pytest.raises(runner.SealedOpeningRunnerError, match="outside the held-out list"):
+        runner.check_holdout_attribute_coverage(FAKE_HO, **attrs, **_gap_list(
+            tmp_path, ["09000002", "09000003", "01000001"]))
+    for bad in ({"omri_words": ""}, {"date": None}, {"format": "other"}):
+        with pytest.raises(runner.SealedOpeningRunnerError, match="omri_words and date"):
+            runner.check_holdout_attribute_coverage(FAKE_HO, **attrs, **_gap_list(
+                tmp_path, ["09000002", "09000003"], **bad))
+    gaps = _gap_list(tmp_path, ["09000002", "09000003"])
+    with pytest.raises(runner.SealedOpeningRunnerError, match="sha256 differs"):
+        runner.check_holdout_attribute_coverage(FAKE_HO, **attrs, **{**gaps, "gap_list_sha256": "0" * 64})
+    with pytest.raises(runner.SealedOpeningRunnerError, match="go together"):
+        runner.check_holdout_attribute_coverage(FAKE_HO, **attrs, gap_list=gaps["gap_list"])
+
+
+def test_holdout_coverage_refuses_unpinned_or_malformed_attribute_files(tmp_path):
+    attrs = _attrs(tmp_path)
+    with pytest.raises(runner.SealedOpeningRunnerError, match="area file .* sha256 differs"):
+        runner.check_holdout_attribute_coverage(FAKE_HO, **{**attrs, "area_sha256": "0" * 64})
+    with pytest.raises(runner.SealedOpeningRunnerError, match="column 'NOPE'"):
+        runner.check_holdout_attribute_coverage(FAKE_HO, **{**attrs, "slope_column": "NOPE"})
+    dup, dup_sha = _csv(tmp_path / "dup.csv", "STAID,DRAIN_SQKM\n09000001,1\n09000001,2\n")
+    with pytest.raises(runner.SealedOpeningRunnerError, match="duplicate row for 09000001"):
+        runner.check_holdout_attribute_coverage(FAKE_HO, **{**attrs, "area_file": dup, "area_sha256": dup_sha})
+
+
+def test_holdout_claim_runs_the_coverage_check_before_anything_else(C, tmp_path):
+    ho_file = tmp_path / "fake_holdout.txt"
+    ho_file.write_text("".join(f"{b}\n" for b in FAKE_HO), encoding="utf-8")
+    attrs = _attrs(tmp_path, slope_rows={"09000001": "1.0"})
+    with pytest.raises(runner.SealedOpeningRunnerError, match=re.escape("no slope value: ['09000002', '09000003']")):
+        C.step_claim(scope_id=HO, holdout_basin_file=ho_file, holdout_attributes=attrs)
+    with pytest.raises(runner.SealedOpeningRunnerError, match="need exactly"):
+        C.step_claim(scope_id=HO, holdout_basin_file=ho_file,
+                     holdout_attributes={k: v for k, v in attrs.items() if k != "slope_column"})
+    # covered: the next refusal is the held-out threshold computation, still not built
+    with pytest.raises(runner.SealedOpeningRunnerError, match="not built"):
+        C.step_claim(scope_id=HO, holdout_basin_file=ho_file, holdout_attributes=_attrs(tmp_path))
+    assert not sealed.scope_root(STAGE, HO).exists() and not sealed.scope_root(STAGE, WY).exists()
 
 
 def _alter(C, b, data=b"edited"):
