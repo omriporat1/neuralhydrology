@@ -1393,6 +1393,49 @@ def test_score_tolerates_float32_rounding_of_the_observations(world, frozen, fak
     assert all(e["n_obs_bit_identical"] < e["n_basins"] for e in r["record"]["evaluations"].values())
 
 
+def test_score_tolerates_the_float32_scaler_round_trip_at_low_flows(world, frozen, fake_nh, tmp_path):
+    # NH scales the target, (x - mean) / std, in float32 and scales back: the error is absolute, about one
+    # float32 step at the scaler's mean, so the lowest flows differ by far more than a relative 1e-5.
+    over_rtol = []
+
+    def round_trip(b, cycle, obs):
+        per_mm_h = float(ev.runoff_mm_per_h_to_discharge_m3s(1.0, fake_nh.frozen_area[(b, cycle)]))
+        x = (np.asarray(obs, dtype=np.float64) / per_mm_h).astype(np.float32)
+        # a large mean so the synthetic base flows (a few hundredths of a mm/h) show the effect; the
+        # error is then about 2e-6 mm/h, an upper case for the real runs (about 5.6e-9 at their lowest flows)
+        mean, std = np.float32(20.0), np.float32(1.3)
+        back = (((x - mean) / std) * std + mean).astype(np.float64) * per_mm_h
+        back = np.where(np.asarray(obs) == 0.0, 0.0, back)
+        over_rtol.append(not np.isclose(back, obs, rtol=ev.OBS_GRID_RTOL, atol=0.0).all())
+        return back
+
+    fake_nh.obs_edit = round_trip
+    try:
+        r = _score(world, frozen, 2, tmp_path)
+    finally:
+        fake_nh.obs_edit = None
+    assert any(over_rtol)   # the old relative-only check would have refused these files
+    for e in r["record"]["evaluations"].values():
+        assert 0 < e["max_obs_abs_diff_mm_h"] <= ev.OBS_GRID_ATOL_MM_H
+    assert r["record"]["obs_grid_atol_mm_h"] == ev.OBS_GRID_ATOL_MM_H
+
+
+def test_score_refuses_an_absolute_difference_beyond_the_tolerance(world, frozen, fake_nh, tmp_path):
+    def shift_low_hours(b, cycle, obs):
+        if b == "05050505":
+            per_mm_h = float(ev.runoff_mm_per_h_to_discharge_m3s(1.0, fake_nh.frozen_area[(b, cycle)]))
+            obs = np.asarray(obs, dtype=np.float64).copy()
+            obs[int(np.argmin(obs))] += 1e-3 * per_mm_h   # 100x the absolute tolerance
+        return obs
+
+    fake_nh.obs_edit = shift_low_hours
+    try:
+        with pytest.raises(ev.WyRotationEventScoreError, match="beyond a relative"):
+            _score(world, frozen, 3, tmp_path)
+    finally:
+        fake_nh.obs_edit = None
+
+
 def test_score_keeps_the_frozen_events_when_the_threshold_equals_an_observed_value(world, frozen, fake_nh):
     b = "01010101"
     dates, base_obs = fake_nh.base(b, 5, fake_nh.frozen_area[(b, 5)])

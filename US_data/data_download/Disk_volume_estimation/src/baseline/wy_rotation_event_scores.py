@@ -26,7 +26,8 @@ Three steps, each its own command, run in this order:
     the stage-C reading code (:func:`wy_rotation_scoring.sealed_period_series`). The frozen observed events
     stay authoritative: the package observations are re-read exactly as the freeze read them (their
     fingerprint and events must equal the frozen ones), and the result file's observed series must agree
-    with them hour by hour within a relative :data:`OBS_GRID_RTOL` (NH stores float32). Predicted events
+    with them hour by hour within a relative :data:`OBS_GRID_RTOL` plus :data:`OBS_GRID_ATOL_MM_H` (NH stores
+    float32 and round-trips its scaler). Predicted events
     are built with the same threshold, matched to the frozen observed events, and hits, misses and false
     alarms are counted per basin with the gap rule below.
 
@@ -104,7 +105,7 @@ from .nh_raw_space_evaluation import (
     DEFAULT_MIN_AREA_SAMPLES,
 )
 from .nh_seed_evaluation import basin_netcdf_path, period_results_path
-from .units import runoff_mm_per_h_to_discharge_m3s
+from .units import discharge_m3s_to_runoff_mm_per_h, runoff_mm_per_h_to_discharge_m3s
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
@@ -147,8 +148,18 @@ SHARED_FILES = (
 )
 # Package targets are read as float64; NH stores its observed series as float32 (the 2026-10-21 lesson: a
 # cross-run observation gate needs a tolerance). Hour by hour, the result file's observations must agree with
-# the package's within this relative tolerance; the frozen events come from the package values.
+# the package's within this relative tolerance plus a small absolute one; the frozen events come from the
+# package values. The absolute part (in mm/h, converted per basin with its frozen area) covers NH's float32
+# scaler round trip, (x - mean) / std and back: its error is absolute, about one float32 step at the scale of
+# the scaler, so near-zero flows exceed any purely relative tolerance. Seen on the real WY-rotation runs
+# (2026-12-12, cycle 1, all 8 evaluations): 322 of 2,287 basins over the relative tolerance alone, all at
+# package flows <= 5.5e-4 mm/h, where the differences are about 5.6e-9 mm/h; the largest difference anywhere
+# is 1.9e-6 mm/h (one float32 step at a 22.5 mm/h peak, inside the relative part). The absolute part is far
+# below any threshold (floor 0.02 mm/h), while a wrong basin, a lead shift or a unit error differs by 1e-3 mm/h
+# or more. In an accepted record max_obs_rel_diff can therefore exceed OBS_GRID_RTOL (about 0.5 % at the
+# lowest flows); max_obs_abs_diff_mm_h is the figure to read against OBS_GRID_ATOL_MM_H.
 OBS_GRID_RTOL = 1e-5
+OBS_GRID_ATOL_MM_H = 1e-5
 GAP_COUNT_KEYS = ("n_sim_gap_touch", "n_pairs_dropped_gap", "n_obs_dropped_with_partner", "n_sim_dropped_with_partner")
 MIN_EVENTS_PER_CELL = 30
 MIN_USABLE_YEARS = 15
@@ -1286,7 +1297,8 @@ def freeze(*, project_root, contract_path, data_dir, thresholds_path, thresholds
         "constants": {"floor_mm_h": thr["floor_mm_h"], "merge_gap_h": MERGE_GAP_H, "match_tau_h": MATCH_TAU_H,
                       "min_duration_h": MIN_DURATION_H, "gap_run_min_h": GAP_RUN_MIN_H,
                       "gap_touch_h": GAP_TOUCH_H, "year_start_hours_are_gap": bool(year_start_hours_are_gap),
-                      "obs_grid_rtol": OBS_GRID_RTOL, "match_before_gap_drop": True,
+                      "obs_grid_rtol": OBS_GRID_RTOL, "obs_grid_atol_mm_h": OBS_GRID_ATOL_MM_H,
+                      "match_before_gap_drop": True,
                       "min_events_per_cell": MIN_EVENTS_PER_CELL,
                       "min_usable_years": min_usable, "snow_fraction_min": SNOW_FRACTION_MIN,
                       "threshold_format": thr["format"], "table_floor_mm_h": thr["table_floor_mm_h"],
@@ -1485,6 +1497,7 @@ def score_cycle(*, cycle: int, frozen_dir, frozen_manifest_sha256: str, assessme
         per_basin = {}
         n_bit_identical = 0
         max_rel = 0.0
+        max_abs_mm_h = 0.0
         for b in sorted(series):
             s = series[b]
             f = basins_fz.get(b)
@@ -1500,9 +1513,14 @@ def score_cycle(*, cycle: int, frozen_dir, frozen_manifest_sha256: str, assessme
                                                    n_hours, lead, year_start_gap)
             pkg_grid, gaps, pkg_obs = pkg_cache[b]
             sobs = np.asarray(s.obs_m3s, dtype=np.float64)
-            if not np.isclose(sobs, pkg_obs, rtol=OBS_GRID_RTOL, atol=0.0).all():
+            atol_m3s = float(runoff_mm_per_h_to_discharge_m3s(OBS_GRID_ATOL_MM_H, f["area_km2"]))
+            if not np.isclose(sobs, pkg_obs, rtol=OBS_GRID_RTOL, atol=atol_m3s).all():
                 raise WyRotationEventScoreError(f"basin {b}: observations in the result file differ from the "
-                                                f"package beyond a relative {OBS_GRID_RTOL:g}")
+                                                f"package beyond a relative {OBS_GRID_RTOL:g} plus "
+                                                f"{OBS_GRID_ATOL_MM_H:g} mm/h")
+            if sobs.size:
+                max_abs_mm_h = max(max_abs_mm_h, float(discharge_m3s_to_runoff_mm_per_h(
+                    np.max(np.abs(sobs - pkg_obs)), f["area_km2"])))
             n_bit_identical += int(sc.series_fingerprint(s.dates, sobs) == f["obs_fingerprint"])
             nz = pkg_obs != 0
             if nz.any():
@@ -1521,7 +1539,8 @@ def score_cycle(*, cycle: int, frozen_dir, frozen_manifest_sha256: str, assessme
         evals_out[f"{run_id}:{epoch}"] = {"run_id": run_id, "epoch": epoch, "results_sha256": before,
                                           "roles": sorted(roles_by_eval[(run_id, epoch)]),
                                           "n_basins": len(per_basin), "n_obs_bit_identical": n_bit_identical,
-                                          "max_obs_rel_diff": max_rel, "per_basin": per_basin}
+                                          "max_obs_rel_diff": max_rel, "max_obs_abs_diff_mm_h": max_abs_mm_h,
+                                          "per_basin": per_basin}
     record = {
         "schema": "flashnh_wy_rotation_event_scores", "schema_version": SCHEMA_VERSION,
         "event_scores_version": EVENT_SCORES_VERSION, "module_sha256": _own_sha256(),
@@ -1530,7 +1549,7 @@ def score_cycle(*, cycle: int, frozen_dir, frozen_manifest_sha256: str, assessme
         "cycle": cycle, "water_year": awy, "period": PERIOD,
         "frozen_manifest_sha256": frozen["manifest_sha256"], "small_cell_gate": gate,
         "assessment_scores": {"path": str(assessment_scores), "sha256": stagec_sha},
-        "obs_grid_rtol": OBS_GRID_RTOL, "hit_fields": list(HIT_FIELDS),
+        "obs_grid_rtol": OBS_GRID_RTOL, "obs_grid_atol_mm_h": OBS_GRID_ATOL_MM_H, "hit_fields": list(HIT_FIELDS),
         "population_sha256": summary["population_sha256"],
         "roles": {role: {"run_id": i["run_id"], "epoch": int(i["epoch"]), "evaluation": f"{i['run_id']}:{int(i['epoch'])}"}
                   for role, i in sorted(summary["roles"].items())},
