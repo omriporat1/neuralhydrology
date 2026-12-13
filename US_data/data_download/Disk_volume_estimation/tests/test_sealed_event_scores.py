@@ -68,11 +68,13 @@ def _dev_freeze(root: Path, *, table_sha: str, slot=None, edges=None, flashiness
     d = root / "devfreeze"
     _bytes(d / ev.FROZEN_THRESHOLDS_JSON, b"{}")
     policy = _bytes(root / "policy.yaml", b"policy: 1\n")
+    meta = _bytes(root / "basin_meta.csv", b"STAID,DRAIN_SQKM,HUC02,frac_snow\n")
+    slope = _bytes(root / "slope.csv", b"STAID,SLOPE_PCT\n")
     m = {"schema": "flashnh_wy_rotation_event_freeze_manifest",
          "inputs": {"thresholds": {"path": "dev_thresholds.csv", "sha256": table_sha},
-                    "basin_meta": {"path": "basin_meta.csv", "sha256": "b" * 64},
+                    "basin_meta": {"path": "basin_meta.csv", "sha256": sha256_path(meta)},
                     "selection_policy": {"path": "policy.yaml", "sha256": sha256_path(policy)},
-                    "slope": {"path": "slope.csv", "sha256": "s" * 64, "column": "SLOPE_PCT"},
+                    "slope": {"path": "slope.csv", "sha256": sha256_path(slope), "column": "SLOPE_PCT"},
                     "flashiness": flashiness},
          "constants": {"floor_mm_h": DEV_FLOOR, "year_start_hours_are_gap": True,
                        "attribute_bin_edges": edges or {"area": AREA_EDGES, "slope": [1.0, 2.0, 3.0],
@@ -608,7 +610,8 @@ def test_freeze_passes_the_slot_inputs_and_writes_only_the_temporary_folder(tmp_
     assert kw["thresholds_path"] == o.table and kw["thresholds_sha256"] == sha256_path(o.table)
     assert kw["accept_lift_share"] == 0.07   # the same table as development
     assert kw["data_dir"] == o.pkg.resolve() and kw["year_start_hours_are_gap"] is True
-    assert kw["basin_meta"] == tmp_path / "basin_meta.csv" and kw["basin_meta_sha256"] == "b" * 64
+    assert kw["basin_meta"] == tmp_path / "basin_meta.csv"
+    assert kw["basin_meta_sha256"] == sha256_path(tmp_path / "basin_meta.csv")
     assert kw["flashiness_path"] is None
     s = kw["slot"]
     assert s["population"] == POP and s["scoring_record"]["entry_point"] == se.ENTRY_FREEZE
@@ -645,8 +648,9 @@ def test_the_development_slot_keeps_the_development_basin_files(tmp_path, monkey
     got = _fake_event_code(monkeypatch)
     se.freeze_slot(**o.fargs)
     kw = got["freeze"][0]
-    assert kw["basin_meta"].name == "basin_meta.csv" and kw["basin_meta_sha256"] == "b" * 64
-    assert kw["slope_path"].name == "slope.csv" and kw["slope_sha256"] == "s" * 64
+    assert kw["basin_meta"].name == "basin_meta.csv"
+    assert kw["basin_meta_sha256"] == sha256_path(tmp_path / "basin_meta.csv")
+    assert kw["slope_path"].name == "slope.csv" and kw["slope_sha256"] == sha256_path(tmp_path / "slope.csv")
 
 
 def test_the_holdout_table_columns_are_the_freeze_basin_columns_and_the_slope():
@@ -971,3 +975,65 @@ def test_one_slot_job_leaves_the_other_slot_of_the_scope_untouched(tmp_path, mon
     _score(o, ack)
     assert (other["temp"] / "frozen" / "marker.txt").read_bytes() == b"other slot"
     assert not other["final"].exists()
+
+
+# --- the claim's full check of the development-freeze pin (Omri 2026-12-13, round 2 item 1) ---
+
+def _claim_dev(tmp_path, monkeypatch, **dev_change):
+    monkeypatch.setattr(sealed, "_PROJECT_ROOT", tmp_path)
+    table = _bytes(tmp_path / "dev_thresholds.csv", b"basin_id,q2\n")
+    d, sha = _dev_freeze(tmp_path, table_sha=sha256_path(table), **dev_change)
+    return d, sha, table, {"event_rule": {sealed.DEV_FREEZE_PIN_KEY: sha}}
+
+
+def test_the_claim_check_accepts_the_pinned_development_freeze(tmp_path, monkeypatch):
+    d, sha, table, proc = _claim_dev(tmp_path, monkeypatch)
+    r = se.check_dev_freeze_for_claim(proc, d, scope_id=w.SCOPE_ID, threshold_table=table)
+    assert r == {"dir": d.as_posix(), "manifest_sha256": sha, "thresholds_sha256": sha256_path(table)}
+    # the held-out scope freezes with its own table and the held-out basin table: no development table needed
+    assert se.check_dev_freeze_for_claim(proc, d, scope_id=w.HOLDOUT_SCOPE_ID)["manifest_sha256"] == sha
+
+
+@pytest.mark.parametrize("case", ["no_dir", "bad_pin_form", "wrong_pin", "output_changed", "slot_freeze",
+                                  "no_slope_edges", "flashiness", "bad_floor", "policy_changed", "meta_changed",
+                                  "slope_changed", "other_table", "no_table"])
+def test_the_claim_check_refuses_a_wrong_or_broken_development_freeze(tmp_path, monkeypatch, case):
+    change = {"slot_freeze": {"slot": {"slot": "dev_wy2026"}},
+              "no_slope_edges": {"edges": {"area": AREA_EDGES, "slope": None, "flashiness": None}},
+              "flashiness": {"flashiness": {"path": "f.csv", "sha256": "f" * 64}}}.get(case, {})
+    d, sha, table, proc = _claim_dev(tmp_path, monkeypatch, **change)
+    kw = {"scope_id": w.SCOPE_ID, "threshold_table": table}
+    if case == "no_dir":
+        d = None
+    elif case == "bad_pin_form":
+        proc = {"event_rule": {sealed.DEV_FREEZE_PIN_KEY: "abc"}}
+    elif case == "wrong_pin":
+        proc = {"event_rule": {sealed.DEV_FREEZE_PIN_KEY: "0" * 64}}
+    elif case == "output_changed":
+        _bytes(d / ev.FROZEN_THRESHOLDS_JSON, b"{\"changed\": 1}")
+    elif case == "bad_floor":
+        mp = d / ev.FROZEN_MANIFEST
+        m = json.loads(mp.read_text())
+        m["constants"]["floor_mm_h"] = 0.0
+        _dump(mp, m)
+        proc = {"event_rule": {sealed.DEV_FREEZE_PIN_KEY: sha256_path(mp)}}
+    elif case == "policy_changed":
+        _bytes(tmp_path / "policy.yaml", b"policy: 2\n")
+    elif case == "meta_changed":
+        _bytes(tmp_path / "basin_meta.csv", b"other\n")
+    elif case == "slope_changed":
+        _bytes(tmp_path / "slope.csv", b"other\n")
+    elif case == "other_table":
+        kw["threshold_table"] = _bytes(tmp_path / "other.csv", b"basin_id,q2\n1,2\n")
+    elif case == "no_table":
+        kw["threshold_table"] = None
+    with pytest.raises((se.SealedEventScoresError, sealed.SealedScopeOpeningError, ev.WyRotationEventScoreError)):
+        se.check_dev_freeze_for_claim(proc, d, **kw)
+
+
+def test_the_claim_check_skips_the_development_basin_files_for_the_holdout_scope(tmp_path, monkeypatch):
+    d, sha, table, proc = _claim_dev(tmp_path, monkeypatch)
+    _bytes(tmp_path / "slope.csv", b"other\n")   # the held-out slots read the held-out table instead
+    se.check_dev_freeze_for_claim(proc, d, scope_id=w.HOLDOUT_SCOPE_ID)
+    with pytest.raises(se.SealedEventScoresError, match="slope"):
+        se.check_dev_freeze_for_claim(proc, d, scope_id=w.SCOPE_ID, threshold_table=table)

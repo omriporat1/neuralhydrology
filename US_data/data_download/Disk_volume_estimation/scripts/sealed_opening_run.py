@@ -9,6 +9,11 @@ reviewed, pushed commit, through scripts/sealed_opening_submit.sh.
         --scoring-procedure <frozen record .json>
         --package wy2026 <dir> <sha256> [--package ...]
         --slot-package dev_wy2026 wy2026 --threshold-table <frozen through-WY2025 table>
+        --dev-freeze-dir <WY2021-25 event freeze; the procedure pins its manifest sha256>
+      held-out scope, instead of --threshold-table:
+        --holdout-basin-file <250 ids> --holdout-table <pinned held-out basin information table>
+        --holdout-table-sha256 <its sha256> [--holdout-gap-list <approved gap list .json>
+        --holdout-gap-list-sha256 <its sha256>] [--holdout-gap-list-out <where a refusal writes the draft>]
     python scripts/sealed_opening_run.py cycle --stage-id stage1 --scope wy2026_development --cycle K
         --manifest <...> --scoring-procedure <...>
     python scripts/sealed_opening_run.py finalise --stage-id stage1 --scope wy2026_development
@@ -16,6 +21,8 @@ reviewed, pushed commit, through scripts/sealed_opening_submit.sh.
     python scripts/sealed_opening_run.py event-scores freeze --stage-id stage1 --scope wy2026_development
         --slot dev_wy2026 --manifest <...> --scoring-procedure <...>
         --dev-freeze-dir <WY2021-25 event freeze> --dev-freeze-sha256 <its freeze_manifest.json sha256>
+        [--lift-share-acceptance <Omri's acceptance .json> --lift-share-acceptance-sha256 <its sha256>]
+      held-out slots also: --holdout-table <the table the claim checked> --holdout-table-sha256 <its sha256>
     python scripts/sealed_opening_run.py event-scores score --stage-id stage1 --scope wy2026_development
         --slot dev_wy2026 --manifest <...> --scoring-procedure <...>
         --dev-freeze-dir <...> --dev-freeze-sha256 <...> --ack <observed_counts.csv sha256 Omri saw>
@@ -70,6 +77,14 @@ def build_parser() -> argparse.ArgumentParser:
                    help="which package each evaluation slot of the scope reads (repeat per slot)")
     c.add_argument("--threshold-table", type=Path, help="the frozen through-WY2025 threshold table (development)")
     c.add_argument("--holdout-basin-file", help="the 250 held-out ids (held-out slots only)")
+    c.add_argument("--dev-freeze-dir", type=Path, required=True,
+                   help="the WY2021-25 development event freeze the scoring procedure pins (checked before the "
+                        "claim)")
+    _holdout_table_args(c, "the claim's coverage check reads it (held-out scope only)")
+    c.add_argument("--holdout-gap-list", type=Path, help="Omri's approved gap list .json (held-out scope only)")
+    c.add_argument("--holdout-gap-list-sha256", help="sha256 of that gap list")
+    c.add_argument("--holdout-gap-list-out", type=Path,
+                   help="where a refused coverage check writes the gap list draft (default: beside the scope)")
     c.add_argument("--job-id")
     k = sub.add_parser("cycle", help="evaluate and score one cycle in every slot of the scope (GPU)")
     _common(k)
@@ -88,7 +103,16 @@ def build_parser() -> argparse.ArgumentParser:
     e.add_argument("--dev-freeze-sha256", required=True, help="sha256 of that freeze's freeze_manifest.json")
     e.add_argument("--ack", help="score only: the observed_counts.csv sha256 Omri acknowledged (choice 6)")
     e.add_argument("--workers", type=int, default=1, help="freeze only: worker processes")
+    e.add_argument("--lift-share-acceptance", type=Path,
+                   help="freeze only: Omri's acceptance record of the slot table's q2-lifted share above 3 %%")
+    e.add_argument("--lift-share-acceptance-sha256", help="freeze only: sha256 of that acceptance record")
+    _holdout_table_args(e, "freeze of a held-out slot only: the table the claim's coverage check recorded")
     return ap
+
+
+def _holdout_table_args(p: argparse.ArgumentParser, what: str) -> None:
+    p.add_argument("--holdout-table", type=Path, help=f"the pinned held-out basin information table; {what}")
+    p.add_argument("--holdout-table-sha256", help="sha256 of the held-out basin information table")
 
 
 def main(argv=None) -> int:
@@ -100,7 +124,9 @@ def main(argv=None) -> int:
             out = runner.run_event_scores_step(
                 stage_id=a.stage_id, scope_id=a.scope, slot=a.slot, substep=a.substep, manifest=manifest,
                 scoring_procedure=proc, dev_freeze_dir=a.dev_freeze_dir, dev_freeze_sha256=a.dev_freeze_sha256,
-                ack_counts_sha256=a.ack, workers=a.workers)
+                ack_counts_sha256=a.ack, workers=a.workers, lift_share_acceptance_path=a.lift_share_acceptance,
+                lift_share_acceptance_sha256=a.lift_share_acceptance_sha256, holdout_table_path=a.holdout_table,
+                holdout_table_sha256=a.holdout_table_sha256)
             rec = out["scoring_record"]
             print(f"event scores {a.substep} {a.slot}: scoring record {rec['entry_point']} head {rec['head']} at "
                   f"{rec['verified_at_utc']}")
@@ -123,7 +149,10 @@ def main(argv=None) -> int:
                 stage_id=a.stage_id, scope_id=a.scope, approval_path=a.approval, manifest=manifest,
                 scoring_procedure=proc, packages={n: {"dir": d, "sha256": s} for n, d, s in a.package},
                 slot_packages=dict(a.slot_package), threshold_table=a.threshold_table,
-                holdout_basin_file=a.holdout_basin_file, job_id=a.job_id)
+                dev_freeze_dir=a.dev_freeze_dir, holdout_basin_file=a.holdout_basin_file,
+                holdout_table=a.holdout_table, holdout_table_sha256=a.holdout_table_sha256,
+                holdout_gap_list=a.holdout_gap_list, holdout_gap_list_sha256=a.holdout_gap_list_sha256,
+                holdout_gap_list_out=a.holdout_gap_list_out, job_id=a.job_id)
             print(f"claimed {a.scope} for {a.stage_id}: receipt "
                   f"{(sealed.scope_root(a.stage_id, a.scope) / sealed.RECEIPT_NAME).as_posix()}")
             print(f"thresholds frozen: {json.dumps(out['thresholds'], sort_keys=True)}")

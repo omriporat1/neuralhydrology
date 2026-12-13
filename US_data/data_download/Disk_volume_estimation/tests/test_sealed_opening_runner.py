@@ -49,6 +49,43 @@ STAGE = "stage1"
 
 # ----------------------------------------------------------------------------- harness
 
+def _sha(path: Path) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def _fake_dev_freeze(d: Path, threshold_table: Path, *, flashiness=None) -> tuple[Path, str]:
+    """A synthetic WY2021-25 development event freeze (manifest and one output; inputs by absolute path)."""
+    d.mkdir(parents=True)
+    out = d / "event_thresholds.json"
+    out.write_text("{}", encoding="utf-8")
+    files = {}
+    for name, text in (("policy.yaml", "policy: 1\n"), ("basin_meta.csv", "STAID,DRAIN_SQKM,HUC02,frac_snow\n"),
+                       ("slope.csv", "STAID,SLOPE_PCT\n")):
+        (d.parent / name).write_text(text, encoding="utf-8")
+        files[name] = {"path": (d.parent / name).as_posix(), "sha256": _sha(d.parent / name)}
+    m = {"schema": "flashnh_wy_rotation_event_freeze_manifest",
+         "inputs": {"thresholds": {"path": Path(threshold_table).as_posix(), "sha256": _sha(threshold_table)},
+                    "basin_meta": files["basin_meta.csv"], "selection_policy": files["policy.yaml"],
+                    "slope": {**files["slope.csv"], "column": "SLOPE_PCT"}, "flashiness": flashiness},
+         "constants": {"floor_mm_h": 0.5, "year_start_hours_are_gap": True,
+                       "attribute_bin_edges": {"area": [1.0, 10.0], "slope": [1.0, 2.0], "flashiness": None}},
+         "lift_check": {"accepted_share": 0.0}, "outputs": {out.name: _sha(out)}}
+    mp = d / "freeze_manifest.json"
+    mp.write_text(json.dumps(m), encoding="utf-8")
+    return d, _sha(mp)
+
+
+def _repin(proc: dict, pin) -> dict:
+    """The procedure with its development-freeze pin set to ``pin`` (None: no pin)."""
+    rule = {k: v for k, v in proc["event_rule"].items() if k != sealed.DEV_FREEZE_PIN_KEY}
+    if pin is not None:
+        rule[sealed.DEV_FREEZE_PIN_KEY] = pin
+    return sealed.build_scoring_procedure(
+        stage_id=proc["stage_id"], scoring_commit=proc["scoring_commit"], scoring_files=list(proc["scoring_files"]),
+        threshold_method=proc["threshold_method"], metric_spec=proc["metric_spec"], event_rule=rule,
+        comparisons=proc["comparisons"], presentation=proc["presentation"])
+
+
 class Claimed(Opening):
     """The ``Opening`` project with a manifest whose 20 runs have synthetic
     source folders under the test's temporary folder (short names)."""
@@ -68,6 +105,11 @@ class Claimed(Opening):
         self.population = w._basin_list(PROJECT_ROOT / self.contract["basin_population"]["path"])
         self.threshold_table = tmp_path / "thresholds.csv"
         self.threshold_table.write_text("STAID,q\n" + "".join(f"{b},1\n" for b in self.population[:3]))
+        # round 2 item 1: the claim checks the development freeze the procedure pins, so the procedure pins a
+        # synthetic one whose threshold table is this table (absolute paths: nothing is written in the repo)
+        self.dev_freeze_dir, pin = _fake_dev_freeze(tmp_path / "devfreeze", self.threshold_table)
+        self.procedure = _repin(self.procedure, pin)
+        self.procedure_path.write_text(json.dumps(self.procedure), encoding="utf-8")
         # A synthetic WY2026 package: one tiny stand-in file per development
         # basin (bytes only, never read as data) and its package manifest.
         ts = self.v003 / "time_series"
@@ -98,7 +140,7 @@ class Claimed(Opening):
                     scoring_procedure=self.procedure,
                     packages={n: {"dir": self.package_dirs[n], "sha256": s} for n, s in self.packages.items()},
                     slot_packages={"dev_wy2026": "wy2026_package"}, threshold_table=self.threshold_table,
-                    job_id="1", project_root=PROJECT_ROOT)
+                    dev_freeze_dir=self.dev_freeze_dir, job_id="1", project_root=PROJECT_ROOT)
         args.update(kw)
         return runner.step_claim(**args)
 
@@ -292,6 +334,51 @@ def test_cli_event_scores_refuses_with_exit_2(proj, tmp_path, monkeypatch, capsy
         cli.main(["event-scores", *base, "--slot", "dev_wy2026"])
 
 
+def test_cli_passes_the_holdout_inputs_and_the_lift_share_acceptance(proj, tmp_path, monkeypatch, capsys):
+    """Round 2 item 3 (Omri 2026-12-13): flags for the development freeze and held-out inputs of the claim, and
+    for the held-out table and lift-share acceptance of the event-score freeze, passed on unchanged."""
+    monkeypatch.setattr(runner, "load_manifest", lambda p: {})
+    monkeypatch.setattr(runner, "load_scoring_procedure", lambda p: {})
+    got = {}
+
+    def claim(**kw):
+        got["claim"] = kw
+        raise runner.SealedOpeningRunnerError("recorded")
+
+    def event_scores(**kw):
+        got["event"] = kw
+        raise runner.SealedOpeningRunnerError("recorded")
+
+    monkeypatch.setattr(runner, "step_claim", claim)
+    monkeypatch.setattr(runner, "run_event_scores_step", event_scores)
+    common = ["--stage-id", STAGE, "--scope", HO, "--manifest", str(tmp_path / "m.json"),
+              "--scoring-procedure", str(tmp_path / "p.json")]
+    t, g, o = tmp_path / "ho.csv", tmp_path / "gap.json", tmp_path / "draft.json"
+    assert cli.main(["claim", *common, "--approval", str(tmp_path / "a.json"), "--package", "v002", "d", "1" * 64,
+                     "--slot-package", "holdout_wy2026", "v002", "--holdout-basin-file", "ho.txt",
+                     "--dev-freeze-dir", str(tmp_path / "dev"), "--holdout-table", str(t),
+                     "--holdout-table-sha256", "2" * 64, "--holdout-gap-list", str(g),
+                     "--holdout-gap-list-sha256", "3" * 64, "--holdout-gap-list-out", str(o)]) == 2
+    kw = got["claim"]
+    assert kw["dev_freeze_dir"] == tmp_path / "dev" and kw["holdout_basin_file"] == "ho.txt"
+    assert (kw["holdout_table"], kw["holdout_table_sha256"]) == (t, "2" * 64)
+    assert (kw["holdout_gap_list"], kw["holdout_gap_list_sha256"], kw["holdout_gap_list_out"]) == (g, "3" * 64, o)
+    acc = tmp_path / "acc.json"
+    assert cli.main(["event-scores", "freeze", *common, "--slot", "holdout_wy2026",
+                     "--dev-freeze-dir", str(tmp_path / "dev"), "--dev-freeze-sha256", "4" * 64,
+                     "--holdout-table", str(t), "--holdout-table-sha256", "2" * 64,
+                     "--lift-share-acceptance", str(acc), "--lift-share-acceptance-sha256", "5" * 64]) == 2
+    kw = got["event"]
+    assert (kw["holdout_table_path"], kw["holdout_table_sha256"]) == (t, "2" * 64)
+    assert (kw["lift_share_acceptance_path"], kw["lift_share_acceptance_sha256"]) == (acc, "5" * 64)
+    assert kw["dev_freeze_dir"] == tmp_path / "dev" and kw["dev_freeze_sha256"] == "4" * 64
+    assert capsys.readouterr().out.count("REFUSE: recorded") == 2
+    # the claim needs the development freeze folder
+    with pytest.raises(SystemExit):
+        cli.main(["claim", *common, "--approval", "a.json", "--package", "v002", "d", "1" * 64,
+                  "--slot-package", "holdout_wy2026", "v002"])
+
+
 # ----------------------------------------------------------------------------- manifest facts
 
 def test_cycle_roles_and_order_on_the_committed_manifest():
@@ -357,25 +444,53 @@ def test_claim_refuses_before_claiming(C):
         C.step_claim(slot_packages={"dev_wy2026": "unknown"})
     with pytest.raises(runner.SealedOpeningRunnerError, match="slot packages"):
         C.step_claim(slot_packages={"holdout_wy2026": "wy2026_package"})
-    with pytest.raises(runner.SealedOpeningRunnerError, match="held-out basin file and the held-out attribute"):
+    with pytest.raises(runner.SealedOpeningRunnerError, match="held-out basin file and the pinned held-out"):
         C.step_claim(scope_id=HO)
     with pytest.raises(runner.SealedOpeningRunnerError, match="apply to .* only"):
-        C.step_claim(holdout_attributes={})
+        C.step_claim(holdout_table=C.threshold_table)
+    with pytest.raises(runner.SealedOpeningRunnerError, match="apply to .* only"):
+        C.step_claim(holdout_gap_list_sha256="0" * 64)
     assert not sealed.scope_root(STAGE, WY).exists()
 
 
 def test_claim_needs_the_development_freeze_pin_in_the_scoring_procedure(C):
     """Item 6 (Omri 2026-12-13): the procedure the claim records pins the development freeze; without the pin
     nothing is claimed."""
-    assert sealed.procedure_dev_freeze_pin(C.procedure) == "f" * 64
-    rule = {k: v for k, v in C.procedure["event_rule"].items() if k != sealed.DEV_FREEZE_PIN_KEY}
-    body = {k: v for k, v in C.procedure.items() if k not in ("checksum_sha256", "event_rule")}
-    unpinned = sealed.build_scoring_procedure(**{k: v for k, v in body.items() if k in (
-        "stage_id", "scoring_commit", "threshold_method", "metric_spec", "comparisons", "presentation")},
-        scoring_files=list(C.procedure["scoring_files"]), event_rule=rule)
+    assert sealed.procedure_dev_freeze_pin(C.procedure) == _sha(C.dev_freeze_dir / "freeze_manifest.json")
     with pytest.raises(sealed.SealedScopeOpeningError, match="must pin the WY2021-25 development freeze"):
-        C.step_claim(scoring_procedure=unpinned)
+        C.step_claim(scoring_procedure=_repin(C.procedure, None))
     assert not sealed.scope_root(STAGE, WY).exists()
+
+
+def test_claim_checks_the_development_freeze_pin_fully(C, tmp_path):
+    """Round 2 item 1 (Omri 2026-12-13): the claim checks the pinned development freeze itself, not only the
+    pin's form, so a wrong pin or a broken freeze stops the claim and nothing is claimed."""
+    from src.baseline import sealed_event_scores as se
+    from src.baseline import wy_rotation_event_scores as ev
+    refusals = (se.SealedEventScoresError, ev.WyRotationEventScoreError)
+    with pytest.raises(refusals, match="sha256"):  # a well-formed pin of another freeze
+        C.step_claim(scoring_procedure=_repin(C.procedure, "0" * 64))
+    with pytest.raises(se.SealedEventScoresError, match="development freeze folder"):
+        C.step_claim(dev_freeze_dir=None)
+    other = tmp_path / "other_table.csv"
+    other.write_text("STAID,q\n1,2\n", encoding="utf-8")
+    with pytest.raises(se.SealedEventScoresError, match="not the development freeze's table"):
+        C.step_claim(threshold_table=other)
+    flashy, pin = _fake_dev_freeze(tmp_path / "flashy" / "f", C.threshold_table,
+                                   flashiness={"path": "f.csv", "sha256": "f" * 64})
+    with pytest.raises(se.SealedEventScoresError, match="flashiness"):
+        C.step_claim(scoring_procedure=_repin(C.procedure, pin), dev_freeze_dir=flashy)
+    (C.dev_freeze_dir / "event_thresholds.json").write_text('{"edited": 1}', encoding="utf-8")
+    with pytest.raises(refusals, match="sha256"):
+        C.step_claim()
+    assert not sealed.scope_root(STAGE, WY).exists()
+
+
+def test_claim_result_names_the_checked_development_freeze(C):
+    out = C.step_claim()
+    assert out["dev_freeze"] == {"dir": C.dev_freeze_dir.as_posix(),
+                                 "manifest_sha256": _sha(C.dev_freeze_dir / "freeze_manifest.json"),
+                                 "thresholds_sha256": _sha(C.threshold_table)}
 
 
 # ----------------------------------------------------------------------------- held-out attribute coverage
@@ -487,27 +602,63 @@ def test_holdout_coverage_refuses_unpinned_or_malformed_attribute_files(tmp_path
         runner.check_holdout_attribute_coverage(FAKE_HO, **{**attrs, "area_file": dup, "area_sha256": dup_sha})
 
 
-def test_holdout_claim_runs_the_coverage_check_before_anything_else(C, tmp_path):
+def _ho_table(tmp_path, *, slope=None, rows=None, header="STAID,DRAIN_SQKM,HUC02,frac_snow,SLOPE_PCT"):
+    """A fake pinned held-out basin information table (Omri 2026-12-13, "Separate held-out table")."""
+    slope = slope if slope is not None else {b: "1.5" for b in FAKE_HO}
+    rows = rows if rows is not None else [f"{b},12.5,09,0.1,{slope.get(b, '')}" for b in FAKE_HO]
+    return _csv(tmp_path / "holdout_basin_info.csv", header + "\n" + "".join(f"{r}\n" for r in rows))
+
+
+def test_holdout_claim_runs_the_coverage_check_on_the_one_pinned_table_before_anything_else(C, tmp_path):
     ho_file = tmp_path / "fake_holdout.txt"
     ho_file.write_text("".join(f"{b}\n" for b in FAKE_HO), encoding="utf-8")
-    attrs = _attrs(tmp_path, slope_rows={"09000001": "1.0"})
+    table, sha = _ho_table(tmp_path, slope={"09000001": "1.0"})
     draft = runner.holdout_gap_list_draft_path(STAGE, HO)
     assert draft.parent == sealed.scope_root(STAGE, HO).parent and not draft.exists()
     with pytest.raises(runner.SealedOpeningRunnerError, match=re.escape("no slope value: ['09000002', '09000003']")):
-        C.step_claim(scope_id=HO, holdout_basin_file=ho_file, holdout_attributes=attrs)
-    assert json.loads(draft.read_text(encoding="utf-8"))["basin_ids"] == ["09000002", "09000003"]
+        C.step_claim(scope_id=HO, holdout_basin_file=ho_file, holdout_table=table, holdout_table_sha256=sha)
+    d = json.loads(draft.read_text(encoding="utf-8"))
+    assert d["basin_ids"] == ["09000002", "09000003"] and d["area"]["sha256"] == d["slope"]["sha256"] == sha
     elsewhere = tmp_path / "my_draft.json"
     with pytest.raises(runner.SealedOpeningRunnerError, match="my_draft.json"):
-        C.step_claim(scope_id=HO, holdout_basin_file=ho_file, holdout_attributes=attrs,
+        C.step_claim(scope_id=HO, holdout_basin_file=ho_file, holdout_table=table, holdout_table_sha256=sha,
                      holdout_gap_list_out=elsewhere)
     assert elsewhere.is_file()
-    with pytest.raises(runner.SealedOpeningRunnerError, match="need exactly"):
-        C.step_claim(scope_id=HO, holdout_basin_file=ho_file,
-                     holdout_attributes={k: v for k, v in attrs.items() if k != "slope_column"})
-    # covered: the next refusal is the held-out threshold computation, still not built
+    with pytest.raises(runner.SealedOpeningRunnerError, match="pinned held-out basin information table"):
+        C.step_claim(scope_id=HO, holdout_basin_file=ho_file, holdout_table=table)
+    # an Omri-approved gap list naming the two basins lets the coverage check pass
+    gap = tmp_path / "gap.json"
+    gap.write_text(json.dumps({"format": runner.GAP_LIST_FORMAT, "basin_ids": ["09000002", "09000003"],
+                               "omri_words": "synthetic", "date": "2026-12-13"}), encoding="utf-8")
     with pytest.raises(runner.SealedOpeningRunnerError, match="not built"):
-        C.step_claim(scope_id=HO, holdout_basin_file=ho_file, holdout_attributes=_attrs(tmp_path))
+        C.step_claim(scope_id=HO, holdout_basin_file=ho_file, holdout_table=table, holdout_table_sha256=sha,
+                     holdout_gap_list=gap, holdout_gap_list_sha256=_sha(gap))
+    # covered: the next refusal is the held-out threshold computation, still not built
+    table, sha = _ho_table(tmp_path)
+    with pytest.raises(runner.SealedOpeningRunnerError, match="not built"):
+        C.step_claim(scope_id=HO, holdout_basin_file=ho_file, holdout_table=table, holdout_table_sha256=sha)
     assert not sealed.scope_root(STAGE, HO).exists() and not sealed.scope_root(STAGE, WY).exists()
+
+
+@pytest.mark.parametrize("case,match", [
+    ("sha", "sha256 differs"), ("column", r"lacks the column\(s\) \['frac_snow'\]"),
+    ("extra_row", r"not held-out \['09999999'\]"), ("missing_row", r"missing \['09000003'\]"),
+    ("repeated_row", r"repeated \['09000001'\]")])
+def test_holdout_claim_refuses_a_table_without_every_column_and_exactly_the_holdout_rows(C, tmp_path, case,
+                                                                                         match):
+    ho_file = tmp_path / "fake_holdout.txt"
+    ho_file.write_text("".join(f"{b}\n" for b in FAKE_HO), encoding="utf-8")
+    good = [f"{b},12.5,09,0.1,1.5" for b in FAKE_HO]
+    kw = {"sha": {}, "column": {"header": "STAID,DRAIN_SQKM,HUC02,SLOPE_PCT",
+                                "rows": [f"{b},12.5,09,1.5" for b in FAKE_HO]},
+          "extra_row": {"rows": good + ["09999999,1,09,0.1,1"]}, "missing_row": {"rows": good[:2]},
+          "repeated_row": {"rows": good + [good[0]]}}[case]
+    table, sha = _ho_table(tmp_path, **kw)
+    with pytest.raises(runner.SealedOpeningRunnerError, match=match):
+        C.step_claim(scope_id=HO, holdout_basin_file=ho_file, holdout_table=table,
+                     holdout_table_sha256="0" * 64 if case == "sha" else sha)
+    assert not runner.holdout_gap_list_draft_path(STAGE, HO).exists()
+    assert not sealed.scope_root(STAGE, HO).exists()
 
 
 def _alter(C, b, data=b"edited"):

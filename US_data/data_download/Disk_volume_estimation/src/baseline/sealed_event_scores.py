@@ -363,6 +363,49 @@ def _dev_freeze(dev_freeze_dir, dev_freeze_sha256: str) -> dict[str, Any]:
     return dev
 
 
+def check_dev_freeze_for_claim(scoring_procedure: Mapping, dev_freeze_dir, *, scope_id: str,
+                               threshold_table=None) -> dict[str, Any]:
+    """The full check of the development freeze the scoring procedure pins, run by the claim before the
+    receipt is written (Omri 2026-12-13, round 2 item 1), so a wrong or broken pin stops the claim instead of
+    the first event-score job after the opening. The event-score jobs repeat these checks.
+
+    Checks: the pin's form (``sealed.procedure_dev_freeze_pin``); the freeze in ``dev_freeze_dir`` has that
+    manifest sha256 and every output matches (``ev.load_frozen``); it is the development freeze, not a slot's;
+    it has area and slope edges and no flashiness (:func:`_bin_edges`); it records a positive finite floor
+    and the year-start rule; its selection policy still matches its sha256. For the development scope
+    (whose slot freezes with the development basin files and threshold table) also the ``basin_meta`` and
+    slope files, and the threshold table given to the claim must be the freeze's table.
+    Returns {"dir", "manifest_sha256", "thresholds_sha256"}."""
+    if dev_freeze_dir is None:
+        raise SealedEventScoresError("the claim needs the development freeze folder (the scoring procedure pins its "
+                                     "manifest sha256)")
+    pin = sealed.procedure_dev_freeze_pin(scoring_procedure)
+    dev = _dev_freeze(dev_freeze_dir, pin)
+    _bin_edges(dev)
+    m = dev["manifest"]
+    floor = m.get("constants", {}).get("floor_mm_h")
+    if (not isinstance(floor, (int, float)) or isinstance(floor, bool) or not math.isfinite(floor) or floor <= 0
+            or not isinstance(m["constants"].get("year_start_hours_are_gap"), bool)):
+        raise SealedEventScoresError(f"development freeze {dev_freeze_dir}: needs a positive floor_mm_h and the "
+                                     "year_start_hours_are_gap rule")
+    root = sealed.project_root()
+    di = m["inputs"]
+    keys = ("selection_policy",) + (("basin_meta", "slope") if scope_id == w.SCOPE_ID else ())
+    for key in keys:
+        entry = di.get(key) or {}
+        p = _resolve(entry.get("path", ""), root)
+        if not entry.get("path") or not p.is_file() or sha256_path(p) != entry.get("sha256"):
+            raise SealedEventScoresError(f"development freeze {dev_freeze_dir}: its {key} file {p} is missing or "
+                                         "differs from its recorded sha256")
+    table_sha = di["thresholds"]["sha256"]
+    if scope_id == w.SCOPE_ID:
+        if threshold_table is None or not Path(threshold_table).is_file() or sha256_path(threshold_table) != table_sha:
+            raise SealedEventScoresError(f"scope {scope_id}: the threshold table given to the claim "
+                                         f"({threshold_table}) is not the development freeze's table {table_sha}")
+    return {"dir": Path(dev_freeze_dir).as_posix(), "manifest_sha256": dev["manifest_sha256"],
+            "thresholds_sha256": table_sha}
+
+
 def _thresholds(op: Mapping[str, Any], slot: str, dev: Mapping[str, Any], population: Sequence[str]) -> dict:
     """The scope's frozen threshold table (path and sha256 from the threshold record; never an argument).
     For ``dev_wy2026`` it must be the development freeze's table."""

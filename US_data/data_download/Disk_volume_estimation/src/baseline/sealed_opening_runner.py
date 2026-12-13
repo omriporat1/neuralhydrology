@@ -301,7 +301,6 @@ def _gap_file_identity(name: str, folder: Path, mpath: Path) -> dict[str, str]:
     return {sc.GAP_TIMESTAMPS_RELATIVE: sha}
 
 
-HOLDOUT_ATTRIBUTE_KEYS = ("area_file", "area_sha256", "area_column", "slope_file", "slope_sha256", "slope_column")
 ATTRIBUTE_ID_COLUMNS = ("STAID", "gauge_id")
 GAP_LIST_FORMAT = "flashnh_holdout_attribute_gap_list_v1"
 GAP_LIST_DRAFT_SUFFIX = ".attribute_gap_list_draft.json"
@@ -340,6 +339,30 @@ def _has_value(text) -> bool:
         return math.isfinite(float(text))
     except (TypeError, ValueError):
         return False
+
+
+def check_holdout_table_rows(path, sha256: str, basin_ids: Sequence[str], columns: Sequence[str]) -> None:
+    """The pinned held-out basin information table (Omri 2026-12-13, "Separate held-out table"): its sha256 is
+    the pin, it has every column the held-out freeze reads (``columns``, the first being the id column) and
+    one row per held-out basin, no other row. A basin without a value keeps its row with the value empty:
+    the coverage check then names it."""
+    path = Path(path)
+    if not sha256 or not path.is_file() or sha256_path(path) != str(sha256).lower():
+        raise SealedOpeningRunnerError(f"held-out basin information table {path}: missing, or its sha256 differs "
+                                       f"from the pinned {sha256!r}")
+    with path.open(encoding="utf-8", newline="") as f:
+        reader = csv.DictReader(f)
+        absent = [c for c in columns if c not in (reader.fieldnames or [])]
+        if absent:
+            raise SealedOpeningRunnerError(f"held-out basin information table {path} lacks the column(s) {absent} "
+                                           f"(needs {list(columns)})")
+        rows = [str(r[columns[0]]).strip() for r in reader]
+    ids = {str(b).strip() for b in basin_ids}
+    dup = sorted({b for b in rows if rows.count(b) > 1})
+    if dup or set(rows) != ids:
+        raise SealedOpeningRunnerError(
+            f"held-out basin information table {path} must have one row per held-out basin and no other: "
+            f"repeated {dup}, missing {sorted(ids - set(rows))}, not held-out {sorted(set(rows) - ids)}")
 
 
 def check_holdout_attribute_coverage(basin_ids: Sequence[str], *, area_file, area_sha256: str,
@@ -404,8 +427,10 @@ def check_holdout_attribute_coverage(basin_ids: Sequence[str], *, area_file, are
 
 def step_claim(*, stage_id: str, scope_id: str, approval_path, manifest: Mapping, scoring_procedure: Mapping,
                packages: Mapping[str, Mapping[str, str]], slot_packages: Mapping[str, str], threshold_table,
-               holdout_basin_file=None, holdout_attributes: Optional[Mapping[str, Any]] = None,
-               holdout_gap_list_out=None, job_id: Optional[str] = None, project_root=None) -> dict:
+               dev_freeze_dir, holdout_basin_file=None, holdout_table=None,
+               holdout_table_sha256: Optional[str] = None, holdout_gap_list=None,
+               holdout_gap_list_sha256: Optional[str] = None, holdout_gap_list_out=None,
+               job_id: Optional[str] = None, project_root=None) -> dict:
     """Claim, freeze the thresholds, materialise every run folder.
 
     ``packages``: {name: {"dir": folder, "sha256": identity}} of every data
@@ -415,31 +440,45 @@ def step_claim(*, stage_id: str, scope_id: str, approval_path, manifest: Mapping
     (:func:`package_file_identities`) and the receipt records each sha256.
     The scoring procedure must pin the development freeze
     (``event_rule[sealed.DEV_FREEZE_PIN_KEY]``, Omri 2026-12-13); the receipt
-    records the procedure's sha256, so the pin is part of the claim.
-    For the held-out scope, ``holdout_attributes`` ({key: value} for
-    ``HOLDOUT_ATTRIBUTE_KEYS``, optionally ``gap_list`` and ``gap_list_sha256``)
-    is required and :func:`check_holdout_attribute_coverage` runs before
-    anything else of the scope is read. Its record goes into the receipt and
-    the result; a refusal writes the gap list draft to ``holdout_gap_list_out``
-    (default :func:`holdout_gap_list_draft_path`).
-    Returns {receipt, ledger_line, thresholds, run_folders} (and
+    records the procedure's sha256, so the pin is part of the claim. The claim
+    checks that pin fully against the freeze in ``dev_freeze_dir`` before
+    anything is written (round 2 item 1,
+    ``sealed_event_scores.check_dev_freeze_for_claim``); for the development
+    scope the threshold table must be that freeze's table.
+    For the held-out scope the pinned held-out basin information table
+    (``holdout_table`` and ``holdout_table_sha256``, Omri 2026-12-13
+    "Separate held-out table") is required: :func:`check_holdout_table_rows`
+    and :func:`check_holdout_attribute_coverage` (area ``DRAIN_SQKM`` and slope
+    ``SLOPE_PCT`` of that one table, optionally an approved gap list pinned by
+    sha256) run before anything else of the scope is read. The coverage record
+    goes into the receipt and the result; the held-out freeze later takes the
+    same table and refuses another. A refusal writes the gap list draft to
+    ``holdout_gap_list_out`` (default :func:`holdout_gap_list_draft_path`).
+    Returns {receipt, ledger_line, thresholds, run_folders, dev_freeze} (and
     holdout_attribute_coverage for the held-out scope)."""
+    from . import sealed_event_scores as se  # the development freeze check and the held-out table columns
     project_root = Path(project_root or sealed.project_root())
     check_no_rescore_path_needed(stage_id, scope_id)
-    sealed.procedure_dev_freeze_pin(scoring_procedure)  # the development freeze pin goes into the claim (item 6)
+    if scope_id == w.SCOPE_ID and threshold_table is None:  # the freeze check below compares it
+        raise SealedOpeningRunnerError(f"scope {scope_id}: the frozen threshold table is required")
+    dev_freeze = se.check_dev_freeze_for_claim(scoring_procedure, dev_freeze_dir, scope_id=scope_id,
+                                               threshold_table=threshold_table)
+    holdout_given = [x for x in (holdout_table, holdout_table_sha256, holdout_gap_list, holdout_gap_list_sha256)
+                     if x is not None]
     if scope_id == w.HOLDOUT_SCOPE_ID:
-        if holdout_basin_file is None or not holdout_attributes:
-            raise SealedOpeningRunnerError(f"scope {scope_id}: the held-out basin file and the held-out attribute "
-                                           "files (area, slope) are required before the claim")
-        given = set(holdout_attributes) - {"gap_list", "gap_list_sha256"}
-        if given != set(HOLDOUT_ATTRIBUTE_KEYS):
-            raise SealedOpeningRunnerError(f"held-out attributes need exactly {HOLDOUT_ATTRIBUTE_KEYS} (and "
-                                           f"optionally gap_list, gap_list_sha256); got {sorted(holdout_attributes)}")
+        if holdout_basin_file is None or holdout_table is None or holdout_table_sha256 is None:
+            raise SealedOpeningRunnerError(f"scope {scope_id}: the held-out basin file and the pinned held-out "
+                                           "basin information table (and its sha256) are required before the claim")
+        ids = w._basin_list(Path(holdout_basin_file))
+        check_holdout_table_rows(holdout_table, holdout_table_sha256, ids, se.HOLDOUT_TABLE_COLUMNS)
         coverage = check_holdout_attribute_coverage(
-            w._basin_list(Path(holdout_basin_file)), **holdout_attributes,
+            ids, area_file=holdout_table, area_sha256=holdout_table_sha256, area_column=se.HOLDOUT_AREA_COLUMN,
+            slope_file=holdout_table, slope_sha256=holdout_table_sha256, slope_column=se.HOLDOUT_SLOPE_COLUMN,
+            gap_list=holdout_gap_list, gap_list_sha256=holdout_gap_list_sha256,
             gap_list_out=holdout_gap_list_out or holdout_gap_list_draft_path(stage_id, scope_id))
-    elif holdout_attributes is not None:
-        raise SealedOpeningRunnerError(f"scope {scope_id}: held-out attributes apply to {w.HOLDOUT_SCOPE_ID} only")
+    elif holdout_given or holdout_gap_list_out is not None:
+        raise SealedOpeningRunnerError(f"scope {scope_id}: the held-out basin information table and gap list "
+                                       f"apply to {w.HOLDOUT_SCOPE_ID} only")
     else:
         coverage = None
     if threshold_source(scope_id) == "frozen_table" and threshold_table is None:
@@ -480,7 +519,7 @@ def step_claim(*, stage_id: str, scope_id: str, approval_path, manifest: Mapping
             folders.append({"slot": slot, "run_id": rec["run_id"], "folder": plan["opening_dir"],
                             "config_sha256": rec["config_sha256"]})
     out = {"receipt": receipt, "ledger_line": sealed.ledger_line(receipt), "thresholds": thresholds,
-           "run_folders": folders}
+           "run_folders": folders, "dev_freeze": dev_freeze}
     if coverage is not None:
         out["holdout_attribute_coverage"] = coverage
     return out
