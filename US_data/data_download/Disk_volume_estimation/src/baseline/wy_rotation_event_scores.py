@@ -1513,7 +1513,8 @@ def score_cycle(*, cycle: int, frozen_dir, frozen_manifest_sha256: str, assessme
     receipts), ``sealing_identity`` (the hour scorer's identity of an opening-mode sealing, which the
     frozen record stores), ``series_reader`` (the reader of the result files, in place of
     :func:`wy_rotation_scoring.sealed_period_series`; interface point A), ``package_files``
-    (:class:`PackageFiles`) and ``record`` (written as the score file's ``slot`` entry). Without it, the
+    (:class:`PackageFiles`; the gap file and every basin file of the population are checked against the
+    receipt before the reader is called) and ``record`` (written as the score file's ``slot`` entry). Without it, the
     development path runs unchanged."""
     root = Path(project_root or _PROJECT_ROOT)
     cycle = int(cycle)
@@ -1616,6 +1617,15 @@ def score_cycle(*, cycle: int, frozen_dir, frozen_manifest_sha256: str, assessme
             history = sc.history_valid_mask(sealing, gap_ts, seq_length=SEQ_LENGTH, period=PERIOD)
             if history.info != fz["history_mask"]:
                 raise WyRotationEventScoreError("the history mask rebuilt from the package differs from the frozen")
+        if package_files is not None:
+            # every basin file the reader can open (the hour scorer's .nc lookup, from which it derives the area,
+            # and the package series file) equals the claim receipt before the reader runs (review 2026-12-13,
+            # finding 1); each file is hashed once per process, so later evaluations only look it up
+            for b in expected:
+                package_files.check(basin_netcdf_path(Path(str(package_root)), b), f"basin {b} package file")
+                series_path = rot.package_series_path(Path(str(package_root)), b)
+                if series_path is not None:
+                    package_files.check(series_path, f"basin {b} package file")
         got = reader(run_dir=nh_run_dir, period=PERIOD, epoch=epoch, package_root=package_root,
                      basin_ids=expected, target_variable=sc.TARGET, lead_hours=lead)
         series = got["series"]

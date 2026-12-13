@@ -2585,6 +2585,48 @@ def test_slot_refuses_a_package_file_that_differs_from_the_receipt_before_readin
         ev.freeze_basin(bad[0], ctx, rows)
 
 
+def _slot_score_args(world, slot_frozen, k, pf, reader):
+    stage_c = _slot_stage_c(world, k)
+    summary = json.loads(stage_c.read_text())
+    return dict(assessment_scores=stage_c, slot={
+        "water_year": 2020 + k, "run_dirs": {rid: r["nh_run_dir"] for rid, r in summary["run_receipts"].items()},
+        "package_files": pf, "series_reader": reader,
+        "sealing_identity": lambda s: wa.check_assessment_sealing(s, cycle=k, project_root=world["root"]),
+        "record": {kk: v for kk, v in slot_frozen["manifest"]["slot"].items() if kk != "water_years"}})
+
+
+def test_slot_score_checks_every_basin_file_against_the_receipt_before_the_reader(world, fake_nh, slot_run):
+    """Review 2026-12-13, finding 1: the score job is a new process (an empty PackageFiles), and the reader
+    derives each basin's area from its package .nc, so every basin file the reader is asked for must already
+    match the receipt when the reader is called; a file that differs refuses before the reader runs."""
+    data_dir = Path(world["data_dir"])
+    calls = []
+
+    def reader(pf):
+        def read(**kw):
+            calls.append(list(kw["basin_ids"]))
+            for b in kw["basin_ids"]:
+                rel = Path(ev.basin_netcdf_path(data_dir, b)).resolve().relative_to(pf.package_dir).as_posix()
+                assert rel in pf._checked, f"basin {b}: package file not checked before the reader"
+            return fake_nh(**kw)
+        return read
+
+    pf = _package_files(data_dir)
+    _score(world, slot_run["frozen"], 1, world["root"] / "out" / "slot_rcpt_ok",
+           **_slot_score_args(world, slot_run["frozen"], 1, pf, reader(pf)))
+    assert calls and all(calls)
+
+    frozen_c1 = json.loads((slot_run["frozen"]["dir"] / ev.FROZEN_EVENTS_TEMPLATE.format(cycle=1)).read_text())
+    bad = next(b for b in POP if frozen_c1["basins"][b]["status"] == ev.STATUS_SCORED)
+    bad_rel = Path(ev.basin_netcdf_path(data_dir, bad)).resolve().relative_to(data_dir.resolve()).as_posix()
+    pf = _package_files(data_dir, lambda files: dict(files, **{bad_rel: "0" * 64}))
+    calls.clear()
+    out = world["root"] / "out" / "slot_rcpt_bad"
+    with pytest.raises(ev.WyRotationEventScoreError, match=rf"basin {bad} package file \(receipt\)"):
+        _score(world, slot_run["frozen"], 1, out, **_slot_score_args(world, slot_run["frozen"], 1, pf, reader(pf)))
+    assert calls == [] and not out.exists()
+
+
 def test_package_files_refuse_a_path_outside_the_package_and_hash_once(world, tmp_path, monkeypatch):
     pf = _package_files(world["data_dir"])
     with pytest.raises(ev.WyRotationEventScoreError, match="not below the receipt's package"):
