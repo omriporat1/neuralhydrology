@@ -2671,28 +2671,32 @@ def test_score_and_compare_refuse_a_freeze_of_the_other_kind(world, frozen, fake
 # ============================================================================ development regression (sealed entry)
 
 # Normalised sha256 of every development output of the fixture world (freeze, five scores and the comparison,
-# on the older table and on the tiered final table), captured on commit 8090743, before the sealed
-# event-score entry (src/baseline/sealed_event_scores.py) refactored this module: the development path must
-# keep writing the same bytes. Normalisation replaces only what differs between checkouts and temporary
+# on the older table and on the tiered final table). The values are those of commit 9abc5c7's module, before
+# the sealed event-score entry (src/baseline/sealed_event_scores.py) refactored it; the refactored module was
+# checked to write the same bytes as both 8090743 and 9abc5c7, and the development path must keep doing so.
+# Normalisation replaces only what differs between checkouts and temporary
 # folders, each by a named placeholder: the world and project root paths, the code fingerprints
 # (module_sha256, the shared_files_sha256 values, repo_commit), and every sha256 of a file of the world, which
 # becomes that file's own normalised sha256. Binary files (PNG figures, pickles, NetCDF) are hashed raw, so a
-# different matplotlib version can change the PNG entries.
+# different matplotlib version can change the PNG entries. The freeze manifest also records the sha256 of the
+# project's selection policy (config/stage1_compact_package_selection_v001.yaml), which is not normalised:
+# these values assume that file holds its committed bytes (LF line endings). A checkout that rewrites it to
+# CRLF (a fresh Windows clone with core.autocrlf=true) changes the 16 manifest, score and comparison entries.
 DEV_OUTPUT_GOLDEN = {
     "out/compare/area_vs_peak_lag_C1_q2.png":
         "c6835d7a4545a18887ba77b217dd65bb18972b834e9bb1903bc3b71cc5ac5be8",
     "out/compare/event_score_comparison.json":
-        "64080e59c9c316301f4f357e9158bf4d076ccd71991b0d9c5560aaa0052972fc",
+        "9b8203b3456546212e9861c224e69b0a11937e2746ca95f20dac1a35fb5a9e0b",
     "out/compare/event_score_comparison.md":
-        "d3fe875265c758f175f2e69f0bde1d97b4da38c54d60f46de3958167ac3e66f8",
+        "6c7d0c8f84f405e6cd206c044b41c235213ae1ab5961d275c20a98c1cab1166c",
     "out/compare/slope_vs_peak_lag_C1_q2.png":
         "333646b50f41192a3f545b27d8a8e34db16ea096b6fde8ed93e011bd51624a84",
     "out/compare_final_e2e/area_vs_peak_lag_C1_q2.png":
         "c6835d7a4545a18887ba77b217dd65bb18972b834e9bb1903bc3b71cc5ac5be8",
     "out/compare_final_e2e/event_score_comparison.json":
-        "5b7fccfdd80379b0a05186aac1304b26fbd0fc463e7de15916b38edd52b421a5",
+        "c57e2535dbaf091628fd7560dc2aa8a4271a6de21ca2252b2173a53b18f46b8e",
     "out/compare_final_e2e/event_score_comparison.md":
-        "457dddbf8f26be7d0a169935faa042a843dbf5ae2bcc4afbc36be00991b5a7df",
+        "1beb98ccde2c43974c98829892b327683e2b7358946c0b2d77d867106f1cda41",
     "out/compare_final_e2e/slope_vs_peak_lag_C1_q2.png":
         "333646b50f41192a3f545b27d8a8e34db16ea096b6fde8ed93e011bd51624a84",
     "out/frozen/basin_attributes.csv":
@@ -2702,7 +2706,7 @@ DEV_OUTPUT_GOLDEN = {
     "out/frozen/event_thresholds.json":
         "78ed8cbdc79f517bb75b24dc418df458817627608feb5bd60cd887853621767b",
     "out/frozen/freeze_manifest.json":
-        "4a53984f4f4da2b403e3f02bc99a261bb80069a521c04ec730d671bc33bfe5db",
+        "fb1b02e0442d08d793e89786e42669ca2742267caec5f782113c075ce8032141",
     "out/frozen/observed_counts.csv":
         "e38881a8f69c116d01dd4edaebc0d65d4954fe720ba7c872afa5fc304f553910",
     "out/frozen/observed_events_cycle1.json":
@@ -2722,7 +2726,7 @@ DEV_OUTPUT_GOLDEN = {
     "out/frozen_final_e2e/event_thresholds.json":
         "c384c33e371d1d743e5d68c497fb1b436677b26eb441a0d0e10086d389258b30",
     "out/frozen_final_e2e/freeze_manifest.json":
-        "2918f1def9aa14a45488636ee5c9a76fac6f84a95a6e1b2312b0ae4c81db054d",
+        "5eb89cfe0c0c8f6942d6d4162db39033c1951fd0166a1d1df802e5aa7a4e0d49",
     "out/frozen_final_e2e/observed_counts.csv":
         "ad1f96b9977a00d1a71b55e3607cbbcff4a4c8195172d657873bff6e508b6c7d",
     "out/frozen_final_e2e/observed_events_cycle1.json":
@@ -2736,25 +2740,25 @@ DEV_OUTPUT_GOLDEN = {
     "out/frozen_final_e2e/observed_events_cycle5.json":
         "52939ff549ed216873dd4591d68fbf9c6250a889a097a3a34014dfa9d3ef4002",
     "out/scores/cycle1_event_scores.json":
-        "ea90b237dc6e81f0b9da53173b87d802d8ade3b43ebede87bc70d1e28df69168",
+        "6f40e0469657296340e90ddb67ccf7c0262bb1240b7454e8f227020ee20a4498",
     "out/scores/cycle2_event_scores.json":
-        "b0ad50659fd5fd1df3b5d44a79c08fd813f12745993cfa5ee7f9fd7efb5b3e38",
+        "e62ef35f9f70c8bec2c927452e2b5dcd30721966ae106e70438767b623a89a82",
     "out/scores/cycle3_event_scores.json":
-        "209bbf76d7bc7fdb511c2d4f4845c07661b6c2892ac05cd06c64e4849c5a63f8",
+        "94ac156bc434f4613988fc83d6c8f044f466300dcf996ae5fc6524e5f4ad625c",
     "out/scores/cycle4_event_scores.json":
-        "1e07329185fd39a8f8aa6c3e065a7cce64a3a548f0d3ac06d104836c88e5b6d7",
+        "1cf99b04b48a3b09f4fcf4e9c4476554d4657dc8a4ce33b267d8438658e365b8",
     "out/scores/cycle5_event_scores.json":
-        "1260b3b12ddeebdf1ec25af080ac86a253b3e69e4935e28ade0e44a49a48c444",
+        "c35e4638473c8d723b3dae8e5c247aa18bbade7a1b46eabc88ccc7b3ce840ead",
     "out/scores_final_e2e/cycle1_event_scores.json":
-        "7033c385186cfe334078ed0417f412052b9af8097fa05a38db6ebece360d0c8d",
+        "876a5fff813290b540f3676c04c21cb425377b88760d5704929b927530e23ed4",
     "out/scores_final_e2e/cycle2_event_scores.json":
-        "9e26bfa4313883e355babcfafb3b67ed5f82d2b0dc68ddf55b6e07f3515a4623",
+        "726961c815010ca731f7799cf4ebc89596b998221cd372a38d255bd056004837",
     "out/scores_final_e2e/cycle3_event_scores.json":
-        "acf96fe369a2ef2ca5623f44e3442db97bf52d6c5642ecdf82e1789dbab717dd",
+        "9c1a1b5145034eb74c9630a17b0640d3fba937e15c895e1fa3446182f05c435e",
     "out/scores_final_e2e/cycle4_event_scores.json":
-        "b7a3cbca043d25feef95a205476249aae1bb91d095b862c85fa50551476f43df",
+        "95bf4501b5eaaf827397d4207e49920863a807814e99f7812b5326b74c5325af",
     "out/scores_final_e2e/cycle5_event_scores.json":
-        "ce04fbf0cf8726f8ef35410a2c473edd258213ae3f25c3618696ab2a1ed6acd9",
+        "69d2e2d703a38654bf06c893ce0587257423474e8600d16c5caa52aed34ad9f6",
 }
 _TEXT_SUFFIXES = {".json", ".csv", ".md", ".yml", ".yaml", ".txt"}
 
