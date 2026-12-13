@@ -1513,8 +1513,9 @@ def score_cycle(*, cycle: int, frozen_dir, frozen_manifest_sha256: str, assessme
     receipts), ``sealing_identity`` (the hour scorer's identity of an opening-mode sealing, which the
     frozen record stores), ``series_reader`` (the reader of the result files, in place of
     :func:`wy_rotation_scoring.sealed_period_series`; interface point A), ``package_files``
-    (:class:`PackageFiles`; the gap file and every basin file of the population are checked against the
-    receipt before the reader is called) and ``record`` (written as the score file's ``slot`` entry). Without it, the
+    (:class:`PackageFiles`; the gap file and every basin file the reader is asked for, the ``.nc`` and the
+    package series file, are checked against the receipt before the reader is called; a reader settled at
+    interface point A that opens other package files needs them added here) and ``record`` (written as the score file's ``slot`` entry). Without it, the
     development path runs unchanged."""
     root = Path(project_root or _PROJECT_ROOT)
     cycle = int(cycle)

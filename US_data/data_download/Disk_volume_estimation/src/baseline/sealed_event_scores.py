@@ -357,7 +357,7 @@ def freeze_slot(*, stage_id: str, slot: str, manifest: Mapping, scoring_procedur
     _check_slot(slot)
     p = _prepare(stage_id=stage_id, slot=slot, manifest=manifest, scoring_procedure=scoring_procedure,
                  entry_point=ENTRY_FREEZE, dev_freeze_dir=dev_freeze_dir, dev_freeze_sha256=dev_freeze_sha256)
-    edges = _bin_edges(p["dev"])  # before anything is set aside or written
+    edges = _bin_edges(p["dev"])  # before anything is set aside or frozen (verify's scoring record is written)
     paths = p["op"]["paths"]
     set_aside = None
     if paths["temp"].exists():
