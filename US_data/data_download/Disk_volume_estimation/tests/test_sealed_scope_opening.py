@@ -1099,3 +1099,25 @@ def test_a_claimed_not_finalised_opening_reads_as_before_inside_the_block(L):
         nre.check_opening_run_folder(cfg, run)
         with pytest.raises(nre.RawSpaceEvaluationError, match="not inside the claimed staging folder"):
             nre.check_opening_run_folder(cfg, L.tmp)
+
+
+# ----------------------------------------------------------------------------- the development freeze pin
+
+@pytest.mark.parametrize("rule, ok", [
+    ({"id": "e", sealed.DEV_FREEZE_PIN_KEY: "a" * 64}, True),
+    ({"id": "e"}, False),
+    ({sealed.DEV_FREEZE_PIN_KEY: "A" * 64}, False),
+    ({sealed.DEV_FREEZE_PIN_KEY: "a" * 65}, False),
+    ({sealed.DEV_FREEZE_PIN_KEY: 7}, False),
+    ("not a mapping", False),
+])
+def test_the_procedure_pins_the_development_freeze_in_its_event_rule(rule, ok):
+    """Item 6 (Omri 2026-12-13): ``event_rule[DEV_FREEZE_PIN_KEY]`` is the WY2021-25 development freeze
+    manifest sha256 the claim records with the procedure."""
+    if ok:
+        assert sealed.procedure_dev_freeze_pin({"event_rule": rule}) == "a" * 64
+    else:
+        with pytest.raises(sealed.SealedScopeOpeningError, match="must pin the WY2021-25 development freeze"):
+            sealed.procedure_dev_freeze_pin({"event_rule": rule})
+    with pytest.raises(sealed.SealedScopeOpeningError, match="must pin"):
+        sealed.procedure_dev_freeze_pin({})

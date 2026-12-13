@@ -303,6 +303,23 @@ def build_scoring_procedure(*, stage_id: str, scoring_commit: str, scoring_files
     return verify_scoring_procedure(body)
 
 
+#: The key of the scoring procedure's ``event_rule`` that pins the WY2021-25 development freeze (the 0.02-floor
+#: freeze) by its manifest sha256 (Omri 2026-12-13). The claim records the procedure's sha256 in the receipt,
+#: so the pin is part of the claim; every event-score job refuses any other development freeze.
+DEV_FREEZE_PIN_KEY = "dev_freeze_manifest_sha256"
+
+
+def procedure_dev_freeze_pin(proc: Mapping) -> str:
+    """The development freeze manifest sha256 the scoring procedure pins (``event_rule[DEV_FREEZE_PIN_KEY]``);
+    refuses a procedure without a well-formed pin."""
+    rule = proc.get("event_rule")
+    pin = rule.get(DEV_FREEZE_PIN_KEY) if isinstance(rule, Mapping) else None
+    if not isinstance(pin, str) or not _HEX64.match(pin):
+        raise SealedScopeOpeningError(f"scoring procedure event_rule.{DEV_FREEZE_PIN_KEY} must pin the WY2021-25 "
+                                      f"development freeze by its manifest sha256 (64 lower-case hex); got {pin!r}")
+    return pin
+
+
 def _check_scoring_path(rel) -> None:
     """A scoring file is named by a plain project-relative path with forward
     slashes: not absolute, no ``..``, no drive or backslash (so the same name

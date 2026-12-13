@@ -347,6 +347,20 @@ def test_claim_refuses_before_claiming(C):
     assert not sealed.scope_root(STAGE, WY).exists()
 
 
+def test_claim_needs_the_development_freeze_pin_in_the_scoring_procedure(C):
+    """Item 6 (Omri 2026-12-13): the procedure the claim records pins the development freeze; without the pin
+    nothing is claimed."""
+    assert sealed.procedure_dev_freeze_pin(C.procedure) == "f" * 64
+    rule = {k: v for k, v in C.procedure["event_rule"].items() if k != sealed.DEV_FREEZE_PIN_KEY}
+    body = {k: v for k, v in C.procedure.items() if k not in ("checksum_sha256", "event_rule")}
+    unpinned = sealed.build_scoring_procedure(**{k: v for k, v in body.items() if k in (
+        "stage_id", "scoring_commit", "threshold_method", "metric_spec", "comparisons", "presentation")},
+        scoring_files=list(C.procedure["scoring_files"]), event_rule=rule)
+    with pytest.raises(sealed.SealedScopeOpeningError, match="must pin the WY2021-25 development freeze"):
+        C.step_claim(scoring_procedure=unpinned)
+    assert not sealed.scope_root(STAGE, WY).exists()
+
+
 # ----------------------------------------------------------------------------- held-out attribute coverage
 # Omri 2026-12-13: every held-out basin needs an area and a slope value before a held-out slot is claimed.
 # Made-up ids and files only; no held-out list is read.

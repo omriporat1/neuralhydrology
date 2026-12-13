@@ -328,7 +328,8 @@ class Opening:
         self.procedure = sealed.build_scoring_procedure(
             stage_id="stage1", scoring_commit=COMMIT, scoring_files=["src/scores.py", "src/events.py"],
             threshold_method={"synthetic": "test only"}, metric_spec={"id": "synthetic"},
-            event_rule={"id": "synthetic"}, comparisons=["synthetic"], presentation={"reports": "per scope"})
+            event_rule={"id": "synthetic", sealed.DEV_FREEZE_PIN_KEY: "f" * 64}, comparisons=["synthetic"],
+            presentation={"reports": "per scope"})
         self.procedure_path = tmp_path / "procedure.json"
         _write(self.procedure_path, self.procedure)
         self.manifest_path = tmp_path / "manifest.json"

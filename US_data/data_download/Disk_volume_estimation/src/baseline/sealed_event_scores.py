@@ -50,6 +50,9 @@ Rule A4 on a sealed slot's own threshold table (Omri 2026-12-13): if the table i
 freeze's, its q2-lifted share is computed on that table alone; above 3 % the freeze stops, and it goes on only
 with an Omri-approved acceptance record pinned by sha256 (:func:`lift_share_acceptance`), recorded in the
 freeze manifest's ``slot`` entry and in the closing record. Without the record the stop is final.
+
+The development freeze (the 0.02-floor WY2021-25 freeze) is pinned in the scoring procedure the claim
+records (``event_rule[sealed.DEV_FREEZE_PIN_KEY]``, Omri 2026-12-13); both jobs refuse any other.
 """
 from __future__ import annotations
 
@@ -384,6 +387,10 @@ def _prepare(*, stage_id: str, slot: str, manifest: Mapping, scoring_procedure: 
     scope = _check_slot(slot)
     record = sealed.verify_scope_for_scoring(stage_id, scope, scoring_procedure=scoring_procedure,
                                              entry_point=entry_point)
+    pin = sealed.procedure_dev_freeze_pin(scoring_procedure)  # the claimed procedure's pin (Omri 2026-12-13)
+    if str(dev_freeze_sha256).lower() != pin:
+        raise SealedEventScoresError(f"development freeze {dev_freeze_sha256} is not the one the claimed scoring "
+                                     f"procedure pins ({pin})")
     op = _check_opening(stage_id, slot, manifest, record)
     per_cycle = _check_slot_outputs(op, slot, manifest)
     summaries = _read_summaries(slot, per_cycle)

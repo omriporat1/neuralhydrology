@@ -140,7 +140,8 @@ def _build(tmp_path: Path, monkeypatch, slot: str = "dev_wy2026", *, dev_table_s
                 "rescore": False, "head": "h" * 40}
 
     monkeypatch.setattr(sealed, "verify_scope_for_scoring", verify)
-    args = {"stage_id": STAGE, "slot": slot, "manifest": manifest, "scoring_procedure": {"fake": True},
+    args = {"stage_id": STAGE, "slot": slot, "manifest": manifest,
+            "scoring_procedure": {"fake": True, "event_rule": {sealed.DEV_FREEZE_PIN_KEY: dev_sha}},
             "dev_freeze_dir": dev_dir, "dev_freeze_sha256": dev_sha}
     return SimpleNamespace(root=root, final=final, receipt=receipt_path, table=table, trec=trec, pkg=pkg,
                            args=args, calls=calls, paths=se.slot_paths(STAGE, slot), sd=sd)
@@ -299,8 +300,9 @@ def test_point_c_a_development_freeze_without_the_edges_refuses_before_anything_
     o.paths["temp"].mkdir(parents=True)  # a crashed earlier freeze: not set aside by a refused job
     before = sorted(x.name for x in o.paths["temp"].parent.iterdir())
     d, sha = _dev_freeze(tmp_path / "x", table_sha=sha256_path(o.table), **dev_change)
+    proc = {"fake": True, "event_rule": {sealed.DEV_FREEZE_PIN_KEY: sha}}
     with pytest.raises(se.SealedEventScoresError, match=match):
-        se.freeze_slot(**{**o.args, "dev_freeze_dir": d, "dev_freeze_sha256": sha})
+        se.freeze_slot(**{**o.args, "dev_freeze_dir": d, "dev_freeze_sha256": sha, "scoring_procedure": proc})
     assert got["freeze"] == [] and not (o.paths["temp"] / se.FROZEN_DIR).exists()
     assert sorted(x.name for x in o.paths["temp"].parent.iterdir()) == before
 
@@ -435,14 +437,43 @@ def test_a_run_data_dir_other_than_the_receipt_package_refuses(tmp_path, monkeyp
 def test_the_development_freeze_must_not_be_a_slot_freeze(tmp_path, monkeypatch):
     o = _build(tmp_path, monkeypatch)
     d, sha = _dev_freeze(tmp_path / "x", table_sha=sha256_path(o.table), slot={"slot": "dev_wy2026"})
+    proc = {"fake": True, "event_rule": {sealed.DEV_FREEZE_PIN_KEY: sha}}
     with pytest.raises(se.SealedEventScoresError, match="not the development freeze"):
-        se.freeze_slot(**{**o.args, "dev_freeze_dir": d, "dev_freeze_sha256": sha})
+        se.freeze_slot(**{**o.args, "dev_freeze_dir": d, "dev_freeze_sha256": sha, "scoring_procedure": proc})
 
 
-def test_a_wrong_development_freeze_pin_refuses(tmp_path, monkeypatch):
+def test_a_freeze_manifest_other_than_its_pin_refuses(tmp_path, monkeypatch):
     o = _build(tmp_path, monkeypatch)
+    proc = {"fake": True, "event_rule": {sealed.DEV_FREEZE_PIN_KEY: "0" * 64}}
     with pytest.raises(ev.WyRotationEventScoreError):
-        se.freeze_slot(**{**o.args, "dev_freeze_sha256": "0" * 64})
+        se.freeze_slot(**{**o.args, "dev_freeze_sha256": "0" * 64, "scoring_procedure": proc})
+
+
+@pytest.mark.parametrize("entry", ["freeze", "score"])
+def test_a_development_freeze_other_than_the_claimed_procedures_pin_refuses(tmp_path, monkeypatch, entry):
+    """Item 6 (Omri 2026-12-13): the claim records the development freeze pin in the scoring procedure; every
+    event-score job refuses another development freeze, before reading it or the opening."""
+    o = _build(tmp_path, monkeypatch)
+    other, other_sha = _dev_freeze(tmp_path / "other", table_sha="d" * 64)
+    assert other_sha != o.args["dev_freeze_sha256"]
+    monkeypatch.setattr(ev, "load_frozen", lambda *a, **k: pytest.fail("the development freeze was read"))
+    monkeypatch.setattr(se, "_check_opening", lambda *a, **k: pytest.fail("the opening was read"))
+    args = {**o.args, "dev_freeze_dir": other, "dev_freeze_sha256": other_sha}
+    with pytest.raises(se.SealedEventScoresError, match="not the one the claimed scoring procedure pins"):
+        if entry == "freeze":
+            se.freeze_slot(**args)
+        else:
+            se.score_slot(**args, ack_counts_sha256="1" * 64, series_reader=_reader)
+    assert o.calls == [("verify", se.ENTRY_FREEZE if entry == "freeze" else se.ENTRY_SCORE)]
+
+
+@pytest.mark.parametrize("rule", [None, {}, {"id": "e"}, {sealed.DEV_FREEZE_PIN_KEY: "A" * 64},
+                                  {sealed.DEV_FREEZE_PIN_KEY: "0" * 63}, "not a mapping"])
+def test_a_scoring_procedure_without_a_development_freeze_pin_refuses(tmp_path, monkeypatch, rule):
+    o = _build(tmp_path, monkeypatch)
+    proc = {"fake": True} if rule is None else {"fake": True, "event_rule": rule}
+    with pytest.raises(sealed.SealedScopeOpeningError, match="must pin the WY2021-25 development freeze"):
+        se.freeze_slot(**{**o.args, "scoring_procedure": proc})
 
 
 def test_dev_wy2026_table_other_than_the_development_freeze_refuses(tmp_path, monkeypatch):

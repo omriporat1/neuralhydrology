@@ -392,6 +392,9 @@ def step_claim(*, stage_id: str, scope_id: str, approval_path, manifest: Mapping
     ``slot_packages``: {slot: package name} for each slot of the scope.
     Every file a slot reads is hashed before the claim
     (:func:`package_file_identities`) and the receipt records each sha256.
+    The scoring procedure must pin the development freeze
+    (``event_rule[sealed.DEV_FREEZE_PIN_KEY]``, Omri 2026-12-13); the receipt
+    records the procedure's sha256, so the pin is part of the claim.
     For the held-out scope, ``holdout_attributes`` ({key: value} for
     ``HOLDOUT_ATTRIBUTE_KEYS``, optionally ``gap_list`` and ``gap_list_sha256``)
     is required and :func:`check_holdout_attribute_coverage` runs before
@@ -399,6 +402,7 @@ def step_claim(*, stage_id: str, scope_id: str, approval_path, manifest: Mapping
     Returns {receipt, ledger_line, thresholds, run_folders}."""
     project_root = Path(project_root or sealed.project_root())
     check_no_rescore_path_needed(stage_id, scope_id)
+    sealed.procedure_dev_freeze_pin(scoring_procedure)  # the development freeze pin goes into the claim (item 6)
     if scope_id == w.HOLDOUT_SCOPE_ID:
         if holdout_basin_file is None or not holdout_attributes:
             raise SealedOpeningRunnerError(f"scope {scope_id}: the held-out basin file and the held-out attribute "
