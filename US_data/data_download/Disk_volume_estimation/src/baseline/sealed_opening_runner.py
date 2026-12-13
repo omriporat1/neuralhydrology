@@ -62,7 +62,6 @@ PERIOD = w.OPENING_NH_PERIOD
 CYCLES = tuple(range(1, sc.N_CYCLES + 1))
 ENTRY_CYCLE = "src.baseline.sealed_opening_runner.step_cycle"
 ENTRY_FINALISE = "src.baseline.sealed_opening_runner.step_finalise"
-ENTRY_EVENT_SCORES = "src.baseline.sealed_opening_runner.run_event_scores_step"
 
 
 class SealedOpeningRunnerError(RuntimeError):

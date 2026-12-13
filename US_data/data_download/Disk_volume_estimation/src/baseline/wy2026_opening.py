@@ -724,7 +724,9 @@ def event_score_inputs(manifest: Mapping, *, stage_id: str, slot: str) -> dict:
     at the end; the job refuses if that slot's final folder exists (choice 2).
     A failed event-score job (no final folder for its slot) is a technical
     rerun on the same locked predictions, not a second opening; the temporary
-    folder it left is set aside, never read as output. Each scope has its own opening (opened when ready,
+    folder it left is set aside, never read as output, except that the score
+    job of the same slot reads its own frozen inputs from ``staging/frozen/``
+    after Omri's acknowledgement (review 2026-12-13, finding 7). Each scope has its own opening (opened when ready,
     independently of the other scope); the two are reported separately, never
     pooled.
 

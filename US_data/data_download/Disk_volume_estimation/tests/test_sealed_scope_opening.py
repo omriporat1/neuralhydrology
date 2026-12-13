@@ -389,6 +389,23 @@ def test_the_minimum_scoring_files_are_always_frozen(L):
         _procedure()
 
 
+def test_the_minimum_scoring_files_cover_every_project_module_the_sealed_event_score_entry_imports():
+    # review 2026-12-13, finding 8: the entry ran through two modules the frozen list left out
+    import ast
+    from pathlib import Path
+    project = Path(__file__).resolve().parents[1]
+    tree = ast.parse((project / "src/baseline/sealed_event_scores.py").read_text(encoding="utf-8"))
+    imported = {f"src/baseline/{a.name}.py" for node in ast.walk(tree)
+                if isinstance(node, ast.ImportFrom) and node.level == 1 and not node.module for a in node.names}
+    imported |= {f"src/baseline/{node.module}.py" for node in ast.walk(tree)
+                 if isinstance(node, ast.ImportFrom) and node.level == 1 and node.module}
+    assert {"src/baseline/sealed_opening_hour_scores.py", "src/baseline/wy2026_opening.py"} <= imported
+    # the receipt/hash helpers (atomic_shard_store) and the scope rules (sealed_scope_opening) are the
+    # freeze machinery itself, not scoring code
+    assert imported - {"src/baseline/atomic_shard_store.py", "src/baseline/sealed_scope_opening.py"} \
+        <= set(sealed.MIN_SCORING_FILES)
+
+
 def test_a_minimum_scoring_file_edited_since_the_freeze_refuses(L):
     path = L.repo / "src/baseline/nh_raw_space_evaluation.py"
     path.write_text("# a change to the inverse conversion\n", encoding="utf-8")

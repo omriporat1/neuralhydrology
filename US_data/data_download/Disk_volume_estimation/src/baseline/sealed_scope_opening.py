@@ -138,6 +138,8 @@ SCORING_PROCEDURE_ID = "flashnh_sealed_scope_scoring_procedure"
 # gap_mask_io and wy_rotation_split.
 # Omri, 2026-12-08 (sealed event-score step; build plan interface point D):
 # also the sealed event-score entry, before any claim freezes the list.
+# Review 2026-12-13, finding 8: also the two modules that entry imports and
+# runs through (the opening's hour-based scoring and the WY2026 opening layout).
 MIN_SCORING_FILES = (
     "src/baseline/wy_rotation_event_scores.py",                 # event scores
     "src/baseline/wy_rotation_scoring.py",                      # hour-based scores
@@ -150,6 +152,8 @@ MIN_SCORING_FILES = (
     "src/baseline/gap_mask_io.py",                              # gap masks
     "src/baseline/wy_rotation_split.py",                        # split periods
     "src/baseline/sealed_event_scores.py",                      # sealed event-score entry (2026-12-08, point D)
+    "src/baseline/sealed_opening_hour_scores.py",               # imported by the entry (review 2026-12-13, finding 8)
+    "src/baseline/wy2026_opening.py",                           # imported by the entry (review 2026-12-13, finding 8)
 )
 SCORING_PROCEDURE_KEYS = ("procedure_id", "stage_id", "scoring_commit", "scoring_files", "threshold_method",
                           "threshold_method_sha256", "metric_spec", "event_rule", "comparisons", "presentation")
