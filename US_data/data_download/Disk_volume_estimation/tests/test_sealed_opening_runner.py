@@ -1271,7 +1271,12 @@ def test_s1_sbatch_forwards_holdout_and_acceptance_flags_on_the_freeze():
                                    {"HOLDOUT_TABLE": "t.csv", "HOLDOUT_TABLE_SHA256": "xyz"}])
 def test_s1_sbatch_refuses_half_a_pair_or_a_bad_sha(extra):
     out = _sbatch_command("event-scores-freeze", extra)
-    assert out.returncode != 0
+    assert out.returncode != 0 and out.stderr.strip()
+
+
+def test_s1_sbatch_score_refuses_holdout_variables():
+    out = _sbatch_command("event-scores-score", {"ACK": _SHA2, "HOLDOUT_TABLE": "t.csv"})
+    assert out.returncode == 1 and "belong to the freeze only" in out.stderr
 
 
 def _submit_export(phase: str, extra: dict):

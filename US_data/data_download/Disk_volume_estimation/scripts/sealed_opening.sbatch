@@ -108,6 +108,8 @@ case "${STEP}" in
             : "${ACK:?the observed counts sha256 Omri acknowledged}"
             [[ "${ACK}" =~ ^[0-9a-f]{64}$ ]] || { echo "ACK is not a sha256" >&2; exit 1; }
             RUN+=(--ack "${ACK}")
+            [[ -z "${HOLDOUT_TABLE:-}${HOLDOUT_TABLE_SHA256:-}${LIFT_SHARE_ACCEPTANCE:-}${LIFT_SHARE_ACCEPTANCE_SHA256:-}" ]] \
+                || { echo "the held-out table and acceptance variables belong to the freeze only" >&2; exit 1; }
         else
             [[ -z "${ACK:-}" ]] || { echo "the freeze takes no ACK" >&2; exit 1; }
             RUN+=(--workers "${SLURM_CPUS_PER_TASK:-1}")
