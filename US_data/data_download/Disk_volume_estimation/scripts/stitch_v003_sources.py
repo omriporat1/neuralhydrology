@@ -19,7 +19,8 @@ Writes, under a NEW ``--output-root`` (refuses to touch an existing one):
   in the same NetCDF layout as the v001 target package (``qobs_m3s`` on
   ``date``). In the WY2026 part, negative flows are set to missing (counted
   per basin, values never reported); a basin with no WY2026 series (listed
-  in ``stations_no_wy2026_data.txt``) gets all-missing WY2026 rows. No basin
+  in ``stations_no_wy2026_data.txt``) gets all-missing WY2026 rows; its
+  WY2026 file, if there is one, must hold only missing cells. No basin
   is dropped (WY2026 data plan U6);
 * ``fullperiod_missing_hour_products_v003.csv`` -- the v002 gap inventory plus
   the January-September 2026 rows, built from the forcing month manifests by
@@ -427,6 +428,14 @@ def _read_wy2026_target(path: Path | None, plan: StitchPlan, label: str) -> tupl
     return part, int(neg.sum())
 
 
+def _wy2026_file_has_any_value(path: Path, label: str) -> bool:
+    """Whether the WY2026 file holds any non-missing cell (only yes/no, no value)."""
+    with xr.open_dataset(path) as ds:
+        if WY2026_TARGET_VAR not in ds.data_vars:
+            raise StitchError(f"{label}: WY2026 target file has no {WY2026_TARGET_VAR}")
+        return bool((~np.isnan(ds[WY2026_TARGET_VAR].values)).any())
+
+
 def write_target_nc(path: Path, basin_id: str, values: np.ndarray, plan: StitchPlan,
                     wy2026_present: bool, n_negative: int) -> None:
     ds = xr.Dataset(
@@ -502,18 +511,25 @@ def _stitch_one_basin(basin_id, lab, inputs, plan, gap_hours, no_wy2026, forcing
     forcing.to_parquet(fo)
 
     listed = basin_id in no_wy2026
-    if t2.is_file() and listed:
-        raise StitchError(f"{lab}: listed as having no WY2026 series, but a WY2026 file exists")
-    if not t2.is_file() and not listed:
+    has_file = t2.is_file()
+    if not has_file and not listed:
         raise StitchError(f"{lab}: WY2026 target file missing and not listed in {NO_WY2026_LIST_NAME}")
+    # The WY2026 fetch writes a file for every station, also for those on the
+    # no-data list (all hours missing). A listed station's file is accepted
+    # only if it holds no non-missing cell; it then gives all-missing rows,
+    # the same as a listed station without a file.
+    if has_file and listed and _wy2026_file_has_any_value(t2, lab):
+        raise StitchError(
+            f"{lab}: listed as having no WY2026 data, but its WY2026 file holds non-missing values"
+        )
     old = _read_v001_target(t1, plan, lab)
-    new, n_neg = _read_wy2026_target(None if listed else t2, plan, lab)
+    new, n_neg = _read_wy2026_target(t2 if has_file else None, plan, lab)
     to = target_out / f"{basin_id}.nc"
     write_target_nc(to, basin_id, np.concatenate([old, new]), plan, not listed, n_neg)
 
     ins = [[basin_id, role, str(p), sha256_of(p)]
            for role, p in (("v001_forcing", f1), ("wy2026_forcing", f2), ("v001_target", t1))]
-    if not listed:
+    if has_file:
         ins.append([basin_id, "wy2026_target", str(t2), sha256_of(t2)])
     outs = [[basin_id, role, str(p.relative_to(staging)).replace(os.sep, "/"), sha256_of(p)]
             for role, p in (("forcing", fo), ("target", to))]

@@ -296,9 +296,48 @@ def test_missing_wy2026_target_not_listed_fails(fx, tmp_path):
     assert not (tmp_path / "out").exists()
 
 
-def test_listed_basin_with_wy2026_file_fails(fx, tmp_path):
+def test_listed_basin_with_valued_wy2026_file_fails(fx, tmp_path):
     (fx.t2 / st.NO_WY2026_LIST_NAME).write_text(f"{NODATA}\n{DEV_A}\n", encoding="utf-8")
-    with pytest.raises(st.StitchError, match="listed as having no WY2026 series"):
+    with pytest.raises(st.StitchError, match="holds non-missing values"):
+        _run(fx, tmp_path / "out")
+    assert not (tmp_path / "out").exists()
+
+
+def test_listed_basin_with_one_value_outside_taken_hours_fails(fx, tmp_path):
+    # A single non-missing cell before 2026-01-01 still contradicts the list.
+    wy_idx = fx.index[fx.index >= fx.index[0]]
+    vals = np.full(len(wy_idx), np.nan, dtype=np.float32)
+    vals[0] = 1.0
+    _wy2026_target(fx.t2 / "canonical_merged" / f"{NODATA}_hourly.nc", wy_idx, vals)
+    with pytest.raises(st.StitchError, match="holds non-missing values"):
+        _run(fx, tmp_path / "out")
+
+
+def test_listed_basin_with_all_missing_wy2026_file_is_absent(fx, tmp_path):
+    # The real WY2026 fetch writes an all-missing file for every listed station.
+    wy_idx = fx.index[fx.index >= fx.index[0]]
+    empty = fx.t2 / "canonical_merged" / f"{NODATA}_hourly.nc"
+    _wy2026_target(empty, wy_idx, np.full(len(wy_idx), np.nan, dtype=np.float32))
+    out = tmp_path / "out"
+    manifest, _ = _run(fx, out)
+    s = manifest["summary"]
+    assert s["n_basins_without_wy2026_series"] == 1
+    rows = {r["basin_id"]: r for r in csv.DictReader(open(out / "wy2026_target_negative_counts.csv",
+                                                          encoding="utf-8"))}
+    assert rows[NODATA]["wy2026_series"] == "absent" and rows[NODATA]["n_negative_set_missing"] == "0"
+    with xr.open_dataset(out / "targets" / "time_series" / f"{NODATA}.nc") as ds:
+        assert ds.attrs["wy2026_series_present"] == "false"
+        vals = ds["qobs_m3s"].values
+    assert np.isnan(vals[len(fx.v001_index):]).all()
+    ins = list(csv.DictReader(open(out / "input_checksums.csv", encoding="utf-8")))
+    assert any(r["basin_id"] == NODATA and r["role"] == "wy2026_target" for r in ins)
+
+
+def test_listed_basin_all_missing_file_wrong_grid_fails(fx, tmp_path):
+    wy_idx = fx.index[fx.index >= fx.index[0]][:-1]
+    _wy2026_target(fx.t2 / "canonical_merged" / f"{NODATA}_hourly.nc", wy_idx,
+                   np.full(len(wy_idx), np.nan, dtype=np.float32))
+    with pytest.raises(st.StitchError, match="does not cover exactly"):
         _run(fx, tmp_path / "out")
 
 
