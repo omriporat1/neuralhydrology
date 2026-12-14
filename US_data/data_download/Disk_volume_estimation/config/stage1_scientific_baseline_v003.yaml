@@ -1,0 +1,265 @@
+# Flash-NH Stage 1 — Scientific Baseline Policy (machine-readable)
+# policy_name: stage1_scientific_baseline_v003
+#
+# PERIOD EXTENSION of stage1_scientific_baseline_v001 for training package
+# v003 (= package v002 + water year 2026). Decision D1 approved by Omri on
+# 2026-12-14, with D2 option 1: package v003 keeps the v001/v002 source
+# values up to 2025-12-31T23:00Z and uses the WY2026 sources from
+# 2026-01-01T00:00Z on.
+#
+# Every value below is identical to stage1_scientific_baseline_v001.yaml
+# except these, all of which follow from the longer period:
+#   - policy_name: stage1_scientific_baseline_v003; policy_version: 1
+#     (first version of this file);
+#   - new identity keys derived_from_policy and period_extension.*;
+#   - period.end_utc 2026-09-30T23:00:00Z; period.expected_hours 52272
+#     (45,720 + 6,552 hours for 2026-01-01T00 .. 2026-09-30T23);
+#   - temporal_split.test.end 2026-09-30 (test split runs to the new period
+#     end; training/validation/test starts are unchanged);
+#   - gap_policy.expected_rtma_gap_hours 3 (one more archive-gap hour,
+#     RTMA 2026-09-23T19:00Z); expected_mrms_gap_hours stays 136
+#     (January-September 2026 has no MRMS gap hour).
+# The header text below is v001's, kept unchanged for traceability.
+#
+# Single machine-readable source of the binding Stage 1 scientific policy
+# signed off at Milestone 2K-G-H (docs/stage1_scientific_baseline_design.md)
+# with the 2K-G-I I-0 sign-offs and the history-only gap-mask correction
+# (docs/stage1_baseline_package_implementation_plan.md §7/§9/§12/§14/§15/§21).
+#
+# policy_version 2 (2026-07-20): static_attributes.* reconciled to the
+# accepted stage1_static_attributes_v002 matrix (see docs/decision_log.md,
+# 2026-07-20 entries). No scientific decision was reopened; only the
+# matrix identity/shape/checksum fields changed to match the artifact
+# already accepted in commit 2f78e45.
+#
+# Portable scientific policy ONLY: no machine paths (h2o/Moriah/local
+# absolute paths), no credentials, no Slurm resources, no run-specific
+# output paths. Data locations are CLI arguments to the consuming scripts,
+# per repository convention.
+#
+# Consumers must load this file through
+# src/baseline/policy.py::load_stage1_baseline_policy (which pins every
+# binding value) and record this file's sha256 in their run provenance.
+#
+# List order is binding wherever a list appears below (leads, seq_lengths,
+# dynamic_inputs, ...): consumers may rely on the recorded order, and the
+# validator rejects reordering.
+
+policy_name: stage1_scientific_baseline_v003
+policy_version: 1
+
+derived_from_policy: stage1_scientific_baseline_v001
+period_extension:
+  decision: "D1"
+  approved_date: "2026-12-14"
+  v001_sources_until_utc: "2025-12-31T23:00:00Z"
+  wy2026_sources_from_utc: "2026-01-01T00:00:00Z"
+
+signed_off:
+  milestone: "2K-G-H"
+  date: "2026-07-12"
+  commit: "e860316"
+
+# ---------------------------------------------------------------------------
+# Research period (curated-product timeline through WY2026; 52,272 hourly steps)
+# ---------------------------------------------------------------------------
+period:
+  start_utc: "2020-10-14T00:00:00Z"
+  end_utc: "2026-09-30T23:00:00Z"
+  expected_hours: 52272
+
+# ---------------------------------------------------------------------------
+# Temporal split (design doc §8; same basins across periods — see plan §6)
+# ---------------------------------------------------------------------------
+temporal_split:
+  training:
+    start: "2020-10-14"
+    end: "2023-12-31"
+  validation:
+    start: "2024-01-01"
+    end: "2024-12-31"
+  test:
+    start: "2025-01-01"
+    end: "2026-09-30"
+
+# ---------------------------------------------------------------------------
+# Basin universe (plan §5; eligible list is a FUTURE artifact — promoted at
+# I-A5 after h2o re-export + checksum verification; loaders must not require
+# it to exist yet)
+# ---------------------------------------------------------------------------
+basin_universe:
+  initial_manifest: config/stage1_initial_training_basin_manifest.csv
+  eligible_basins_list: config/stage1_baseline_splits_v001/eligible_basins_v001.txt
+  expected_eligible_count: 2752
+  expected_nonca_count: 2557
+  expected_ca_count: 195
+  excluded_staids: ["02299472", "04073468"]
+  policy_excluded_target_status: [TARGET_OPERATIONAL_REVIEW]
+  california:
+    membership_rule: "STATE == CA"
+    excluded_stages_1_3: true
+
+# ---------------------------------------------------------------------------
+# Spatial split (signed off 2026-07-13; candidate method subject to machine
+# audit + human QC — not a guarantee the first generated split is accepted)
+# ---------------------------------------------------------------------------
+spatial_split:
+  seed: 42
+  nonca_holdout_fraction: 0.10
+  holdout_tolerance: 0.02
+  geography_field: HUC02
+  area_field: DRAIN_SQKM
+  hydroclimate_field: ari_ix_uav
+  area_binning: terciles
+  hydroclimate_binning: terciles
+  min_composite_stratum_size: 10
+  method_status: candidate_subject_to_machine_and_human_qc
+  california_finetune_fraction: 0.90
+  california_stratification: area_and_aridity_not_huc02_dependent
+  # Basins missing the hydroclimate stratifier (ari_ix_uav) are never
+  # stratified/sampled: they go straight to the training role of their
+  # population (development_train for non-CA, california_finetune_train for
+  # CA) and can never land in a holdout role. v001 has 5 such basins, all
+  # non-CA (Option B, signed off 2026-07-13; see decision_log.md).
+  missing_hydroclimate_policy:
+    rule: assign_to_training_role_directly
+    applies_to_field: ari_ix_uav
+    assignment_reason: missing_hydroatlas_stratifier
+    excluded_from_stratification: true
+    never_in_holdout: true
+    known_missing_count_v001: 5
+  # Simplified, single-level sparse-stratum fallback (supersedes any older
+  # multi-level pooling text in docs/): a composite stratum with fewer than
+  # min_composite_stratum_size basins is pooled ONCE with its siblings, and a
+  # pool that is still too small goes to training in full. There is no
+  # intermediate HUC02 x area layer and a sufficient stratum is never
+  # downgraded merely because another stratum in the same HUC02 is sparse.
+  fallback_policy:
+    ladder: single_level_huc02_sparse_pool
+    step_1: "stratum = HUC02 x area_tercile x aridity_tercile; n >= min_composite_stratum_size -> direct random ~nonca_holdout_fraction holdout"
+    step_2: "strata with n < min_composite_stratum_size pool ALL such basins within the same HUC02 into ONE HUC02-level sparse pool; pool n >= min_composite_stratum_size -> random ~nonca_holdout_fraction holdout from the pool; else the entire pool -> development_train"
+    no_intermediate_huc02_area_layer: true
+    no_whole_huc02_downgrade_for_sibling_sparsity: true
+  # California's ladder is the same shape as fallback_policy but statewide
+  # (no HUC02 grouping key) and pools into a single fallback -> california_finetune_train.
+  california_fallback_policy:
+    ladder: single_level_statewide_sparse_pool
+    step_1: "stratum = area_tercile x aridity_tercile (HUC02 is diagnostic only, not a grouping key); n >= min_composite_stratum_size -> direct random holdout at (1 - california_finetune_fraction)"
+    step_2: "strata with n < min_composite_stratum_size pool ALL such basins statewide into ONE sparse pool; pool n >= min_composite_stratum_size -> random holdout from the pool; else the entire pool -> california_finetune_train"
+  # The 8-12% band (nonca_holdout_fraction +/- holdout_tolerance) is binding;
+  # the exact resulting basin count is not -- per-stratum rounding means the
+  # generator is not expected to hit an exact global count, and no specific
+  # count (e.g. 255 vs 256 non-CA, 19 vs 20 CA) is pinned as policy.
+  exact_holdout_count_binding: false
+  largest_remainder_optimization_used: false
+
+# ---------------------------------------------------------------------------
+# Target (design doc §5/§5a; mm/h computed at package-build time; all four
+# leads in the first package; NH inverse scaling returns mm/h only —
+# official metrics are Flash-NH-computed in raw m3/s)
+# ---------------------------------------------------------------------------
+target:
+  source_variable: qobs_m3s
+  training_units: mm_per_h_equivalent_runoff_depth
+  conversion_constant: 3.6           # q_mm_per_h = q_m3s * 3.6 / area_km2
+  area_field: DRAIN_SQKM
+  area_units: km2
+  leads_hours: [1, 3, 6, 12]
+  primary_lead: 6
+  secondary_lead: 12
+  diagnostic_leads: [1, 3]
+  variable_name_template: "qobs_mm_per_h_lead{lead:02d}"
+  package_dtype: float32
+  internal_dtype: float64
+  evaluation_units: "m3/s"
+
+# ---------------------------------------------------------------------------
+# Sequence lengths (design doc §9a — binding; 168/336 are Stage 2, forbidden
+# in Stage 1)
+# ---------------------------------------------------------------------------
+seq_lengths_hours: [12, 24, 48, 72]
+forbidden_seq_lengths_hours: [168, 336]
+
+# ---------------------------------------------------------------------------
+# Gap policy (design doc §6 + plan §12/§14 as corrected 2026-07-13:
+# HISTORY-ONLY forcing mask — no forcing-gap check at the target hour;
+# the broader 2K-G-G counting convention is a conservative upper bound, not
+# the implementation. NH integration mechanism is NOT encoded here — gated
+# on I-D2-pre Moriah verification.)
+# ---------------------------------------------------------------------------
+gap_policy:
+  forcing_history_policy: hard_exclude_if_history_intersects_gap
+  applies_to:
+    - training
+    - validation
+    - temporal_test
+    - spatial_holdout
+    - california_finetune
+    - california_holdout
+  expected_mrms_gap_hours: 136
+  expected_rtma_gap_hours: 3
+  include_rtma_in_history_mask: true
+  target_hour_forcing_gap_exclusion: false
+  qobs_nan_policy: target_masking_separate_from_forcing_mask
+  excluded_issue_time_report_text: "predictions unavailable due to required forcing history intersecting an archive gap"
+  nan_handling_method:
+    baseline_relies_on_it: false
+    unset_forbidden_when_nan_dynamic_inputs: true
+
+# ---------------------------------------------------------------------------
+# Dynamic inputs (design doc §1 — binding v001-core, order binding)
+# ---------------------------------------------------------------------------
+dynamic_inputs:
+  - mrms_qpe_1h_mm
+  - rtma_2t_K
+  - rtma_2d_K
+  - rtma_2sh_kgkg
+  - rtma_10u_ms
+  - rtma_10v_ms
+  - mrms_qpe_1h_mm_gap
+  - rtma_gap
+
+# ---------------------------------------------------------------------------
+# Static attributes (design doc §3; imputation signed off 2026-07-13,
+# plan §15/§21 item 2)
+# ---------------------------------------------------------------------------
+static_attributes:
+  matrix_name: stage1_static_attributes_v002
+  expected_rows: 2843
+  expected_columns: 523
+  expected_model_input_columns: 473
+  sha256: 4954a320d9e720dfaef29c05f77a505183e10bae4891cf06161958e17cdb2297
+  role_source: stage1_static_attributes_v002_column_manifest.json
+  allowed_role: model_input
+  forbidden_model_inputs: [STATE, HUC02, LAT_GAGE, LNG_GAGE]
+  imputation:
+    strategy: median
+    fit_basin_scope: development_training_only
+    apply_unchanged_to: [validation, temporal_test, spatial_holdout]
+    fail_if_all_nan_in_development_training: true
+    missingness_indicators_as_model_inputs: false
+  stage4_refit_scope: california_finetune_training_only
+
+# ---------------------------------------------------------------------------
+# NeuralHydrology compatibility expectations (Smoke 0/1-proven NH 1.13
+# compat set; custom-dataset name intentionally NOT encoded — gated on
+# I-D2-pre)
+# ---------------------------------------------------------------------------
+nh:
+  expected_version: "1.13.0"
+  dataset: generic
+  date_format: "DD/MM/YYYY"
+  head: regression
+  output_activation: linear
+  predict_last_n: 1
+
+# ---------------------------------------------------------------------------
+# Audit constants / requirements (plan §10/§11/§12)
+# ---------------------------------------------------------------------------
+audit:
+  roundtrip_float64_rtol: 1.0e-12
+  package_float32_rtol: 1.0e-5
+  independent_lead_alignment_audit_required: true
+  raw_space_evaluation_audit_required: true
+  forcing_gap_masks_history_only: true
+  consumers_must_record_policy_sha256: true

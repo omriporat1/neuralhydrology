@@ -1,10 +1,18 @@
 """Loader/validator for the Stage 1 scientific-baseline policy (Milestone 2K-G-I I-A1).
 
-Loads config/stage1_scientific_baseline_v001.yaml and validates it against
-the binding 2K-G-H / 2K-G-I sign-off values. The validator is deliberately
-version-specific: it pins the approved values one by one instead of
-implementing a general schema engine, so any drift between the YAML and the
-binding policy record fails loudly at load time with a path-oriented message.
+Loads config/stage1_scientific_baseline_v001.yaml (or a registered
+period-extended sibling such as config/stage1_scientific_baseline_v003.yaml)
+and validates it against the binding 2K-G-H / 2K-G-I sign-off values. The
+validator is deliberately version-specific: it pins the approved values one
+by one instead of implementing a general schema engine, so any drift between
+the YAML and the binding policy record fails loudly at load time with a
+path-oriented message.
+
+Period-dependent pins (identity, period end/hour count, test-split end and the
+archive-gap hour counts that follow from the period) are looked up by the
+file's ``policy_name`` in ``_PERIOD_PINS``. Naming the v001 policy yields
+exactly the values that were pinned before the registry existed; every other
+pin is shared by all registered policies. An unregistered name fails.
 
 Public API:
     load_stage1_baseline_policy(path) -> dict
@@ -158,6 +166,48 @@ _REPORT_TEXT = (
     "an archive gap"
 )
 
+#: Period-dependent pins, keyed by ``policy_name``. The v001 entry holds the
+#: values that were hard-coded before this registry existed (the same
+#: validation for the v001 file). The v003 entry is the D1 period extension
+#: (approved 2026-12-14): package v003 = v002 + WY2026, so the study period
+#: ends 2026-09-30T23:00Z (45,720 + 6,552 = 52,272 hours), the test split runs
+#: to 2026-09-30, and the archive-gap inventory gains the one WY2026 RTMA hour
+#: (2026-09-23T19Z; January-September 2026 has no MRMS gap hour).
+_PERIOD_PINS = {
+    "stage1_scientific_baseline_v001": {
+        "policy_version": 2,
+        "period.end_utc": "2025-12-31T23:00:00Z",
+        "period.expected_hours": 45720,
+        "temporal_split.test.end": "2025-12-31",
+        "gap_policy.expected_mrms_gap_hours": 136,
+        "gap_policy.expected_rtma_gap_hours": 2,
+        "extra": {},
+    },
+    "stage1_scientific_baseline_v003": {
+        "policy_version": 1,
+        "period.end_utc": "2026-09-30T23:00:00Z",
+        "period.expected_hours": 52272,
+        "temporal_split.test.end": "2026-09-30",
+        "gap_policy.expected_mrms_gap_hours": 136,
+        "gap_policy.expected_rtma_gap_hours": 3,
+        "extra": {
+            "derived_from_policy": "stage1_scientific_baseline_v001",
+            "period_extension.decision": "D1",
+            "period_extension.approved_date": "2026-12-14",
+            "period_extension.v001_sources_until_utc": "2025-12-31T23:00:00Z",
+            "period_extension.wy2026_sources_from_utc": "2026-01-01T00:00:00Z",
+        },
+    },
+}
+
+
+def _period_pins(data: dict) -> dict:
+    """Return the period-dependent pins for the file's ``policy_name``."""
+    name = _get(data, "policy_name")
+    if not isinstance(name, str) or name not in _PERIOD_PINS:
+        _fail("policy_name", f"must equal one of {sorted(_PERIOD_PINS)!r}, got {name!r}")
+    return _PERIOD_PINS[name]
+
 
 # ---------------------------------------------------------------------------
 # Public API
@@ -195,16 +245,18 @@ def validate_stage1_baseline_policy(data) -> dict:
     _check_portability(data, "")
 
     # ---- identity / provenance ----
-    _expect(data, "policy_name", "stage1_scientific_baseline_v001")
-    _expect(data, "policy_version", 2)
+    pins = _period_pins(data)
+    _expect(data, "policy_version", pins["policy_version"])
     _expect(data, "signed_off.milestone", "2K-G-H")
     _expect(data, "signed_off.date", "2026-07-12")
     _expect(data, "signed_off.commit", "e860316")
+    for dotted, expected in pins["extra"].items():
+        _expect(data, dotted, expected)
 
     # ---- research period ----
     _expect(data, "period.start_utc", "2020-10-14T00:00:00Z")
-    _expect(data, "period.end_utc", "2025-12-31T23:00:00Z")
-    _expect(data, "period.expected_hours", 45720)
+    _expect(data, "period.end_utc", pins["period.end_utc"])
+    _expect(data, "period.expected_hours", pins["period.expected_hours"])
 
     # ---- temporal split: parse, order, then exact pins ----
     train_s = _iso_date(data, "temporal_split.training.start")
@@ -226,7 +278,7 @@ def validate_stage1_baseline_policy(data) -> dict:
     _expect(data, "temporal_split.validation.start", "2024-01-01")
     _expect(data, "temporal_split.validation.end", "2024-12-31")
     _expect(data, "temporal_split.test.start", "2025-01-01")
-    _expect(data, "temporal_split.test.end", "2025-12-31")
+    _expect(data, "temporal_split.test.end", pins["temporal_split.test.end"])
 
     # ---- basin universe ----
     _expect(data, "basin_universe.initial_manifest",
@@ -330,8 +382,10 @@ def validate_stage1_baseline_policy(data) -> dict:
     _expect(data, "gap_policy.forcing_history_policy",
             "hard_exclude_if_history_intersects_gap")
     _expect(data, "gap_policy.applies_to", _GAP_SCOPES)
-    _expect(data, "gap_policy.expected_mrms_gap_hours", 136)
-    _expect(data, "gap_policy.expected_rtma_gap_hours", 2)
+    _expect(data, "gap_policy.expected_mrms_gap_hours",
+            pins["gap_policy.expected_mrms_gap_hours"])
+    _expect(data, "gap_policy.expected_rtma_gap_hours",
+            pins["gap_policy.expected_rtma_gap_hours"])
     _expect(data, "gap_policy.include_rtma_in_history_mask", True)
     _expect(data, "gap_policy.target_hour_forcing_gap_exclusion", False)
     _expect(data, "gap_policy.qobs_nan_policy",
