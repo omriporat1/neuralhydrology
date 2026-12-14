@@ -2,6 +2,14 @@
 
 Format: date, 3-5 lines (did / output links / tomorrow). Written by `/eod`.
 
+## 2026-12-14 (Mon)
+- **Package v003 (v002 + WY2026) built and checked:** policy table 20506ab, stitch fixes 02fffe8/b2c36b5. Audit 0 errors; identical to v002 up to 2025-12-31 in all 2,307 development basins. Copied to Moriah (ALL_OK, manifest e493a5d3…). `.scratch_local/v003_builder_20261214/`.
+- **Sealed-context page for Wednesday:** held-out basins vs development basins, and WY2026 vs WY2021-25 (development basins only); Omri's five choices settled. Event-score walk-through finished. `.scratch_local/sealed_context_20261214/`.
+- **WY2026 development opening launched** after Omri's go: readiness 47342661 READY, frozen record 6bf0bd60… locked, pre-opening records committed e68c8e4 (out-of-range held-out basins; distance-vs-skill plan), claim 47346501, ledger b02f254, cycle jobs 47347035 and finalise 47347040 running. The held-out opening is prepared, not run; its claim-step fix is being written. Decision-log 2026-12-14.
+- **Waiting:** Omri reads the observed WY2026 flood counts before event scoring; held-out timing and choices O1-O5; deleting the two v003 tarballs. The held-out runner fix stays uncommitted until the WY2026 event scores are done.
+- Tomorrow: WY2026 results (flood counts, then event scores) and the held-out decision; /brief at 15:00 with the page bottom lines and any WY2026 results.
+- Scheduled: busy 18:00-20:45.
+
 ## 2026-12-13 (Sun)
 - **Development event scores WY2021-25 done** at floors 0.02/0.01/0.05 (jobs 47311574-79, after fix 9abc5c7). Arm 2 loses CSI against the baseline (−0.043, 5/5 years); the flood pick beats the NSE pick (+0.030); arm 2's extra false alarms sit in about 100 dry basins. Report: artifact "Event scores WY2021-25"; evidence `.scratch_local/wy_rotation_event_scores_v001/`.
 - **Event-CSI checkpoint pick (sensitivity):** validation-year scoring 47314819, test-year check 47319228/29. Picked by CSI, arm 2 ties the baseline; the adopted pick is unchanged. Walk-through of the report: sections 1-8 done, the rest tomorrow. `.scratch_local/event_scores_discussion_20261213/`.

@@ -2,6 +2,65 @@
 
 # Decision Log
 
+## 2026-12-14 — Package v003 built and checked; sealed-context page (Wednesday material); WY2026 development opening launched; held-out claim fix started — record only
+
+**Decisions (Omri, 2026-12-14, Day 2026-12-14 control session and its sessions).** The WY2026 development opening was approved and launched: claim job 47346501, launch commit e68c8e4. Held-out and California stay sealed. Drafts:
+- `.scratch_local/control_20261214/DECISION_LOG_DRAFT_control_20261214.md`;
+- `.scratch_local/v003_prep_20261213/DECISION_LOG_DRAFT_v003_prep.md`;
+- `.scratch_local/v003_builder_20261214/DECISION_LOG_DRAFT_v003_builder.md`;
+- `.scratch_local/holdout_prep_20261213/DECISION_LOG_DRAFT_holdout_prep.md`;
+- `.scratch_local/sealed_context_20261214/DECISION_LOG_DRAFT_sealed_context.md`;
+- `.scratch_local/wy2026_opening_20261214/DECISION_LOG_DRAFT_wy2026_opening.md`.
+
+- **Four overnight recommendations approved.** Omri: "I approve your recommendations for all of them".
+  1. v003 keeps v002's flows up to 2025-12-31T23 and uses the November WY2026 download from 2026-01-01 (v003 prep D2, option 1). Against: the first quarter of the test year uses older provisional values.
+  2. The v003 builder may edit `src/baseline/policy.py` (v003 prep D1).
+  3. The held-out basin table takes area and HUC02 from the static-attributes parquet (sha256 `a8894f12…fe83`). On development basins the two sources agree, with 0 differences.
+  4. Push of 987c416, 474fbe3, 2938e27 and 5e4f49f (pushed f0f3bf1..5e4f49f).
+- **Package v003.**
+  - **The study period comes from the policy file.** 20506ab and fixes 02fffe8, b2c36b5. In `policy.py`, one row per policy: v001 values unchanged, v003 ends 2026-09-30T23 (52,272 h; 136 MRMS / 3 RTMA gap hours). Also `config/stage1_scientific_baseline_v003.yaml` and `scripts/stitch_v003_sources.py`.
+  - **Test period ends 2026-09-30, so WY2026 is the test year.** Omri: "Yes, WY2026". Training, validation and test start dates are unchanged.
+  - **Identity check rules (v003 prep D3, D4).** Lead targets that point past the cutoff are not compared. Held-out basins get pass/fail and a hash only.
+  - **The first stitch on h2o stopped at its own check.** The 33 no-data stations have all-missing WY2026 files, not none. Fix b2c36b5 accepts such a file only if it holds no value. Omri: "Yes, push and rerun". The partial output is parked, not deleted: `/data42/omrip/Flash-NH/tmp/stage1_v003_run/failed_attempt1_20261214/`.
+  - **Built on h2o:** 2,557 basins (250 held out).
+  - **Audit:** full audit 0 errors, 1 warning (the same as v002).
+  - **Identity with v002 up to 2025-12-31T23:** 2,307/2,307 development basins identical, 250/250 held-out basins pass. Attributes and gap timestamps are identical.
+  - **Data notes:** 101 negative WY2026 flows were set to missing in two basins, one of them held out. Development basin 02442500 has no WY2026 flow.
+  - **Copied to Moriah:** `/sci/labs/efratmorin/omripo/Flash-NH/data/stage1_scientific_package_v003`. All 2,560 checksums OK. Manifest `e493a5d3…` equals h2o's.
+  - Evidence: `.scratch_local/v003_builder_20261214/` (REPORT.md, `h2o_run_evidence/`). Both tarballs are kept until Omri decides.
+- **Sealed-context page for the 2026-12-16 meeting.** "Where the sealed data sits": https://claude.ai/artifact/UeaxsBnxwjopgqCGiL9Jhe (private). Code: b52a116.
+  - **What it reads.** Inputs and basin descriptions only. Forcing was opened only for the 2,307 development basins (4,614 files, list in `h2o_out/files_opened.txt`). No held-out forcing; Omri: "leave out the rain analysis for the held-out basins, for now".
+  - **Omri's choices:**
+    1. Mark the out-of-range basins, all four by rule (logged in e68c8e4).
+    2. Keep the false-alarm group as the top 5 % (115 basins).
+    3. Leave the heavy-rain level as it is, with its caveat ("This is not a very important message in my view").
+    4. Keep region 09 as its own entry.
+    5. Keep the 22 descriptions.
+  - **Findings, descriptive:**
+    - The held-out basins look like a random draw of the development basins: the largest KS gap is 0.096, against a random-draw band of 0.117.
+    - Median distance to the nearest development basin: 0.39 for both sets. A slight far tail: 32 held-out basins lie above the development 90th percentile, against 25 expected.
+    - 7 of 250 held-out basins (2.8 %) have a false-alarm basin as nearest neighbour, against 3.0 % for development basins.
+    - WY2026: the median basin got 96 % of its 2021–25 average rain, with more very-heavy-rain hours (partly expected by construction) and a cool winter.
+    - The WY2026 rain is the same product as the training rain: Oct–Dec 2025 is hash-identical for all 2,307 basins.
+  - No year-to-year rain comparison of WY2021–25 had been shown before.
+- **Before the held-out opening:** the out-of-range basins and the distance-vs-skill plan are fixed in e68c8e4 (entry below).
+- **WY2026 opening timing.** In the morning Omri chose not to rush it ("Let's not rush it"). Once v003 was ready he brought it forward: "Let's start with that now, before Wednesday. … WY2026 is expected to be part of the results presented in the IGS conference". The control session had recommended after Wednesday, so Efrat could comment on the frozen procedure first.
+- **Tier-1 scoring procedure frozen.** Record `scoring_procedure_stage1_v001.json`, checksum `6bf0bd60…de13`.
+  - It pins 16 files by sha256 and the WY2021–25 development event freeze (`5f162a0a…`).
+  - Its text fields (threshold method, metric spec, event rule, C1–C4 with C1 primary, presentation) are taken from the decision log, with no new choice.
+  - The held-out opening of stage 1 must reuse it.
+- **WY2026 development opening approved.** Omri: "Go, open WY2026", answering "Give the final go to open WY2026, including the one ledger push mid-run?"
+  - Before the go: development-only readiness passed (job 47342661, READY). Training-window flows in v003 equal v002 in all 2,307 basins. The preflight passed at e68c8e4.
+  - Approval file `approval_wy2026_development.json` (sha256 `37976d9f…`), approved_at 2026-12-14T17:24:41Z. Claim job 47346501.
+  - The go also covers the one ledger commit and push. Event scoring waits for Omri to read the observed flood counts.
+  - Claim succeeded (receipt b2edb57e…, 2026-12-14T17:39Z); ledger line pushed as b02f254; cycle array 47347035 and finalise 47347040 submitted at b02f254. No pull on the Moriah checkout until finalise starts.
+- **Held-out opening.**
+  - **Launch plan, prepared without reading sealed data.** `.scratch_local/holdout_opening_prep_20261214/LAUNCH_PLAN.md`. It found that the claim step refuses the held-out scope.
+  - **Fix started.** Omri: "Yes, start the fix". The change goes in `sealed_opening_runner.py`, which is not one of the frozen files. It is held uncommitted until the WY2026 event scores are done, because the WY2026 events steps reuse the same runner and submit script.
+  - **Opening timing not decided.** The opening itself still needs Omri's go and his answers to O1–O5 in the launch plan.
+- **Held-out download (counts-only check):** complete since 2026-12-11, 445/445 sites, 0 errors. No value read.
+
+
 ## 2026-12-14 — Fixed before the held-out opening: out-of-range held-out basins (four, by rule) and the distance-vs-skill check — record only
 
 **Decisions (Omri, 2026-12-14, Day 2026-12-14 control session and session "Held data vs seen data page").** Logged before any held-out result is seen and before the WY2026 claim. Nothing sealed was opened. Drafts: `.scratch_local/sealed_context_20261214/opening_record/OPENING_RECORD_DRAFT_out_of_range_basins.md` and `.scratch_local/control_20261214/PLAN_DRAFT_distance_vs_skill.md`.
