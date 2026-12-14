@@ -548,10 +548,19 @@ def run_stitch(inputs: StitchInputs, plan: StitchPlan, output_root: Path, *,
     if not no_data_path.is_file():
         raise StitchError(f"WY2026 no-data list not found: {no_data_path}")
     no_wy2026 = frozenset(_read_ids(no_data_path, "WY2026 no-data list"))
-    not_in_list = no_wy2026 - set(basin_ids)
-    if not_in_list:
-        # Only a count: an unknown id could be a mistyped held-out id.
-        raise StitchError(f"WY2026 no-data list has {len(not_in_list)} id(s) that are not in the basin list")
+    # The list covers the whole WY2026 station set, so ids outside the basin
+    # list are allowed (counted). An id that matches a basin only after
+    # leading zeros are dropped/added is a format slip and fails.
+    basin_set = set(basin_ids)
+    not_in_list = no_wy2026 - basin_set
+    by_stripped = {b.lstrip("0"): b for b in basin_ids}
+    near = [i for i in not_in_list if i.lstrip("0") in by_stripped]
+    if near:
+        # Only a count: such an id could be a held-out id.
+        raise StitchError(
+            f"WY2026 no-data list has {len(near)} id(s) that match a basin id only up to leading zeros"
+        )
+    n_listed_in_basins = len(no_wy2026 & basin_set)
 
     inventory = build_gap_inventory(
         inputs.v002_gap_inventory_csv, inputs.forcing_month_manifests_dir, plan, gap_module=gap_module
@@ -599,8 +608,10 @@ def run_stitch(inputs: StitchInputs, plan: StitchPlan, output_root: Path, *,
         if i % 250 == 0:
             log(f"  stitched {i}/{len(basin_ids)} basins")
 
-    if n_absent != len(no_wy2026):
-        raise StitchError(f"{n_absent} basins without a WY2026 series, but the no-data list has {len(no_wy2026)}")
+    if n_absent != n_listed_in_basins:
+        raise StitchError(
+            f"{n_absent} basins without a WY2026 series, but {n_listed_in_basins} listed ids are basins"
+        )
     _write_csv(staging / "wy2026_target_negative_counts.csv",
                ["basin_id", "wy2026_series", "n_negative_set_missing"], neg_rows)
     _write_csv(staging / "forcing_checks.csv", ["basin_id"] + (check_keys or []), check_rows)
@@ -619,6 +630,8 @@ def run_stitch(inputs: StitchInputs, plan: StitchPlan, output_root: Path, *,
         "n_basins": len(basin_ids),
         "n_held_out_basins_in_list": len(holdout & set(basin_ids)),
         "n_basins_without_wy2026_series": n_absent,
+        "n_no_data_list_ids": len(no_wy2026),
+        "n_no_data_list_ids_not_in_basin_list": len(not_in_list),
         "n_basins_with_wy2026_negatives": n_basins_with_neg,
         "n_wy2026_negative_values_set_missing": n_neg_total,
         "gap_inventory_rows": int(len(inventory)),

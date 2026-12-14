@@ -661,11 +661,20 @@ def test_malformed_id_file_never_prints_the_line(fx, tmp_path, which):
     assert err.value.__cause__ is None and err.value.__suppress_context__
 
 
-def test_no_data_list_must_be_subset_of_basin_list(fx, tmp_path):
+def test_no_data_list_ids_outside_basin_list_are_counted(fx, tmp_path):
     (fx.t2 / st.NO_WY2026_LIST_NAME).write_text(f"{NODATA}\n99999999\n", encoding="utf-8")
-    with pytest.raises(st.StitchError, match="1 id\\(s\\) that are not in the basin list") as err:
+    manifest, lines = _run(fx, tmp_path / "out")
+    s = manifest["summary"]
+    assert s["n_no_data_list_ids"] == 2 and s["n_no_data_list_ids_not_in_basin_list"] == 1
+    assert s["n_basins_without_wy2026_series"] == 1
+
+
+@pytest.mark.parametrize("variant", ["0" + SEALED, "0" + DEV_A])
+def test_no_data_list_leading_zero_slip_fails(fx, tmp_path, variant):
+    (fx.t2 / st.NO_WY2026_LIST_NAME).write_text(f"{NODATA}\n{variant}\n", encoding="utf-8")
+    with pytest.raises(st.StitchError, match="only up to leading zeros") as err:
         _run(fx, tmp_path / "out")
-    assert "99999999" not in str(err.value)
+    assert SEALED not in str(err.value) and variant not in str(err.value)
 
 
 def test_held_out_basin_on_no_data_list(fx, tmp_path):
