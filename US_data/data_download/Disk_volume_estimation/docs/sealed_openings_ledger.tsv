@@ -11,3 +11,4 @@
 # (Q5); a retry names the crashed attempt's receipt sha256 in the last column
 # ("-" for an opening). Columns are tab-separated; times are UTC.
 scope_id	stage_id	manifest_sha256	claimed_at_utc	receipt_sha256	kind	supersedes_receipt_sha256
+wy2026_development	stage1	7e048fd1558bef9ccddc111dbae1494e4bb27824058203cc6381c5b8d39129a1	2026-12-14T17:39:13Z	b2edb57e73b46b5b57f280604b0ecbe740b98681ccab2b77b986a5ae7c1af06a	opening	-
