@@ -2,6 +2,66 @@
 
 # Decision Log
 
+## 2026-12-14 — Fixed before the held-out opening: out-of-range held-out basins (four, by rule) and the distance-vs-skill check — record only
+
+**Decisions (Omri, 2026-12-14, Day 2026-12-14 control session and session "Held data vs seen data page").** Logged before any held-out result is seen and before the WY2026 claim. Nothing sealed was opened. Drafts: `.scratch_local/sealed_context_20261214/opening_record/OPENING_RECORD_DRAFT_out_of_range_basins.md` and `.scratch_local/control_20261214/PLAN_DRAFT_distance_vs_skill.md`.
+
+### A. Held-out basins with out-of-range basin descriptions
+
+**Decision.** Omri: "Mark them now, as you recommend", then "All four, by rule". A held-out basin is "out of range" if at least one static basin description (a model input) lies more than 10 development standard deviations beyond the development minimum or maximum.
+
+| Basin | Region | Description | Beyond the development range (SD) |
+|---|---|---|---|
+| 01311500 | 02 | HGAC (share of soil hydrologic group A/C) | 206.4 |
+| 13150430 | 17 | CDL_BARLEY (barley share) | 93.0 |
+| 08010000 | 08 | CDL_RICE (rice share) | 24.0 |
+| 02295013 | 03 | CDL_ORANGES (orange-grove share) | 12.6 |
+
+**Rules for the held-out opening:**
+1. These basins stay in every held-out score. Nothing is dropped, capped or re-weighted.
+2. The held-out report also gives the headline table without them, as a side note labelled "fixed before the opening". It is not a second headline.
+3. The list is fixed as of this entry. A change needs a new logged decision, as for any Tier-1 change (B-Q6).
+4. The WY2026 opening is not affected: its basins are development basins.
+
+**How it was measured.**
+- Script: `scripts/sealed_context_page.py` (b52a116), Part A, static descriptions only. BFI_AVE and RUNAVE7100 (built from gauge records) are left out.
+- Measure: for each description, the distance beyond the development min/max divided by the development SD; a basin's largest value above 10.
+- Re-listing: `.scratch_local/sealed_context_20261214/opening_record/list_out_of_range.py` → `out_of_range_basins.json`.
+- Why 10: the next held-out basin is 04046000 at 6.4 SD.
+- Context: leaving each development basin out of its own range, 24 development basins also exceed 10 SD (largest 48 SD). Likely quirks in the source data; the model reads them as they are.
+
+### B. Distance to the nearest development basin vs held-out skill (descriptive, planned before the opening)
+
+**Decision.** Omri: "Approve, commit first". His idea from the morning of 2026-12-14: does a held-out basin's distance from the development basins go with its skill?
+
+**Status:** descriptive only. Not a headline. Not used to pick a model or checkpoint. It does not change how the held-out opening is scored. Reported as a labelled extra, "planned before the opening".
+
+**Distance (fixed):**
+- The distance shown on the "Where the sealed data sits" page (`scripts/sealed_context_page.py`, b52a116).
+- Each static description is z-scored on the development basins. BFI_AVE and RUNAVE7100 are left out.
+- The distance is the root-mean-square difference to the most similar development basin. A development basin is measured to the most similar other development basin.
+- Values for every basin: field `nn` in `.scratch_local/sealed_context_20261214/page/data.json`, sha256 `cb5abaa2367d34cea2b9bc71c80c9518266d5f95c629a69a0a80f5d7f8ad784a`. The analysis reads them from this file.
+
+**Skill:**
+- Main: hour-based NSE per held-out basin, baseline arm, adopted flood-aware checkpoint pick. One number per basin: the median over the five cycles' assessment-year scores.
+- Also shown, not main:
+  - WY2026;
+  - the magnitude-weighted arm;
+  - the NSE pick;
+  - event CSI on 2-year floods, for basins with the event report's minimum event count.
+
+**What is computed:**
+1. Spearman rank correlation between distance and the main score across the 250 held-out basins, with a 95 % bootstrap interval over basins.
+2. The same correlation among the 2,307 development basins, using their own development scores. This is the yardstick for (1).
+3. Median skill of the held-out basins beyond the development 90th-percentile distance (32 on the page) against the rest, with a bootstrap interval.
+4. One scatter figure: held-out basins over development basins, with the four out-of-range basins of A marked.
+
+**Rules:**
+- All 250 held-out basins are included.
+- Definitions are not changed after held-out results are seen without a new logged decision.
+- No other distances or skill scores are added afterwards as "planned".
+
+
 ## 2026-12-13 — Event scores WY2021-25, results discussion: validation-year event-CSI pick and its test-year check (sensitivity only, adopted pick unchanged); peak timing as within ±2 h / ±6 h shares; event rule unchanged — record only
 
 **Decisions (Omri, 2026-12-13, session "Event scores WY2021-25: results discussion").** Nothing sealed was opened. The walk-through of the report is not finished: sections 1-8 are covered; the hour-based vs event-based section and later ones remain. Full draft: `.scratch_local/event_scores_discussion_20261213/DECISION_LOG_DRAFT_event_score_results.md`. Report: artifact "Event scores WY2021-25" (https://claude.ai/artifact/4YMbi7B2jau7iTWAmvvTxy).
