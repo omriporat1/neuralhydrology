@@ -51,6 +51,7 @@ from typing import Any, Callable, Mapping, Optional, Sequence
 import yaml
 
 from . import nh_raw_space_evaluation as nre
+from . import sealed_opening_finalise_amendment as fa
 from . import sealed_opening_hour_scores as hs
 from . import sealed_scope_opening as sealed
 from . import wy2026_opening as w
@@ -138,7 +139,7 @@ def _check_launch(stage_id: str, scope_id: str, manifest: Mapping, procedure: Ma
     return receipt
 
 
-def check_head_is_claim_plus_ledger(receipt: Mapping) -> dict:
+def check_head_is_claim_plus_ledger(receipt: Mapping, amendment: Optional[Mapping] = None) -> dict:
     """Review 2026-12-08, must-fix M1: the code that evaluates and scores is
     the code the claim ran on. Refuses unless the only file changed from the
     receipt's ``expected_commit`` (HEAD at the claim) to HEAD is the ledger
@@ -147,7 +148,14 @@ def check_head_is_claim_plus_ledger(receipt: Mapping) -> dict:
     at the repository root, outside this project). Any other commit between
     the claim and the ledger commit refuses, even one that touches only
     documents (decision draft D17). Uncommitted edits are the scoring
-    record's check (``verify_scope_for_scoring``)."""
+    record's check (``verify_scope_for_scoring``).
+
+    ``amendment``: an approved amendment record already checked by
+    ``sealed_opening_finalise_amendment.verify_amendment`` (decision log
+    2026-12-15, choice C1; finalise only). HEAD may then differ from the claim
+    commit in the ledger plus exactly the listed files, HEAD must equal the
+    record's fix commit apart from the ledger, and the claim commit -> fix
+    commit -> HEAD must be in history."""
     claimed = str(receipt.get("expected_commit") or "")
     if not claimed:
         raise SealedOpeningRunnerError("the receipt names no claim commit (expected_commit)")
@@ -156,7 +164,12 @@ def check_head_is_claim_plus_ledger(receipt: Mapping) -> dict:
     changed = sorted({ln.strip() for ln in sealed._git("diff", "--name-only", "--no-renames", claimed, head)
                       .splitlines() if ln.strip()})
     other = [f for f in changed if f != ledger]
-    if other:
+    if amendment is not None:
+        try:
+            fa.check_amendment_commits(amendment, claimed=claimed, head=head, changed=changed, ledger=ledger)
+        except fa.SealedOpeningAmendmentError as exc:
+            raise SealedOpeningRunnerError(f"amendment record: {exc}") from exc
+    elif other:
         raise SealedOpeningRunnerError(f"HEAD {head[:12]} differs from the claim commit {claimed[:12]} in "
                                        f"{len(other)} file(s) other than the ledger, e.g. {other[:5]}; a claimed "
                                        "scope is evaluated and scored on the claim's code plus the ledger commit only")
@@ -168,7 +181,8 @@ def check_head_is_claim_plus_ledger(receipt: Mapping) -> dict:
     if line not in text.splitlines():
         raise SealedOpeningRunnerError(f"the ledger at HEAD {head[:12]} does not hold this receipt's line; commit "
                                        "the line the claim printed before evaluating")
-    return {"claim_commit": claimed, "head": head, "changed": changed}
+    return {"claim_commit": claimed, "head": head, "changed": changed,
+            "amended_files": sorted(amendment["files"]) if amendment is not None else []}
 
 
 def check_claim_complete(stage_id: str, scope_id: str, manifest: Mapping) -> dict:
@@ -735,10 +749,24 @@ def staging_outputs(staging: Path) -> dict[str, str]:
 
 def step_finalise(*, stage_id: str, scope_id: str, manifest: Mapping, scoring_procedure: Mapping) -> dict:
     """Every cycle scored per slot; verify; the per-slot comparison and the
-    variance sidecar; finalise."""
+    variance sidecar; finalise.
+
+    Decision log 2026-12-15 (choices A1, B1, C1): a slot whose cycles all
+    score one water year gets the tolerant, area-aware cut-off check of
+    ``sealed_opening_finalise_amendment`` in place of the frozen pair
+    (``s_variance_cutoff`` / ``check_comparison_cutoff``); a slot whose cycles
+    each score their own year keeps the frozen pair. An approved amendment
+    record in the scope's folder lets HEAD carry the listed fix files; its
+    sha256 goes into the one-year sidecars and a byte copy into staging (so
+    the final outputs manifest carries it)."""
     check_no_rescore_path_needed(stage_id, scope_id)
     receipt = _check_launch(stage_id, scope_id, manifest, scoring_procedure)
-    check_head_is_claim_plus_ledger(receipt)
+    try:
+        amendment = fa.load_verified_amendment(stage_id, scope_id, step="finalise", receipt=receipt,
+                                               scoring_procedure=scoring_procedure)
+    except fa.SealedOpeningAmendmentError as exc:
+        raise SealedOpeningRunnerError(f"amendment record: {exc}") from exc
+    check_head_is_claim_plus_ledger(receipt, amendment=amendment[0] if amendment else None)
     staging = sealed.scope_staging_dir(stage_id, scope_id)
     paths: dict[str, list[Path]] = {}
     for slot in scope_slots(scope_id):
@@ -759,13 +787,25 @@ def step_finalise(*, stage_id: str, scope_id: str, manifest: Mapping, scoring_pr
             if old.exists():  # an earlier finalise attempt that did not finish (D13)
                 wa.set_aside_staging(old)
         work = final.with_name(final.name + wa.STAGING_SUFFIX)
-        cutoff = hs.s_variance_cutoff(want)  # refuses before anything is written (O1)
-        hs.check_comparison_cutoff(wa.compare_assessment(want, work, require_all_cycles=True), cutoff)
+        if fa.slot_water_year_mode(want) == "one_year":  # decision log 2026-12-15
+            cutoff = fa.one_year_s_variance_cutoff(want)  # refuses before anything is written
+            cutoff = fa.check_one_year_comparison_cutoff(
+                wa.compare_assessment(want, work, require_all_cycles=True), cutoff)
+            cutoff["amendment"] = (None if amendment is None else
+                                   {"file": fa.AMENDMENT_NAME, "sha256": amendment[1],
+                                    "fix_commit": amendment[0]["fix_commit"]})
+            cutoff["finalise_scoring_record"] = {"sha256": fa.record_sha256(record), "record": record}
+        else:
+            cutoff = hs.s_variance_cutoff(want)  # refuses before anything is written (O1)
+            hs.check_comparison_cutoff(wa.compare_assessment(want, work, require_all_cycles=True), cutoff)
         sc._write_new(work / hs.VARIANCE_SIDECAR_NAME, cutoff)
         sealed._rename_folder(work, final)
+    if amendment is not None:
+        fa.place_amendment_copy(staging, stage_id, scope_id, amendment[1])
     outputs = staging_outputs(staging)
     final_dir = sealed.finalise_scope_opening(stage_id, scope_id, outputs=outputs)
-    return {"final": final_dir.as_posix(), "n_outputs": len(outputs), "scoring_record": record}
+    return {"final": final_dir.as_posix(), "n_outputs": len(outputs), "scoring_record": record,
+            "amendment_sha256": amendment[1] if amendment else None}
 
 
 # ----------------------------------------------------------------------------- step 4: event scores (seam)

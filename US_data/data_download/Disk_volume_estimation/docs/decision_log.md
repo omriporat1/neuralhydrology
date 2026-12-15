@@ -2,6 +2,90 @@
 
 # Decision Log
 
+## 2026-12-15 — WY2026 development finalise: one cut-off check with a float tolerance and the area-excluded basins; fix in the runner, frozen record v001 unchanged
+
+**What stopped.** Finalise 47347040 (WY2026 development opening, stage 1) refused after 35 s and wrote nothing:
+"water year 2026: cycle 2 has another observed variance than an earlier cycle for 2305 basin(s)". The check
+(`s_variance_cutoff`, `check_comparison_cutoff` in the frozen `src/baseline/sealed_opening_hour_scores.py`)
+demands that all five cycles report bit-identical observed variance per basin and the same basin set. In WY2021-25
+each year belonged to one cycle, so this never compared two cycles; in WY2026 all five cycles score the same year.
+Two causes: (1) float noise from each cycle's own scaler and area (max relative gap 2.5e-5, median ~1e-8,
+p99 ~6e-7; 1-2 of 2,305 basins equal bit for bit); (2) cycle 4 leaves out 10246846 and 14198500 for area, by
+design. The claim, the ledger line (b02f254) and the five cycles' score files stand; no cycle reruns.
+Night options note: `.scratch_local/wy2026_opening_20261214/finalise_refusal_47347040/OPTIONS.md`.
+
+**Decision 1 (Omri, 2026-12-15, accepted the recommendation).** Relative tolerance **1e-4** (four times the largest
+gap seen) for the per-basin observed variance across cycles and for the cut-off equality checks. The record of the
+step (sidecar) carries the observed spread: max / median / p99 relative gap and each cycle's own cut-off.
+- Against: the tolerance is chosen after seeing data. Answer: a real mismatch (gauge, period, unit) moves a variance
+  by percent; only observations were looked at, no model scores; the frozen event stage already uses 1e-5 for the
+  same reason (2026-10-21 lesson).
+- **Flip check** (Omri's OK, Moriah login node, read-only, observations only;
+  `.scratch_local/control_20261215/flip_check_output.txt`): the cut-off the frozen comparison applies is
+  8.277192275639058e-05; **no basin lies within 1e-4 of it and no basin changes side between cycles** (231 below in
+  cycles 1, 2, 3, 5; 230 in cycle 4, which lacks one of them).
+
+**Decision 2 (Omri: "Yes, B1").** The one cut-off (2026-12-08, review O1) is computed over **all 2,307 basins scored
+that year**: the value the frozen comparison already applies (cycle 5's). A cycle may lack only the basins on its own
+scorer's area-excluded (G3) list; any other missing basin still refuses. Cycle 4's own cut-off (8.3197e-05, +0.5 %)
+is recorded for information only.
+- This carries the 2026-11-24 acceptance (flood eligibility: only the scorer's own area-excluded list counts) over
+  to the S-variance cut-off. It is a new decision, not a reading of the old one.
+- Against: cycle 4's pairs are screened by a cut-off partly computed on two basins it never scored. The flip check
+  shows cycle 4 sorts every basin it scored exactly as the other cycles do.
+- Rejected: B2 (each cycle its own cut-off; reverses O1, changes frozen code), B3 (only the 2,305 common basins;
+  differs from the applied cut-off, changes frozen code).
+
+**Decision 3 (Omri: "Yes, C1").** Fix in non-frozen code; procedure record v001 (6bf0bd60…de13) and its 15 frozen
+scoring files stay unchanged.
+- The tolerant, area-aware check (decisions 1 and 2) lives in non-frozen code; `step_finalise` calls it in place of
+  the two frozen checks for openings whose cycles share one water year. The cut-off applied (frozen
+  `compare_assessment`) is unchanged, so no reported number changes.
+- An amendment record approved by Omri names this entry, the stage and scope, the receipt sha256, the claim commit,
+  the fix commit and the exact changed files. The "HEAD = claim commit plus ledger only" guard accepts those listed
+  files and nothing else; a frozen file can never be listed (the hash check still refuses). The amendment's sha256 is carried in the one-cut-off sidecar (with the finalise scoring record embedded)
+  and, as a byte copy of the record, in the final outputs manifest (implementation choice I1 below).
+- No new claim, no second ledger line. The held-out opening later claims with the same v001 record and needs the
+  same fix (five cycles, one year).
+- Against: it moves a deliberately frozen guard into code the freeze does not cover. Answer: it is a consistency
+  guard, not scoring math; the reported value is the one frozen code applied; this entry and the amendment record
+  make the change visible; a fresh-Claude review gates the fix commit.
+- Rejected: C2 (fix the frozen file, record v002: the held-out claim would then mark WY2026 for a re-score path the
+  runner does not have); a scratch finalise that skips the guards; a new stage id or second claim.
+
+**Implementation and review (2026-12-15).** Built by the session "WY2026 finalise fix (C1)": new module
+`src/baseline/sealed_opening_finalise_amendment.py`; in `sealed_opening_runner.py` only the imports,
+`check_head_is_claim_plus_ledger` and `step_finalise`; new tests `tests/test_sealed_opening_finalise_amendment.py`.
+The frozen files at the fix match v001. Packet, review and evidence: `.scratch_local/wy2026_finalise_fix_20261215/`.
+- **Choices the brief left open (I1-I8, `DECISION_LOG_DRAFT_finalise_fix_impl.md`):**
+  - I1: the amendment's sha256 goes in the sidecar and the outputs manifest, not in the scoring record (that would
+    need an edit to `sealed_scope_opening.py`).
+  - I2: the record lives at `<scope folder>/SEALED_OPENING_AMENDMENT.json` on Moriah; an unapproved draft there
+    refuses.
+  - I3: the new check applies only to slots where every cycle scored the same water year; a mixed slot refuses.
+  - I4: the cycle whose cut-off is applied (cycle 5) must have every basin.
+  - I5: basins near the cut-off or changing side are recorded, not refused.
+  - I7: the amendment covers finalise only; the claim and cycle steps keep the strict HEAD check.
+  - I8: the changed-file list is exact both ways, computed on Moriah as `git diff --name-only <claim> <fix>` minus
+    the ledger.
+- **Fresh-Claude review: pass with fixes** (`REVIEW.md`). Fixed before the commit:
+  - an infinite variance next to a finite one now refuses (F4);
+  - the amendment builder writes the record only after its checks pass (F5);
+  - the way out after a failed finalise whose record is rebuilt is written down (F6);
+  - the commit is built from a patch of exactly the reviewed lines and checked against it; the held-out session's
+    uncommitted runner edits stay out (F1).
+- **Order (I6, F2; Omri: "Yes, do that").** With the amendment, Moriah HEAD must be the fix commit plus the ledger
+  only. So this entry is committed **in the fix commit**, and no other commit is pushed until the development
+  finalise has run (close-day may commit locally and push after). Finalise is rerun with a hand-written sbatch
+  (STEP=finalise, EXPECTED_COMMIT = the fix commit), because the submit script has no finalise phase.
+- **Open for the held-out opening (F3):** the tolerant path is chosen from the shape of the data, so the held-out
+  WY2026 slot would use it without a record of its own, and a basin that changes side would only be recorded. Omri
+  decides both before the held-out finalise.
+
+**Still to come (each needs Omri):** his OK to commit this fix with this entry and push it (outside "Go, open
+WY2026"); approval of the amendment record; the Moriah fast-forward to the fix commit; the finalise rerun; then
+events-freeze and the stop for his flood-count acknowledgement (cycle 4 shows slightly fewer floods: two fewer basins).
+
 ## 2026-12-14 — Package v003 built and checked; sealed-context page (Wednesday material); WY2026 development opening launched; held-out claim fix started — record only
 
 **Decisions (Omri, 2026-12-14, Day 2026-12-14 control session and its sessions).** The WY2026 development opening was approved and launched: claim job 47346501, launch commit e68c8e4. Held-out and California stay sealed. Drafts:
