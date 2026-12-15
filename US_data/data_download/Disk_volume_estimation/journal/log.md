@@ -2,6 +2,15 @@
 
 Format: date, 3-5 lines (did / output links / tomorrow). Written by `/eod`.
 
+## 2026-12-15 (Tue)
+- **WY2026 finalise fix:** the night finalise stopped on float noise in an exact-equality check. Omri decided tolerance 1e-4, one cut-off from all basins, fix in non-frozen code plus an amendment record (frozen record unchanged). Reviewed, committed and pushed 33aa02a. Decision-log 2026-12-15.
+- **WY2026 development opening completed:** finalise 47368002, events-freeze 47368130 (1,164 two-year floods), Omri's flood-count acknowledgement, event scores 47368345. First reading: same direction as WY2021-25 (arm 2 −0.050 CSI at the flood pick; flood pick +0.022). `.scratch_local/wy2026_results_reading_20261215/`.
+- **Results frame (Omri):** replication of WY2021-25 skills, and diversity of the five models on the same floods, via event metrics; method comparisons secondary; 15-20 hydrographs. Figures and page building overnight (`.scratch_local/wy2026_results_figures_20261216/`); held-out prep advancing (no opening).
+- **Brief moved** to Wed 08:00 (one-time); weekly Tuesday brief re-enabled. Groundwater classes 3-4: not reported.
+- **Waiting:** outcomes decision-log draft; held-out questions O1-O5, F3.
+- Tomorrow: discuss the WY2026 figures, then the brief and the 15:00 meeting with Efrat; held-out questions one at a time.
+- Scheduled: seminar 11:00-12:00; visit 12:00-16:00 (overlaps the meeting); meeting 15:00-16:00; evening event 20:30-21:30.
+
 ## 2026-12-14 (Mon)
 - **Package v003 (v002 + WY2026) built and checked:** policy table 20506ab, stitch fixes 02fffe8/b2c36b5. Audit 0 errors; identical to v002 up to 2025-12-31 in all 2,307 development basins. Copied to Moriah (ALL_OK, manifest e493a5d3…). `.scratch_local/v003_builder_20261214/`.
 - **Sealed-context page for Wednesday:** held-out basins vs development basins, and WY2026 vs WY2021-25 (development basins only); Omri's five choices settled. Event-score walk-through finished. `.scratch_local/sealed_context_20261214/`.
