@@ -2,6 +2,40 @@
 
 # Decision Log
 
+## 2026-12-16 — Meeting with Efrat: stage 1 closes after the held-out opening with a summary and a plan review; flood definition kept as the working rule; richer rain inputs parked — record only
+
+**Decision 1 (Efrat, Omri agreed).** Stage 1 is concluded after the 250 held-out basins are opened and read. For
+the 2026-12-30 meeting Omri brings a short stage-1 summary (only the messages that matter), and the meeting decides
+whether those messages change the plan for the next stages or whether it continues as written. No change to the
+stage-2 design until then.
+
+**Decision 2 (Efrat accepted).** The flood definition stays the working evaluation rule: each basin's own 2-year
+level from the WY2011-25 record, pulses less than 24 h apart merged into one flood, ±6 h matching, CSI as the main
+score. The short record is reported as a caveat. A sensitivity check of the rules (and a bootstrap of the 2-year
+level) is done at the end, not before the held-out opening.
+
+**Decision 2b (Omri, 2026-12-17, after the meeting).** F1 = 2H/(2H+M+F) joins precision, recall and CSI as a
+standard event score, shown in every event-score table and figure, from the same hit/miss/false-alarm counts. It is
+added before the held-out opening and the stage-1 summary. CSI stays the main score for comparisons.
+- Note: from the same pooled counts, F1 = 2·CSI/(1+CSI), a fixed increasing function of CSI. So F1 ranks pooled
+  results exactly as CSI does (and per-basin medians too); it adds a familiar scale for readers, not new evidence.
+  Means over basins can differ slightly.
+- F1 needs only the saved counts, so for the held-out opening it can be read from the frozen scorer's output
+  without changing the frozen code.
+
+**Decision 3 (Efrat, Omri agreed).** Rain inputs beyond the basin average (for example per-hour spread inside the
+basin: min, max, SD) are not a stage of the plan for now. They may return at the plan review of Decision 1 if time
+allows. Ideas that might help operationally but can't go into the paper (for example thresholds from the model's
+own predictions, i.e. quantile mapping) are listed as they come up and aren't run now.
+
+Context (Omri, 2026-12-17): spatial inputs (gridded MRMS/RTMA fed through a CNN or ConvLSTM) were considered
+early and set aside as too complex, in favour of basin-average series that could later carry per-hour summaries
+such as min and max. The plan stays flexible: if the basin average proves a hard ceiling on skill, the plan changes.
+
+- Against Decision 3: Omri sees the basin average as a likely ceiling on skill, and the meeting showed small
+  basins and peak timing as the weak spots, where rain spread matters most. Answer: the stage plan stays rigid so
+  the PhD moves forward; the question is reopened at the Dec 30 review with the stage-1 summary in hand.
+
 ## 2026-12-15 — WY2026 development finalise: one cut-off check with a float tolerance and the area-excluded basins; fix in the runner, frozen record v001 unchanged
 
 **What stopped.** Finalise 47347040 (WY2026 development opening, stage 1) refused after 35 s and wrote nothing:

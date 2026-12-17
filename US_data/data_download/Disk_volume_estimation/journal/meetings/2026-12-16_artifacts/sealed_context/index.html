@@ -1,0 +1,485 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Where the sealed data sits</title>
+<meta name="claude:search" content="A map-led report comparing 250 held-out river basins and the 2026 water year with the basins and years a flash-flood model was trained on. Readers switch basin descriptions, years and regions to see distributions, nearest-neighbour distances, rain totals, heavy-rain hours and winter temperature. Survey-map look with dot maps, cumulative curves and bar rows.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;800&display=swap">
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#fbfbf2,#0d1c24);--sea:light-dark(#bfe3ee,#0a2a36);--land:light-dark(#fbfbf2,#13303c);
+--ink:light-dark(#13242e,#e8eef0);--ink2:light-dark(#4c5f69,#9fb3bb);--line:light-dark(#d9d6c6,#2a4652);
+--brown:light-dark(#a8551b,#d48a52);--mag:light-dark(#d6127e,#ff5aa8);--dev:light-dark(#8a979e,#6f8791);
+--panel:light-dark(#ffffffee,#0f2530ee);--blue:light-dark(#257de0,#338ced);
+--w3:light-dark(#1757ac,#84b9f3);--w2:light-dark(#338ced,#338ced);--w1:light-dark(#9dc8f7,#1b64be);
+--g1:light-dark(#257de0,#338ced);--g2:light-dark(#ec4647,#e75762);--g3:light-dark(#f2a600,#d28e05);--g4:light-dark(#00b894,#00a888);--g5:light-dark(#f47230,#e76624);--g6:light-dark(#6a4ce2,#9887ef);--g7:light-dark(#008a17,#0aac23);
+--mid:light-dark(#e3e3dc,#38474d);--d1:light-dark(#f4b39f,#8f3a2c);--d2:light-dark(#e2603f,#d2583c);--d3:light-dark(#9c2a17,#f4a48c)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Overpass,system-ui,"Segoe UI",sans-serif;overflow-x:clip}
+h1,h2,h3{font-weight:800;line-height:1.08;margin:0 0 .4em}
+h1{font-size:clamp(30px,4.4vw,48px);max-width:22ch}
+h2{font-size:clamp(24px,3vw,34px);max-width:30ch}
+h3{font-size:19px;margin-top:1.4em}
+p{max-width:68ch;margin:.4em 0 .8em}
+a{color:var(--blue)}
+.band{padding:clamp(24px,4vw,56px) max(4vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.sea{background:var(--sea)}
+.hero{display:grid;grid-template-columns:minmax(0,340px) minmax(0,1fr);gap:24px;align-items:start}
+@media(max-width:900px){.hero{grid-template-columns:minmax(0,1fr)}}
+.legend{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:18px}
+.small{font-size:14px;color:var(--ink2)}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:14px;margin:14px 0}
+.fig b{display:block;font-size:30px;font-weight:800;line-height:1.1}
+.fig span{font-size:14px;color:var(--ink2)}
+.fig b.m{color:var(--mag)}
+svg{display:block;width:100%;height:auto}
+.mapsvg path.r{fill:var(--land);stroke:var(--brown);stroke-width:.8;stroke-opacity:.55}
+.mapsvg text{font:600 11px Overpass,sans-serif;fill:var(--brown);opacity:.8}
+.ctrl{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin:10px 0}
+select,button{font:16px Overpass,system-ui,sans-serif;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:6px;min-height:44px;padding:6px 10px}
+button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+:focus-visible{outline:3px solid var(--mag);outline-offset:2px}
+.seg{display:flex;flex-wrap:wrap;gap:6px}
+.key{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:14px;color:var(--ink2);margin:6px 0}
+.key i{display:inline-block;width:11px;height:11px;border-radius:50%;margin-right:6px;vertical-align:-1px}
+.key i.sq{border-radius:2px;width:14px}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:28px}
+@media(max-width:820px){.two{grid-template-columns:minmax(0,1fr)}}
+.rows{display:grid;gap:3px;font-size:14px}
+.row{display:grid;grid-template-columns:minmax(0,13em) minmax(0,1fr) 4.5em;gap:8px;align-items:center;padding:3px 4px;border-radius:4px}
+.row.btn{cursor:pointer}.row.btn:hover,.row.sel{background:light-dark(#eeeadb,#183b49)}
+.row.wide,#tempRows .row{grid-template-columns:minmax(0,7em) minmax(0,1fr) 7.5em}
+.row .v{text-align:right;font-variant-numeric:tabular-nums}
+.track{position:relative;height:14px}
+.gl{position:absolute;top:0;bottom:0;width:1px;background:var(--line)}
+.axl{height:16px}.axl>span{position:absolute;transform:translateX(-50%);white-space:nowrap;color:var(--ink2);font-size:12px}.axl>span:first-child{transform:none}.axl>span:last-child{transform:translateX(-100%)}
+.regbox{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:16px;margin-top:16px}
+.regcols{display:grid;grid-template-columns:minmax(0,1fr) 220px;gap:22px;align-items:start}
+@media(max-width:640px){.regcols{grid-template-columns:minmax(0,1fr)}}
+.row.reg{grid-template-columns:minmax(0,15em) minmax(0,1fr) 8.5em}
+.row.reg.grp{font-weight:700;margin-top:6px}.row.reg.sub{color:var(--ink2)}.row.reg.sub>span:first-child{padding-left:1.9em}
+.row.reg.tot{border-top:1px solid var(--line);margin-top:8px;padding-top:6px}
+.sw{display:inline-block;width:12px;height:12px;border-radius:2px;margin-right:8px;vertical-align:-1px}
+.rings{display:flex;flex-wrap:wrap;gap:12px;justify-content:center}
+.ring{margin:0;flex:1 1 180px;max-width:215px}
+.ring path{stroke:var(--bg);stroke-width:2;stroke-linejoin:round;transition:opacity .15s}.ring path.dim{opacity:.35}
+.ring .c1{font:600 12px Overpass,sans-serif;fill:var(--ink2)}.ring .c2{font:800 20px Overpass,sans-serif;fill:var(--ink)}
+@media(max-width:600px){.row.reg{grid-template-columns:minmax(0,9.5em) minmax(0,1fr) 5.2em}.row.reg .sh{display:block;font-weight:400;color:var(--ink2)}.row.reg .dot{display:none}.row.reg.sub>span:first-child{padding-left:1em}}
+.bar{position:absolute;top:2px;height:10px;border-radius:0 3px 3px 0}
+.tick{position:absolute;top:-1px;width:2px;height:16px;background:var(--ink)}
+.bandr{position:absolute;top:2px;height:10px;background:light-dark(#e4e1d2,#21414d)}
+.chart{position:relative}
+.tip{position:fixed;pointer-events:none;z-index:9;background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:8px 10px;font-size:13px;line-height:1.4;box-shadow:0 4px 14px #0003;display:none;max-width:260px}
+.tip b{font-size:15px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;font-size:14px;width:100%}
+th,td{text-align:left;padding:5px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:600;color:var(--ink2)}
+td.n{text-align:right;font-variant-numeric:tabular-nums}
+.read{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:18px}
+.read li{margin:.3em 0}
+code{font-size:13px;overflow-wrap:anywhere}
+.note{border-left:3px solid var(--brown);padding:4px 12px;margin:12px 0;max-width:72ch}
+.nav{display:flex;gap:18px;flex-wrap:wrap;font-weight:600;font-size:15px}
+.loading{padding:40px max(4vw,16px)}
+@media(max-width:600px){table{font-size:13px}.row{grid-template-columns:minmax(0,9em) minmax(0,1fr) 4em}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<header class="band sea">
+<div class="wrap hero">
+<div class="legend">
+<h1>The sealed basins look like the ones the model saw; WY2026 is slightly dry with more heavy-rain hours</h1>
+<p class="small">Built only from model inputs (basin descriptions, rain and air temperature) and development-basin event scores. No sealed flows, flood thresholds or predictions were read.</p>
+<p class="small" id="distDef"></p>
+<div class="figs" id="heroFigs"></div>
+<div class="ctrl"><div class="seg" id="mapMode" role="group" aria-label="Map shows"></div></div>
+<div class="key" id="mapKey"></div>
+<p class="small" id="mapNote"></p>
+</div>
+<div>
+<div class="chart"><svg class="mapsvg" id="mapA" role="img" aria-label="Map of development and held-out basins"></svg></div>
+<nav class="nav" aria-label="Sections"><a href="#basins">Basin descriptions</a><a href="#nearest">Nearest basin</a><a href="#alarms">False-alarm basins</a><a href="#year">WY2026 rain</a><a href="#read">What was read</a></nav>
+</div>
+</div>
+</header>
+<div id="status" class="loading small">Loading data…</div>
+<main id="main" hidden>
+
+<section class="band" id="basins"><div class="wrap">
+<h2>Held-out basins differ from development basins no more than a random draw of 250 would</h2>
+<p>The 250 held-out basins were drawn at random within groups of region, area and dryness. Each line below compares one basin description. The bar is the KS statistic (largest gap between the two cumulative curves); the shaded band is how large it gets for a random set of 250 development basins compared with the rest (95th percentile of 300 draws). Click a row to see its curves.</p>
+<div class="two">
+<div>
+<div class="rows" id="attrRows"></div>
+<p class="small" id="attrFoot"></p>
+</div>
+<div>
+<div class="ctrl"><label for="attrSel">Basin description</label><select id="attrSel"></select></div>
+<div class="key"><span><i style="background:var(--dev)"></i>Development (2,307)</span><span><i style="background:var(--mag)"></i>Held-out (250)</span></div>
+<div class="chart"><svg id="ecdfA" height="300" role="img" aria-label="Cumulative curves of the selected basin description"></svg></div>
+<p class="small" id="attrStat"></p>
+</div>
+</div>
+<h3>Across all 473 descriptions the model uses</h3>
+<p id="overview"></p>
+<div class="scroll"><table id="ovTable"><thead><tr><th>Description (model name)</th><th>KS</th><th>Standardized mean difference</th></tr></thead><tbody></tbody></table></div>
+<p class="note" id="ovBottom"></p>
+</div></section>
+
+<section class="band sea" id="nearest"><div class="wrap">
+<h2 id="nnTitle">A held-out basin sits as close to its nearest development basin as development basins sit to each other</h2>
+<p id="nnText"></p>
+<div class="two">
+<div>
+<div class="key"><span><i class="sq" style="background:var(--dev)"></i>Development basin to its nearest other development basin</span><span><i class="sq" style="background:var(--mag)"></i>Held-out basin to its nearest development basin</span></div>
+<div class="chart"><svg id="ecdfN" height="300" role="img" aria-label="Cumulative curves of nearest-neighbour distance"></svg></div>
+<p class="small">Distance is the root-mean-square difference per description, in development standard deviations (Euclidean distance divided by √471). The x axis is logarithmic.</p>
+</div>
+<div>
+<h3 style="margin-top:0">The ten held-out basins farthest from any development basin</h3>
+<div class="scroll"><table id="farTable"><thead><tr><th>Basin</th><th>Region</th><th>Distance</th><th>Farther than % of development</th><th>Most unusual description</th></tr></thead><tbody></tbody></table></div>
+<p class="small" id="farFoot"></p>
+</div>
+</div>
+<p class="note">Whether distance relates to how well the model does on a held-out basin can only be checked after the sealed opening. The model also reweights these descriptions through its learned embedding, so this input-space distance is only a proxy for what the model treats as similar.</p>
+</div></section>
+
+<section class="band" id="alarms"><div class="wrap">
+<h2 id="faTitle">Held-out basins sit next to the false-alarm basins about as often as development basins do</h2>
+<p id="faText"></p>
+<div class="figs" id="faFigs"></div>
+<div class="two">
+<div><h3 style="margin-top:0">Where the 115 false-alarm basins are</h3><div class="rows" id="faRegions"></div></div>
+<div><h3 style="margin-top:0">Held-out basins in that part of description space</h3><div class="scroll"><table id="faHo"><thead><tr><th>Held-out basin</th><th>Region</th><th>Dryness</th><th>Nearest development basin</th></tr></thead><tbody></tbody></table></div>
+<p class="small">Switch the map at the top to "False-alarm basins" to see them.</p></div>
+</div>
+</div></section>
+
+<section class="band sea" id="year"><div class="wrap">
+<h2>WY2026 against the five training years, development basins only</h2>
+<p>All six water years (October to September, named by the year they end) for the 2,307 development basins. Rain and temperature come from the hourly model inputs. Totals are rain per valid hour times hours in the year, so the 13 days missing at the start of WY2021 do not lower its total.</p>
+<div class="ctrl"><label for="regSel">Region</label><select id="regSel"></select></div>
+<div class="two">
+<div>
+<h3 style="margin-top:0">Wet or dry against each basin's own 2021–25 average</h3>
+<div class="ctrl"><div class="seg" id="yearSeg" role="group" aria-label="Water year"></div></div>
+<div class="chart"><svg class="mapsvg" id="mapB" role="img" aria-label="Map of yearly rain relative to the 2021 to 2025 average"></svg></div>
+<div class="key" id="keyB"></div>
+</div>
+<div>
+<h3 style="margin-top:0">Share of basins at least 10 % drier or wetter than their average</h3>
+<div class="rows" id="wetRows"></div>
+<p class="small" id="wetFoot"></p>
+</div>
+</div>
+<div class="two">
+<div>
+<h3>Heavy-rain hours</h3>
+<div class="ctrl"><div class="seg" id="lvlSeg" role="group" aria-label="Heavy-rain level"></div></div>
+<div class="rows" id="heavyRows"></div>
+<p class="small" id="heavyFoot"></p>
+</div>
+<div>
+<h3>Rain through the year</h3>
+<div class="key"><span><i class="sq" style="background:var(--dev)"></i>WY2021–25, one line each</span><span><i class="sq" style="background:var(--mag)"></i>WY2026</span></div>
+<div class="chart"><svg id="season" height="280" role="img" aria-label="Monthly rain for the six water years"></svg></div>
+<p class="small">Mean monthly rain over the basins in the selected region. Hover a month to read all six years.</p>
+</div>
+</div>
+<div class="two">
+<div>
+<h3>Winter temperature and snow share</h3>
+<div class="rows" id="tempRows"></div>
+<p class="small">Bar: median December–February air temperature. Right: mean share of each basin's precipitation that fell in hours below 0 °C (a snow proxy).</p>
+</div>
+<div>
+<h3 style="margin-top:0">Same rain product?</h3>
+<p class="note">Yes. The training forcing and the WY2026 forcing both take rain from MRMS hourly radar-plus-gauge rain, Pass 1 (NOAA archive <code>noaa-mrms-pds</code>, file family <code>MultiSensor_QPE_01H_Pass1</code>), and temperature from the RTMA 2.5 km analysis (<code>noaa-rtma-pds</code>, <code>2dvaranl_ndfd</code>). Both use the same basin weights, the same extraction code and the same gap rule (raw values kept, missing hours left empty). The three months both files cover, October–December 2025, are byte-for-byte identical for all 2,307 development basins (2,208 hours each; rain, temperature and both gap flags; checked 14 Dec 2026), as the November build check also found. January–September 2026 exists only in the WY2026 forcing, so for those months the sameness rests on the shared product and code, not on a value check.</p>
+</div>
+</div>
+</div></section>
+
+<section class="band" id="read"><div class="wrap">
+<h2>What was read</h2>
+<div class="read" id="readBox"></div>
+</div></section>
+</main>
+<div class="tip" id="tip" role="status"></div>
+<!--DATA-->
+<script>
+{
+const $=s=>document.querySelector(s);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const pc=(v,d=0)=>(v*100).toFixed(d)+' %';
+const fmt=(v,d=2)=>Number(v).toFixed(d);
+const YRS=[2021,2022,2023,2024,2025,2026];
+const tip=$('#tip');
+function showTip(e,html){tip.innerHTML=html;tip.style.display='block';const w=tip.offsetWidth,h=tip.offsetHeight;let x=e.clientX+14,y=e.clientY+14;if(x+w>innerWidth-8)x=e.clientX-w-14;if(y+h>innerHeight-8)y=e.clientY-h-14;tip.style.left=Math.max(4,x)+'px';tip.style.top=Math.max(4,y)+'px'}
+function hideTip(){tip.style.display='none'}
+
+async function load(){
+  if(window.__D)return window.__D;
+  const r=await fetch('data.json');const rd=r.body.getReader();let n=0,ch=[];
+  for(;;){const {done,value}=await rd.read();if(done)break;ch.push(value);n+=value.length;$('#status').textContent='Loading data… '+Math.round(n/1024)+' kB'}
+  return JSON.parse(new TextDecoder().decode(await new Blob(ch).arrayBuffer()));
+}
+
+function start(D){
+  const A=D.A,B=D.B,NN=A.nn,FA=A.fa;
+  const hname={};A.regions.forEach(r=>hname[r.h]=r.name);
+  const dev=A.basins.filter(b=>b.g==='d'),ho=A.basins.filter(b=>b.g==='h');
+  const byId={};A.basins.forEach(b=>byId[b.id]=b);
+  const g=B.groups.all.yr;
+  const base5=k=>YRS.slice(0,5).reduce((s,y)=>s+g[y][k],0)/5;
+
+  // ---------- hero figures
+  const hv=g[2026].hv999,hb=base5('hv999');
+  const figs=[
+    ['250','held-out basins, none in the training set',''],
+    [fmt(NN.ho_med,2)+' / '+fmt(NN.loo_med,2),'median distance to the most similar development basin: held-out / development',''],
+    [FA.ho_nn_fa+' of 250','held-out basins next to a false-alarm basin ('+pc(FA.ho_nn_fa/FA.ho_n,1)+'; development '+pc(FA.dev_nonfa_nn_fa/FA.dev_nonfa_n,1)+')',''],
+    [Math.round(g[2026].ratio_med*100)+' %','WY2026 rain of the median basin, against its 2021–25 average','m'],
+    ['×'+fmt(hv/hb,1),'WY2026 hours above each basin\'s 99.9th-percentile level, against the 2021–25 average','m'],
+  ];
+  $('#distDef').innerHTML=`<b>“Distance” on this page is not distance on the ground.</b> It says how alike two basins are in the ${NN.p} basin descriptions the model reads (area, dryness, soils, land cover and so on). Each description is first rescaled by the development mean and standard deviation, so all count equally. The distance is then the typical difference per description, in standard deviations, between a basin and its most similar development basin: 0 means identical descriptions.`;
+  $('#heroFigs').innerHTML=figs.map(f=>`<div class="fig"><b class="${f[2]}">${esc(f[0])}</b><span>${esc(f[1])}</span></div>`).join('');
+
+  // ---------- maps
+  const W=D.W,H=D.H;
+  // 7 larger regions = geography.macro_regions in config/stage1_compact_package_selection_v001.yaml (map version 1)
+  const GDEF=[
+    ['Northeast and Mid-Atlantic',['01','02']],
+    ['Southeast',['03']],
+    ['Great Lakes, Ohio and Tennessee',['04','05','06']],
+    ['Mississippi',['07','08']],
+    ['Plains, Missouri and South-central',['09','10U','10L','11','12','13']],
+    ['Colorado and Great Basin',['14','15','16']],
+    ['Pacific Northwest (California held apart)',['17']],
+  ];
+  const HGRP={};GDEF.forEach(([n,hs],i)=>hs.forEach(h=>HGRP[h]=i+1));HGRP['10']=HGRP['10U'];
+  const regTint=D.huc.map(r=>`<path class="r" d="${r.d}" style="fill:${HGRP[r.h]?`color-mix(in srgb,var(--g${HGRP[r.h]}) 26%,var(--land))`:'var(--land)'}"></path>`).join('')+D.huc.map(r=>`<text x="${r.lx}" y="${r.ly}" text-anchor="middle">${esc(r.h)}</text>`).join('');
+  const regPaths=D.huc.map(r=>`<path class="r" d="${r.d}"></path>`).join('')+D.huc.map(r=>`<text x="${r.lx}" y="${r.ly}" text-anchor="middle">${esc(r.h)}</text>`).join('');
+  function seq(p){ // percentile 0..100 -> blue ramp
+    const s=['#cce3fd','#9dc8f7','#6aabf1','#338ced','#1b64be','#0e3d7e'];return s[Math.min(5,Math.floor(p/100*6))]}
+  const modes=[['ho','Held-out vs development'],['nn','Distance to nearest'],['fa','False-alarm basins']];
+  let mode='ho';
+  $('#mapMode').innerHTML=modes.map(m=>`<button type="button" id="mm-${m[0]}" data-m="${m[0]}" aria-pressed="${m[0]===mode}">${m[1]}</button>`).join('');
+  const svgA=$('#mapA');svgA.setAttribute('viewBox',`0 0 ${W} ${H}`);
+  function drawA(){
+    let pts='',key='',note='';
+    if(mode==='ho'){
+      pts=dev.map(b=>`<circle cx="${b.x}" cy="${b.y}" r="2.6" fill="var(--dev)" fill-opacity=".75"></circle>`).join('')+ho.map(b=>`<circle cx="${b.x}" cy="${b.y}" r="4.2" fill="var(--mag)" stroke="var(--land)" stroke-width="1"></circle>`).join('');
+      key=`<span><i style="background:var(--dev)"></i>Development (${dev.length})</span><span><i style="background:var(--mag)"></i>Held-out (${ho.length})</span>`;
+      note='Region labels are the two-digit hydrologic regions (HUC02). Hover a dot for the basin. Shading shows the 7 larger regions, in the same colours as the bars and rings below, which give the counts.';
+    }else if(mode==='nn'){
+      pts=dev.map(b=>`<circle cx="${b.x}" cy="${b.y}" r="2.2" fill="var(--dev)" fill-opacity=".45"></circle>`).join('')+ho.slice().sort((a,b)=>a.p-b.p).map(b=>`<circle cx="${b.x}" cy="${b.y}" r="${b.p>90?6:4.2}" fill="${seq(b.p)}" stroke="${b.p>90?'var(--mag)':'var(--land)'}" stroke-width="${b.p>90?2:1}"></circle>`).join('');
+      key=['0–17','17–33','33–50','50–67','67–83','83–100'].map((l,i)=>`<span><i style="background:${seq(i*16.7+1)}"></i>${l}</span>`).join('')+`<span><i style="background:transparent;border:2px solid var(--mag)"></i>above 90</span>`;
+      note='Held-out basins coloured by the distance (similarity of basin descriptions, defined above) to their most similar development basin, as a percentile of the same distance between development basins. 95 means farther than 95 % of development basins are from their closest match. Grey: development basins.';
+    }else{
+      pts=dev.map(b=>b.fa?'':`<circle cx="${b.x}" cy="${b.y}" r="2.2" fill="var(--dev)" fill-opacity=".4"></circle>`).join('')+ho.map(b=>b.nbfa?'':`<circle cx="${b.x}" cy="${b.y}" r="3" fill="none" stroke="var(--mag)" stroke-opacity=".5" stroke-width="1"></circle>`).join('')+dev.filter(b=>b.fa).map(b=>`<circle cx="${b.x}" cy="${b.y}" r="4.4" fill="var(--brown)" stroke="var(--land)" stroke-width="1"></circle>`).join('')+ho.filter(b=>b.nbfa).map(b=>`<circle cx="${b.x}" cy="${b.y}" r="6" fill="var(--mag)" stroke="var(--land)" stroke-width="1.5"></circle>`).join('');
+      key=`<span><i style="background:var(--brown)"></i>False-alarm development basins (${FA.fa_n})</span><span><i style="background:var(--mag)"></i>Held-out, nearest neighbour is one of them (${FA.ho_nn_fa})</span><span><i style="background:transparent;border:1px solid var(--mag)"></i>Other held-out</span>`;
+      note='False-alarm basins: the 115 development basins (top 5 %) where the magnitude-weighted loss added the most false alarms over the baseline, flood-pick checkpoints, WY2021–25.';
+    }
+    svgA.innerHTML=(mode==='ho'?regTint:regPaths)+pts;$('#mapKey').innerHTML=key;$('#mapNote').textContent=note;
+    document.querySelectorAll('#mapMode button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.m===mode));
+  }
+  $('#mapMode').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;mode=b.dataset.m;drawA()});
+  function nearest(svg,list,e){const pt=svg.createSVGPoint();pt.x=e.clientX;pt.y=e.clientY;const m=svg.getScreenCTM();if(!m)return null;const p=pt.matrixTransform(m.inverse());let best=null,bd=1e9;for(const b of list){const d=(b.x-p.x)**2+(b.y-p.y)**2;if(d<bd){bd=d;best=b}}const sc=svg.clientWidth/W;return bd*sc*sc<400?best:null}
+  svgA.addEventListener('pointermove',e=>{
+    const list=mode==='ho'?A.basins:(mode==='nn'?ho:A.basins);const b=nearest(svgA,list,e);if(!b)return hideTip();
+    let h=`<b>${esc(b.id)}</b> · ${b.g==='h'?'held-out':'development'}<br>${esc(b.h)} ${esc(hname[b.h]||'')}<br>Area ${esc(b.a)} km² · dryness ${esc(b.ar)}`;
+    if(b.g==='h')h+=`<br>Nearest development basin ${esc(b.nb)}<br>Distance ${esc(b.nn)} (farther than ${esc(b.p)} % of development)`;
+    else{h+=`<br>Distance to nearest other development basin ${esc(b.nn)}`;if(b.fa)h+='<br>False-alarm basin'}
+    showTip(e,h)});
+  svgA.addEventListener('pointerleave',hideTip);
+  drawA();
+
+  // region block under the hero: bars grouped under the 7 larger regions + two ring charts
+  // Groups = geography.macro_regions in config/stage1_compact_package_selection_v001.yaml (map version 1).
+  const GROUPS=GDEF.map(([name,hs],i)=>{const rs=hs.map(h=>A.regions.find(r=>r.h===h)).filter(Boolean);
+    return {name,c:`var(--g${i+1})`,rs,d:rs.reduce((s,r)=>s+r.d,0),ho:rs.reduce((s,r)=>s+r.ho,0)}});
+  const inGroups=new Set(GROUPS.flatMap(g=>g.rs.map(r=>r.h)));
+  const unplaced=A.regions.filter(r=>!inGroups.has(r.h));
+  if(unplaced.length)console.error('regions not in a group:',unplaced.map(r=>r.h));
+  const TD=GROUPS.reduce((s,g)=>s+g.d,0),TH=GROUPS.reduce((s,g)=>s+g.ho,0);
+  const gmx=Math.max(...GROUPS.map(g=>g.d+g.ho));
+  const barRow=(lab,d,h,v,cls)=>`<div class="row reg ${cls}"><span>${lab}</span><span class="track"><span class="bar" style="left:0;width:${d/gmx*100}%;background:var(--dev)"></span><span class="bar" style="left:calc(${d/gmx*100}% + 2px);width:${h/gmx*100}%;background:var(--mag)"></span></span><span class="v">${v}</span></div>`;
+  const share=(d,h)=>`<span class="sh"><span class="dot"> · </span>${d+h?pc(h/(d+h),1):'–'}</span>`;
+  let bars=`<div class="key"><span><i style="background:var(--dev)"></i>Development (${TD.toLocaleString('en')})</span><span><i style="background:var(--mag)"></i>Held-out (${TH})</span><span>Right: development | held-out · held-out share</span></div>`;
+  GROUPS.forEach(g=>{
+    bars+=barRow(`<i class="sw" style="background:${g.c}"></i>${esc(g.name)}`,g.d,g.ho,`${g.d} | ${g.ho}${share(g.d,g.ho)}`,'grp');
+    g.rs.forEach(r=>bars+=barRow(`${esc(r.h)} ${esc(r.name)}`,r.d,r.ho,`${r.d} | ${r.ho}`,'sub'));
+  });
+  bars+=`<div class="row reg grp tot"><span>All regions</span><span></span><span class="v">${TD.toLocaleString('en')} | ${TH}${share(TD,TH)}</span></div>`;
+  // ring chart: inner ring = 7 groups, outer ring = their member regions, same hue
+  function arc(r0,r1,a0,a1){const p=(r,a)=>`${(r*Math.sin(a)).toFixed(2)},${(-r*Math.cos(a)).toFixed(2)}`;const lg=a1-a0>Math.PI?1:0;
+    return `M${p(r1,a0)}A${r1},${r1} 0 ${lg} 1 ${p(r1,a1)}L${p(r0,a1)}A${r0},${r0} 0 ${lg} 0 ${p(r0,a0)}Z`}
+  function ring(key,label){
+    const T=GROUPS.reduce((s,g)=>s+g[key],0);let a=0,inner='',outer='';
+    GROUPS.forEach((g,gi)=>{const a0=a;
+      g.rs.forEach((r,ri)=>{const v=r[key];if(!v)return;const a1=a+v/T*2*Math.PI;
+        outer+=`<path d="${arc(72,97,a,a1)}" fill="${g.c}" data-t="${esc(r.h+' '+r.name)}" data-g="${esc(g.name)}" data-v="${v}" data-s="${pc(v/T,1)}"></path>`;a=a1});
+      inner+=`<path d="${arc(47,70,a0,a)}" fill="${g.c}" data-t="${esc(g.name)}" data-v="${g[key]}" data-s="${pc(g[key]/T,1)}"></path>`});
+    return `<figure class="ring"><svg viewBox="-100 -100 200 200" role="img" aria-label="${label} basins by region: inner ring the 7 larger regions, outer ring the regions within them" data-set="${label}"><g class="segs">${inner}${outer}</g><text y="-4" text-anchor="middle" class="c1">${label}</text><text y="16" text-anchor="middle" class="c2">${T.toLocaleString('en')}</text></svg></figure>`;
+  }
+  const box=document.createElement('div');box.className='regbox';
+  box.innerHTML=`<h3>Basins per region</h3><p class="small">The 18 rows are the USGS water-resource regions (two-digit HUC02; region 10 is split into Upper and Lower Missouri; region 18, California, is held apart). They are grouped into the 7 larger regions used for the regional results and the event-score design. Each larger region holds about 10 % of its basins out, so held-out and development have the same regional mix.</p><div class="regcols"><div class="rows">${bars}</div><div><div class="rings">${ring('d','Development')}${ring('ho','Held-out')}</div><p class="small">Inner ring: the 7 larger regions, coloured as the squares beside the bars. Outer ring: the regions within each, in the same colour. Hover a segment for its name and count.</p></div></div>`;
+  document.querySelector('.nav').after(box);
+  box.querySelectorAll('.ring svg').forEach(svg=>{
+    svg.addEventListener('pointermove',e=>{const p=e.target.closest('path');if(!p)return hideTip();
+      svg.querySelectorAll('path').forEach(q=>q.classList.toggle('dim',q!==p));
+      showTip(e,`<b>${p.dataset.t}</b>${p.dataset.g?'<br>in '+p.dataset.g:''}<br>${svg.dataset.set}: ${p.dataset.v} basins (${p.dataset.s})`)});
+    svg.addEventListener('pointerleave',()=>{hideTip();svg.querySelectorAll('path').forEach(q=>q.classList.remove('dim'))});
+  });
+
+  // ---------- generic cumulative-curve chart
+  function ecdf(svg,series,opt){
+    function draw(){
+      const w=svg.clientWidth||600,h=+svg.getAttribute('height'),m={l:42,r:12,t:10,b:38};
+      svg.setAttribute('viewBox',`0 0 ${w} ${h}`);
+      const all=series.flatMap(s=>s.q);let lo=Math.min(...all),hi=Math.max(...all);
+      if(opt.clip){lo=Math.min(...series.map(s=>s.q[1]));hi=Math.max(...series.map(s=>s.q[99]))}
+      if(hi===lo)hi=lo+1;
+      const X=v=>m.l+(Math.min(Math.max(v,lo),hi)-lo)/(hi-lo)*(w-m.l-m.r),Y=f=>m.t+(1-f)*(h-m.t-m.b);
+      let s='';
+      [0,.25,.5,.75,1].forEach(f=>{s+=`<line x1="${m.l}" x2="${w-m.r}" y1="${Y(f)}" y2="${Y(f)}" stroke="var(--line)"/><text x="${m.l-6}" y="${Y(f)+4}" text-anchor="end" font-size="12" fill="var(--ink2)">${f*100}%</text>`});
+      const nt=Math.max(3,Math.min(6,Math.floor((w-m.l-m.r)/90)));
+      for(let i=0;i<=nt;i++){const v=lo+(hi-lo)*i/nt;s+=`<text x="${X(v)}" y="${h-m.b+16}" text-anchor="middle" font-size="12" fill="var(--ink2)">${esc(opt.tick(v))}</text>`}
+      s+=`<text x="${(m.l+w-m.r)/2}" y="${h-4}" text-anchor="middle" font-size="13" fill="var(--ink2)">${esc(opt.xlab)}</text>`;
+      series.forEach(se=>{const d=se.q.map((v,i)=>`${i?'L':'M'}${X(v).toFixed(1)} ${Y(i/100).toFixed(1)}`).join('');s+=`<path d="${d}" fill="none" stroke="${se.c}" stroke-width="${se.w||2}"/>`});
+      s+=`<line id="${svg.id}-x" y1="${m.t}" y2="${h-m.b}" stroke="var(--ink)" stroke-width="1" visibility="hidden"/>`;
+      svg.innerHTML=s;
+      svg.onpointermove=e=>{const r=svg.getBoundingClientRect();const px=(e.clientX-r.left)*w/r.width;if(px<m.l||px>w-m.r)return hideTip();const v=lo+(px-m.l)/(w-m.l-m.r)*(hi-lo);const ln=svg.querySelector('line[id$="-x"]');ln.setAttribute('x1',px);ln.setAttribute('x2',px);ln.setAttribute('visibility','visible');
+        const fr=q=>{if(v<=q[0])return 0;if(v>=q[100])return 1;let i=0;while(q[i+1]<v)i++;return (i+(v-q[i])/((q[i+1]-q[i])||1))/100};
+        showTip(e,`<b>${esc(opt.tick(v))}</b><br>`+series.map(se=>`<span style="display:inline-block;width:14px;height:3px;background:${se.c};vertical-align:middle;margin-right:6px"></span>${pc(fr(se.q))} of ${esc(se.n)} below`).join('<br>'))};
+      svg.onpointerleave=()=>{hideTip();const ln=svg.querySelector('line[id$="-x"]');if(ln)ln.setAttribute('visibility','hidden')};
+    }
+    if(svg._ro)svg._ro.disconnect();svg._ro=new ResizeObserver(draw);svg._ro.observe(svg);
+  }
+  const tickFn=t=>v=>{if(t==='log'){const x=10**v;return x>=100?Math.round(x).toLocaleString():x>=1?x.toFixed(1):x.toPrecision(2)}if(t==='log1p'){const x=10**v-1;return x>=100?Math.round(x).toLocaleString():x.toFixed(x<10?1:0)}return Math.abs(v)>=100?Math.round(v).toLocaleString():(+v.toPrecision(3)).toString()};
+
+  // ---------- A.2 attribute rows + selector
+  let cur=0;
+  const kmax=Math.max(...A.attrs.map(a=>Math.max(a.ks,a.ks95)))*1.15;
+  function attrRows(){
+    $('#attrRows').innerHTML=`<div class="row small"><span>Basin description</span><span>KS (bar) · random-250 band (shade)</span><span class="v">KS</span></div>`+A.attrs.map((a,i)=>`<div class="row btn${i===cur?' sel':''}" data-i="${i}" tabindex="0" role="button" aria-pressed="${i===cur}"><span>${esc(a.label)}${a.dist?'':' *'}</span><span class="track"><span class="bandr" style="left:0;width:${a.ks95/kmax*100}%"></span><span class="bar" style="left:0;width:${a.ks/kmax*100}%;background:${a.ks>a.ks95?'var(--mag)':'var(--ink2)'}"></span></span><span class="v">${a.ks.toFixed(3)}</span></div>`).join('');
+  }
+  const outsideBand=A.attrs.filter(a=>a.ks>a.ks95).length;
+  $('#attrFoot').textContent=`${outsideBand} of ${A.attrs.length} descriptions fall outside the random-250 band. Log scale for area, dryness and dams. * gridded from gauge records, left out of the nearest-basin distance.`;
+  function attrSel(i){cur=i;$('#attrSel').value=i;attrRows();const a=A.attrs[i];
+    ecdf($('#ecdfA'),[{q:a.dev,c:'var(--dev)',w:3,n:'development'},{q:a.ho,c:'var(--mag)',w:2,n:'held-out'}],{xlab:`${a.label} (${a.unit}${a.t==='log'?', log scale':a.t==='log1p'?', log(1+x) scale':''})`,tick:tickFn(a.t),clip:a.t===''});
+    $('#attrStat').textContent=`Standardized mean difference ${a.smd>0?'+':''}${a.smd.toFixed(3)} (random-250 band ±${a.smd95.toFixed(2)}); KS ${a.ks.toFixed(3)} (band ${a.ks95.toFixed(3)}). Model name ${a.col}${a.inModel?'':' (not a model input)'}.`+(a.t===''?' Axis trimmed to the 1st–99th percentile.':'')}
+  $('#attrSel').innerHTML=A.attrs.map((a,i)=>`<option value="${i}">${esc(a.label)}</option>`).join('');
+  $('#attrSel').addEventListener('change',e=>attrSel(+e.target.value));
+  $('#attrRows').addEventListener('click',e=>{const r=e.target.closest('[data-i]');if(r)attrSel(+r.dataset.i)});
+  $('#attrRows').addEventListener('keydown',e=>{const r=e.target.closest('[data-i]');if(r&&(e.key==='Enter'||e.key===' ')){e.preventDefault();attrSel(+r.dataset.i)}});
+  attrSel(0);
+  const ov=A.overview;
+  $('#overview').textContent=`The largest KS among all ${ov.n_attrs} model descriptions is ${ov.top[0].ks.toFixed(3)} (${ov.top[0].col}). For a random set of 250 development basins the largest KS over the same ${ov.n_attrs} descriptions is typically ${ov.null_max_ks_median.toFixed(3)} (95th percentile ${ov.null_max_ks_95.toFixed(3)}, 100 draws). The 15 largest:`;
+  const ovSmd=Math.max(...ov.top.map(r=>Math.abs(r.smd)));
+  $('#ovBottom').innerHTML=`<b>Bottom line: no single description sets the held-out basins apart.</b> With ${ov.n_attrs} descriptions, some gap is always expected by chance, and a random draw of 250 development basins typically shows its largest gap at KS ${ov.null_max_ks_median.toFixed(3)}. The held-out set's largest gap, ${ov.top[0].ks.toFixed(3)}, is smaller than that. The averages in the table differ by at most ${ovSmd.toFixed(2)} standard deviations, a small difference.`;
+  $('#ovTable tbody').innerHTML=ov.top.map(r=>`<tr><td><code>${esc(r.col)}</code></td><td class="n">${r.ks.toFixed(3)}</td><td class="n">${r.smd>0?'+':''}${r.smd.toFixed(3)}</td></tr>`).join('');
+
+  // ---------- A.3 nearest basin
+  $('#nnText').textContent=`For each held-out basin we found the closest development basin using the ${NN.p} descriptions the model reads, each scaled by the development mean and standard deviation, as the model does. For comparison, each development basin was matched to its closest other development basin. The two curves nearly overlap (medians ${NN.ho_med} and ${NN.loo_med}; KS ${NN.ks}, p = ${NN.ks_p}). ${NN.ho_above_dev_p90} held-out basins are farther than 90 % of development basins (25 expected by chance) and ${NN.ho_above_dev_p99} farther than 99 % (2.5 expected). The nearest development basin lies in the same region for ${pc(NN.same_region)} of held-out basins (${pc(NN.dev_same_region)} for development basins). Left out of the distance: ${NN.excluded.join(' and ')} (gridded maps interpolated from gauge flow records, which may include the basin's own gauge). The gauge's own flow-record descriptions (${NN.not_in_model_flow_record.join(', ')}) are not model inputs at all. Six development basins miss a few hydroATLAS values; these count as the development mean. With all 473 descriptions the result is the same (held-out median ${NN.sens473.ho_med}; ${NN.sens473.same_nb} of 250 nearest basins unchanged).`;
+  ecdf($('#ecdfN'),[{q:NN.loo.map(Math.log10),c:'var(--dev)',w:3,n:'development'},{q:NN.ho.map(Math.log10),c:'var(--mag)',w:2,n:'held-out'}],{xlab:'Distance to nearest development basin (log scale)',tick:tickFn('log')});
+  $('#farTable tbody').innerHTML=NN.far.map(f=>`<tr><td>${esc(f.id)}</td><td>${esc(f.h)} ${esc(hname[f.h]||'')}</td><td class="n">${f.nn.toFixed(2)}</td><td class="n">${f.p.toFixed(1)}</td><td><code>${esc(f.top)}</code> ${f.z} SD${f.beyond>0?`, ${f.beyond} SD beyond the development range`:', inside the development range'}</td></tr>`).join('');
+  const o=NN.outside;
+  $('#farFoot').textContent=`The two far outliers each carry one description far outside anything in development: a soil hydrologic group share (HGAC) and a barley crop share. ${o.ho_any} held-out basins (${pc(o.ho_any/250,1)}) have at least one description outside the development range, ${o.ho_gt10} by more than 10 SD; for development basins against the other development basins the counts are ${o.dev_any} (${pc(o.dev_any/2307,1)}) and ${o.dev_gt10}.`;
+
+  // ---------- A.4 false-alarm group
+  const fr=FA.ho_nn_fa/FA.ho_n,dr=FA.dev_nonfa_nn_fa/FA.dev_nonfa_n;
+  $('#faText').textContent=`From the development event scores (flood-pick checkpoints, 0.02 floor, 2-year flood line, WY2021–25): the magnitude-weighted loss added false alarms over the baseline in a small set of mostly dry basins. Here the false-alarm basins are the ${FA.fa_n} development basins (top 5 %) with the most added false alarms; they carry ${pc(FA.fa_share_of_extra)} of all added false alarms (${FA.fa_ties_at_cut} basins tie at the cut of ${FA.fa_cut_extra}; ${FA.fa_missing_dev} development basin has no event scores). A held-out basin counts as being in the same part of description space when its nearest development basin is one of them.`;
+  const ff=[[`${FA.ho_nn_fa} of ${FA.ho_n}`,`held-out basins whose nearest development basin is a false-alarm basin (${pc(fr,1)})`],[pc(dr,1),`same rate among the other development basins (${FA.dev_nonfa_nn_fa} of ${FA.dev_nonfa_n})`],[`${FA.dev_fa_nn_fa} of ${FA.fa_n}`,`false-alarm basins whose nearest neighbour is also one: they cluster`],[`${FA.ho_dry3} / ${FA.dev_dry3} / ${FA.fa_dry3}`,`very dry basins (dryness above 3): held-out (${pc(FA.ho_dry3/250,1)}) / development (${pc(FA.dev_dry3/2307,1)}) / false-alarm (${pc(FA.fa_dry3/FA.fa_n)})`]];
+  $('#faFigs').innerHTML=ff.map(f=>`<div class="fig"><b>${esc(f[0])}</b><span>${esc(f[1])}</span></div>`).join('');
+  // grouped under the same 7 larger regions as the panel under the map
+  const faG=GROUPS.map(g=>{const ms=g.rs.map(r=>({r,n:FA.fa_regions[r.h]||0}));return {g,ms,n:ms.reduce((s,m)=>s+m.n,0)}});
+  const faPlaced=faG.reduce((s,x)=>s+x.n,0);
+  if(faPlaced!==FA.fa_n)console.error('false-alarm basins not all placed in a group',faPlaced,FA.fa_n);
+  const fm=Math.max(...faG.map(x=>x.n));
+  const faBar=(lab,n,v,cls)=>`<div class="row reg ${cls}"><span>${lab}</span><span class="track">${n?`<span class="bar" style="left:0;width:${n/fm*100}%;background:var(--brown)"></span>`:''}</span><span class="v">${v}</span></div>`;
+  $('#faRegions').innerHTML=`<p class="small">Grouped under the same 7 larger regions as the panel under the map. Each value is the number of false-alarm basins; for a group, the percentage is their share of that group's development basins.</p>`+faG.map(({g,ms,n})=>faBar(`<i class="sw" style="background:${g.c}"></i>${esc(g.name)}`,n,`${n}<span class="sh"><span class="dot"> · </span>${pc(n/g.d,0)}</span>`,'grp')+ms.filter(m=>m.n).map(m=>faBar(`${esc(m.r.h)} ${esc(m.r.name)}`,m.n,`${m.n}`,'sub')).join('')).join('')+`<p class="small">Median dryness ${FA.fa_median_aridity} against ${FA.dev_median_aridity} for all development basins (dryness = potential evaporation / rain).</p>`;
+  $('#faHo tbody').innerHTML=ho.filter(b=>b.nbfa).map(b=>`<tr><td>${esc(b.id)}</td><td>${esc(b.h)} ${esc(hname[b.h]||'')}</td><td class="n">${b.ar}</td><td>${esc(b.nb)}</td></tr>`).join('');
+
+  // ---------- Part B
+  let reg='all',yr=2026,lvl='hv999';
+  $('#regSel').innerHTML=`<option value="all">All development basins (${B.groups.all.n})</option>`+B.regions.map(r=>`<option value="${esc(r.h)}">${esc(r.h)} ${esc(r.name)} (${r.n})</option>`).join('');
+  $('#yearSeg').innerHTML=YRS.map(y=>`<button type="button" id="y-${y}" data-y="${y}" aria-pressed="${y===yr}">${y}</button>`).join('');
+  $('#lvlSeg').innerHTML=[['hv999','Above 99.9th percentile'],['hv99','Above 99th percentile']].map(l=>`<button type="button" id="l-${l[0]}" data-l="${l[0]}" aria-pressed="${l[0]===lvl}">${l[1]}</button>`).join('');
+  const svgB=$('#mapB');svgB.setAttribute('viewBox',`0 0 ${W} ${H}`);
+  const cls=[[0,.7,'var(--d3)','below 0.70'],[.7,.85,'var(--d2)','0.70–0.85'],[.85,.95,'var(--d1)','0.85–0.95'],[.95,1.05,'var(--mid)','0.95–1.05'],[1.05,1.15,'var(--w1)','1.05–1.15'],[1.15,1.3,'var(--w2)','1.15–1.30'],[1.3,99,'var(--w3)','above 1.30']];
+  const colR=v=>v==null?'none':cls.find(c=>v>=c[0]&&v<c[1])[2];
+  $('#keyB').innerHTML=cls.map(c=>`<span><i style="background:${c[2]}"></i>${c[3]}</span>`).join('')+'<span>rain ÷ own 2021–25 average</span>';
+  function drawB(){
+    const yi=yr-2021;
+    svgB.innerHTML=regPaths+dev.map(b=>{const on=reg==='all'||b.h===reg;const r=B.bmap[b.id].r[yi];return `<circle cx="${b.x}" cy="${b.y}" r="${on?3.4:2}" fill="${colR(r)}" fill-opacity="${on?1:.25}" stroke="${on?'var(--ink)':'none'}" stroke-opacity=".25" stroke-width=".5"></circle>`}).join('');
+    document.querySelectorAll('#yearSeg button').forEach(b=>b.setAttribute('aria-pressed',+b.dataset.y===yr));
+  }
+  svgB.addEventListener('pointermove',e=>{const b=nearest(svgB,dev,e);if(!b)return hideTip();const m=B.bmap[b.id];
+    showTip(e,`<b>${esc(b.id)}</b> · ${esc(b.h)} ${esc(hname[b.h]||'')}<br>`+YRS.map((y,i)=>`${y}: ${m.r[i]==null?'–':m.r[i].toFixed(2)}${y===yr?' ◂':''}`).join('<br>'))});
+  svgB.addEventListener('pointerleave',hideTip);
+  function rowsB(){
+    const G=B.groups[reg].yr;
+    const wm=Math.ceil(Math.max(...YRS.map(y=>Math.max(G[y].wet,G[y].dry)))*10-1e-9)/10||.1;
+    const wst=[-1,-.5,0,.5,1].map(f=>f*wm);
+    const wgrid=wst.filter(v=>v).map(v=>`<span class="gl" style="left:${50+v/wm*50}%"></span>`).join('');
+    const waxis=`<div class="row small"><span></span><span class="track axl">${wst.map(v=>`<span style="left:${50+v/wm*50}%">${Math.round(Math.abs(v)*100)} %</span>`).join('')}</span><span></span></div>`;
+    $('#wetRows').innerHTML=`<div class="row small"><span>Year</span><span>drier ◂ │ ▸ wetter</span><span class="v">median</span></div>`+YRS.map(y=>`<div class="row"><span>${y===2026?'<b>WY2026</b>':'WY'+y}</span><span class="track">${wgrid}<span class="bar" style="left:${50-G[y].dry/wm*50}%;width:${G[y].dry/wm*50}%;background:var(--d2);border-radius:3px 0 0 3px" title="drier"></span><span class="bar" style="left:50%;width:${G[y].wet/wm*50}%;background:var(--w2)"></span><span class="tick" style="left:50%;width:1px"></span></span><span class="v">${G[y].ratio_med.toFixed(2)}</span></div>`).join('')+waxis;
+    $('#wetFoot').textContent=`Bars: share of basins, read on the scale below them (drier to the left, wetter to the right). Right column: the median basin's rain as a fraction of its 2021–25 average. WY2026: ${pc(G[2026].dry)} of basins at least 10 % drier than their 2021–25 average, ${pc(G[2026].wet)} at least 10 % wetter; median basin ${G[2026].ratio_med.toFixed(2)} of its average (${G[2026].total_med} mm). For 2021–25 the average includes the year itself.`;
+    const hvm=Math.max(...YRS.map(y=>G[y][lvl]))||1;const hb5=YRS.slice(0,5).reduce((s,y)=>s+G[y][lvl],0)/5;
+    $('#heavyRows').innerHTML=YRS.map(y=>`<div class="row"><span>${y===2026?'<b>WY2026</b>':'WY'+y}</span><span class="track"><span class="bar" style="left:0;width:${G[y][lvl]/hvm*100}%;background:${y===2026?'var(--mag)':'var(--dev)'}"></span><span class="tick" style="left:${hb5/hvm*100}%;width:1px"></span></span><span class="v">${G[y][lvl].toFixed(2)}</span></div>`).join('');
+    const L=B.levels;
+    $('#heavyFoot').textContent=`Mean count per basin per year of hours at or above the basin's own ${lvl==='hv999'?'99.9th':'99th'} percentile of wet hours (at least 0.1 mm) in WY2021–25 (median level over basins ${lvl==='hv999'?L.p999_med:L.p99_med} mm/h). Tick: 2021–25 average (${hb5.toFixed(2)}). The level is set from 2021–25 itself, so those years are in-sample and WY2026 is not: a year outside the sample tends to show more such hours, so part of the WY2026 rise is expected by construction (the 99th-percentile view is steadier). Counts are scaled to a full year of valid hours. Nationally the WY2026 rise comes mostly from the Pacific Northwest and Ohio regions; the median basin has 1 such hour in every year.`;
+    // temperature + snow
+    const tv=YRS.map(y=>G[y].t_djf),tlo=Math.min(0,...tv)-1,thi=Math.max(0,...tv)+1;const Z=v=>(v-tlo)/(thi-tlo)*100;
+    $('#tempRows').innerHTML=`<div class="row small wide"><span>Year</span><span>Dec–Feb median air temperature (${tlo.toFixed(0)} to ${thi.toFixed(0)} °C)</span><span class="v">snow</span></div>`+YRS.map(y=>{const v=G[y].t_djf;const a=Math.min(Z(0),Z(v)),b=Math.abs(Z(v)-Z(0));return `<div class="row"><span>${y===2026?'<b>WY2026</b>':'WY'+y}</span><span class="track"><span class="bar" style="left:${a}%;width:${b}%;background:${y===2026?'var(--mag)':'var(--dev)'};border-radius:3px"></span><span class="tick" style="left:${Z(0)}%;width:1px"></span></span><span class="v">${v.toFixed(1)}° · ${pc(G[y].snow,1)}</span></div>`}).join('');
+    drawSeason();
+  }
+  function drawSeason(){
+    const svg=$('#season'),M=B.groups[reg].month,mo=B.months;
+    const ser=YRS.map(y=>{const s=mo.findIndex(m=>m===`${y-1}-10`);return s<0?null:M.slice(s,s+12)});
+    function draw(){
+      const w=svg.clientWidth||600,h=+svg.getAttribute('height'),m={l:40,r:12,t:24,b:30};svg.setAttribute('viewBox',`0 0 ${w} ${h}`);
+      const hi=Math.max(...ser.flat())*1.08||1;const X=i=>m.l+i/11*(w-m.l-m.r),Y=v=>m.t+(1-v/hi)*(h-m.t-m.b);
+      const step=hi>150?50:hi>60?20:10;let s='';
+      for(let v=0;v<=hi;v+=step)s+=`<line x1="${m.l}" x2="${w-m.r}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/><text x="${m.l-6}" y="${Y(v)+4}" text-anchor="end" font-size="12" fill="var(--ink2)">${v}</text>`;
+      const ml=['Oct','Nov','Dec','Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep'];
+      ml.forEach((l,i)=>{if(w>480||i%2===0)s+=`<text x="${X(i)}" y="${h-10}" text-anchor="middle" font-size="12" fill="var(--ink2)">${l}</text>`});
+      s+=`<text x="${m.l}" y="${m.t-2}" font-size="12" fill="var(--ink2)">mm per month</text>`;
+      ser.forEach((v,k)=>{if(!v)return;const d=v.map((x,i)=>`${i?'L':'M'}${X(i).toFixed(1)} ${Y(x).toFixed(1)}`).join('');s+=`<path d="${d}" fill="none" stroke="${k===5?'var(--mag)':'var(--dev)'}" stroke-width="${k===5?3:1.5}" stroke-opacity="${k===5?1:.8}"/>`});
+      s+=`<line id="season-x" y1="${m.t}" y2="${h-m.b}" stroke="var(--ink)" visibility="hidden"/>`;svg.innerHTML=s;
+      svg.onpointermove=e=>{const r=svg.getBoundingClientRect();const px=(e.clientX-r.left)*w/r.width;const i=Math.round((px-m.l)/(w-m.l-m.r)*11);if(i<0||i>11)return hideTip();const ln=svg.querySelector('#season-x');ln.setAttribute('x1',X(i));ln.setAttribute('x2',X(i));ln.setAttribute('visibility','visible');
+        showTip(e,`<b>${ml[i]}</b><br>`+YRS.map((y,k)=>`<span style="display:inline-block;width:14px;height:3px;background:${k===5?'var(--mag)':'var(--dev)'};vertical-align:middle;margin-right:6px"></span>WY${y}: <b>${ser[k]?ser[k][i].toFixed(0):'–'}</b> mm`).reverse().join('<br>'))};
+      svg.onpointerleave=()=>{hideTip();const ln=svg.querySelector('#season-x');if(ln)ln.setAttribute('visibility','hidden')};
+    }
+    if(svg._ro)svg._ro.disconnect();svg._ro=new ResizeObserver(draw);svg._ro.observe(svg);
+  }
+  $('#regSel').addEventListener('change',e=>{reg=e.target.value;rowsB();drawB()});
+  $('#yearSeg').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;yr=+b.dataset.y;drawB()});
+  $('#lvlSeg').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;lvl=b.dataset.l;document.querySelectorAll('#lvlSeg button').forEach(x=>x.setAttribute('aria-pressed',x.dataset.l===lvl));rowsB()});
+  rowsB();drawB();
+
+  // ---------- what was read
+  const R=D.read,h2=R.h2o;
+  const items=[
+    ['Part A, basin descriptions and coordinates (development 2,307 and held-out 250 basins)',[`<code>${esc(R.static)}</code> (sha256 ${esc(R.static_sha256.slice(0,12))}…): ${R.n_model_attrs} model descriptions, plus gauge latitude/longitude and HUC02`,`Model description list: <code>${esc(R.config)}</code>`,`Basin lists: <code>config/stage1_baseline_splits_v001/development_train.txt</code> (${esc(R.splits['development_train.txt'].slice(0,12))}…) and <code>spatial_holdout_nonca.txt</code> (${esc(R.splits['spatial_holdout_nonca.txt'].slice(0,12))}…)`,`Region outlines: <code>${esc(R.huc)}</code> (USGS Watershed Boundary Dataset, regions only)`]],
+    ['Part A, false-alarm basins (development basins only)',[`<code>${esc(R.fa_csv)}</code>: development event scores per basin (WY2021–25 flood-pick checkpoints, 0.02 floor)`]],
+    ['Part B, rain and temperature (development basins only, opened on h2o)',[`Training forcing <code>${esc(h2.v001_dir)}</code>, hours up to 2025-09-30 23 UTC`,`WY2026 forcing <code>${esc(h2.wy2026_dir)}</code>`,`Columns read: hourly rain, rain-gap flag, 2 m air temperature, temperature-gap flag. ${h2.n_files_opened.toLocaleString()} files opened for ${h2.n_ids_used.toLocaleString()} development basins; ${h2.n_opened_outside_dev} outside the development list. The id list was filtered against the held-out and California lists before any file was opened; the list of opened files is kept with the run (script sha256 ${esc(h2.script_sha256.slice(0,12))}…, run ${esc(h2.started_utc)}).`]],
+    ['"Same rain product?" check (development basins only, opened on h2o, 14 Dec 2026)',['The same two forcing folders, October–December 2025 only, the same four columns: 4,614 files opened for the 2,307 development basins, 0 outside the development list (the id list was checked against the held-out and California lists first; script sha256 0291dbfb7595…).','The product description file <code>dataset_config.json</code> of each forcing folder.','Read locally: <code>docs/wy2026_data_plan.md</code>, the 16 Nov 2026 WY2026 data entry of the decision log, the forcing build evidence of that run (product description and the October–December identity check; not the flow audit), and the download and extraction code (<code>src/datasources/mrms.py</code>, <code>src/datasources/rtma.py</code>, <code>scripts/extract_stage1_forcing_chunk.py</code>).']],
+    ['Not read',['No flow or target files of any kind (no WY2026 flow refetch, no target packages, no sealed folders), no flood thresholds of held-out basins, no predictions, no forcing of held-out or California basins.']],
+  ];
+  $('#readBox').innerHTML=items.map(([t,l])=>`<h3 style="margin-top:.6em">${esc(t)}</h3><ul>${l.map(x=>`<li>${x}</li>`).join('')}</ul>`).join('');
+
+  $('#status').hidden=true;$('#main').hidden=false;
+}
+load().then(start).catch(e=>{$('#status').textContent='The data did not load: '+e.message});
+}
+</script>
+</body>
+</html>

@@ -2,6 +2,12 @@
 
 Format: date, 3-5 lines (did / output links / tomorrow). Written by `/eod`.
 
+## 2026-12-16 (Wed)
+- Brief for today's 15:00 meeting drafted by the one-time scheduled run (WY2026 section marked "[edit] draft", to go through with Omri first): [meetings/2026-12-16.md](meetings/2026-12-16.md); page copies in [meetings/2026-12-16_artifacts/](meetings/2026-12-16_artifacts/README.md).
+- **Meeting with Efrat held** (15:00): outcome and the Dec 17-30 plan in [meetings/2026-12-16.md](meetings/2026-12-16.md). Stage 1 closes after the held-out opening, with a summary and plan review on Dec 30; the Dec 30 lab talk is a literature review (slides). Flood rule kept; F1 added as a standard event score (Omri, 12-17). Decision-log 2026-12-16.
+- Overnight 15/16, used in the meeting: WY2026 development results page (https://claude.ai/artifact/3jRCjdf8JQmLHBcmDy3Dar; recheck job 47374173, 0 mismatches; `.scratch_local/wy2026_results_figures_20261216/`). Held-out prep re-based on 33aa02a, 149 tests pass, review PASS WITH FIXES; 14 questions wait on Omri (`.scratch_local/holdout_opening_prep_20261214/QUESTIONS_FOR_OMRI.md`). Nothing opened or committed.
+- Tomorrow (Thu 17): F1 as a standard event score + operational-ideas list; start the held-out questions one at a time. Scheduled: lab meeting 08:00-09:15, meeting 12:00-13:00, away from 15:00 (about half a day).
+
 ## 2026-12-15 (Tue)
 - **WY2026 finalise fix:** the night finalise stopped on float noise in an exact-equality check. Omri decided tolerance 1e-4, one cut-off from all basins, fix in non-frozen code plus an amendment record (frozen record unchanged). Reviewed, committed and pushed 33aa02a. Decision-log 2026-12-15.
 - **WY2026 development opening completed:** finalise 47368002, events-freeze 47368130 (1,164 two-year floods), Omri's flood-count acknowledgement, event scores 47368345. First reading: same direction as WY2021-25 (arm 2 −0.050 CSI at the flood pick; flood pick +0.022). `.scratch_local/wy2026_results_reading_20261215/`.

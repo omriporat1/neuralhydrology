@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WY2026 development results</title>
+<meta name="claude:search" content="A results report of flood-forecast skill for five rotation-trained baseline models scored on water year 2026 versus their own test years 2021-2025, on development basins only. Readers scroll through captioned static figures: dumbbell charts, maps, agreement bars and nineteen hydrographs with rain bars. Clicking a figure enlarges it over the page. Like a figure-heavy lab report or poster draft.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@700&family=Red+Hat+Text:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f4f5f8,#070f26);--panel:light-dark(#ffffff,#0f1a3a);--ink:light-dark(#141a2b,#e9ecf5);--mute:light-dark(#525a6e,#aab2c8);--band:#0b1f4b;--acc:#e0115f;--line:light-dark(#dde1ea,#24305a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Red Hat Text",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Red Hat Display",system-ui,sans-serif;line-height:1.1;margin:0}
+.band{padding:clamp(28px,4vw,56px) max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+header{background:var(--band);color:#fff}
+header h1{font-size:clamp(30px,4.4vw,48px);max-width:24ch}
+.label{display:inline-block;background:#fff;color:var(--band);font-weight:600;padding:4px 10px;border-radius:4px;margin-bottom:16px;font-size:14px}
+header p{max-width:68ch;color:#d6dcef}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:16px;margin-top:24px}
+.kpi{background:rgba(255,255,255,.07);border-radius:8px;padding:16px}
+.kpi b{display:block;font:700 clamp(28px,3.4vw,40px)/1.05 "Red Hat Display",sans-serif;color:#fff}
+.kpi b em{font-style:normal;color:#ff7bab}
+.kpi span{color:#d6dcef;font-size:15px}
+nav{background:var(--panel);border-bottom:1px solid var(--line);padding:10px max(5vw,16px)}
+nav .scroll{display:flex;gap:20px;overflow-x:auto;max-width:1240px;margin:0 auto}
+nav a{flex:none;color:var(--ink);text-decoration:none;font-weight:600;padding:10px 0}
+nav a:hover,nav a:focus-visible{color:var(--acc)}
+@media(min-width:900px){nav{position:sticky;top:0;z-index:2}}
+section h2{font-size:clamp(26px,3vw,36px);margin-bottom:8px}
+section>.wrap>p{max-width:72ch;color:var(--mute)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,520px),1fr));gap:20px;margin-top:20px}
+figure{margin:0;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:16px;display:flex;flex-direction:column;gap:10px}
+figure .ttl{display:flex;flex-wrap:wrap;gap:8px;align-items:baseline}
+figure h3{font-size:18px;margin-right:auto}
+figure img{width:100%;height:auto;background:#fff;border-radius:4px;display:block}
+figcaption{font-size:15px;color:var(--ink)}
+.tag{font-size:13px;font-weight:600;padding:2px 8px;border-radius:999px;white-space:nowrap}
+.brief{background:var(--acc);color:#fff}
+.poster{border:1px solid var(--acc);color:var(--acc)}
+.box{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:16px 20px;margin-top:16px;max-width:900px}
+.box li{margin:4px 0}
+a{color:inherit}
+.box a{color:var(--acc)}
+footer{color:var(--mute);font-size:14px}
+figure>a{cursor:zoom-in}
+#viewer{border:0;padding:0;margin:0;width:100vw;height:100vh;max-width:none;max-height:none;background:rgba(7,15,38,.94);color:#fff}
+#viewer[open]{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:12px 16px 16px;cursor:zoom-out}
+#viewer::backdrop{background:rgba(7,15,38,.94)}
+#viewer .bar{display:flex;align-items:center;gap:12px;width:100%;max-width:1600px}
+#viewer h3{font-size:17px;margin-right:auto;color:#fff}
+#viewer button{flex:none;width:44px;height:44px;border:1px solid rgba(255,255,255,.5);border-radius:8px;background:transparent;color:#fff;font-size:26px;line-height:1;cursor:pointer}
+#viewer button:hover,#viewer button:focus-visible{background:var(--acc);border-color:var(--acc);outline:none}
+#viewer img{max-width:min(100%,1600px);max-height:calc(100vh - 110px);width:auto;height:auto;background:#fff;border-radius:4px;display:block}
+#viewer p{margin:0;font-size:14px;color:#d6dcef}
+</style></head><body>
+<header class="band"><div class="wrap">
+<span class="label">Exploratory - development basins only, not the held-out test</span>
+<h1>The WY2021-25 flood skill carries over to WY2026, and the five models miss the same floods</h1>
+<p>Five baseline models, one from each rotation cycle (each trained with a different water year held out, WY2021-25), all scored
+on WY2026 at their flood-skill checkpoint (the epoch with the lowest median error on each basin's top 2% of hours, Q98, in the checkpoint year). Question 1: do the skill patterns from WY2021-25 carry over to WY2026? Question 2: how
+much do the five models differ when they face the same floods? Development basins only (2,305 basins); frozen scores, read after the fact.</p>
+<div class="kpis">
+<div class="kpi"><b>0.13 <em>-&gt; 0.05</em></b><span>gap between best and worst model flood score, own test years -&gt; WY2026</span></div>
+<div class="kpi"><b>51% / <em>11%</em></b><span>of 1,158 WY2026 floods caught by no model / by all five (independent models: 18% / 0.2%)</span></div>
+<div class="kpi"><b><em>0.33</em></b><span>rank correlation of per-basin flood score, WY2021-25 vs WY2026 (442 basins)</span></div>
+</div></div></header>
+<nav><div class="scroll"><a href="#meeting">For the meeting</a><a href="#q1">Q1 Replication</a><a href="#q2">Q2 Model diversity</a><a href="#hydro">Hydrographs</a><a href="#limits">Limits</a><a href="#terms">Terms</a></div></nav>
+
+<section class="band" id="meeting"><div class="wrap">
+<h2>For the meeting</h2>
+<p>Five figures and one hydrograph that carry the story; poster candidates are marked on each figure.</p>
+<div class="box"><ol><li><a href="#q1_national_dumbbell_q2">Q1. Each model on its own test year vs on WY2026 (2-year floods)</a></li><li><a href="#q1_typical_year">Q1. Was WY2026 a typical flood year? (observations only)</a></li><li><a href="#q1_groups_csi_q2">Q1. Flood score by region and basin type, WY2021-25 vs WY2026</a></li><li><a href="#q2_caught_by_how_many">Q2. How many of the five models caught each flood?</a></li><li><a href="#hydro_15_01208950">Hydrograph: split: caught by two or three models</a></li></ol></div>
+</div></section>
+
+<section class="band" id="q1"><div class="wrap">
+<h2>Q1. Do the WY2021-25 patterns carry over to WY2026?</h2>
+<p>Each model is paired with itself: its score on its own test year against its score on WY2026, with the same metrics, flood
+thresholds (2-year main, 5-year secondary), event rules and basins. Two basins that one model could not score are left out of both sides.</p>
+<div class="grid"><figure id="q1_national_dumbbell_q2"><div class="ttl"><h3>Q1. Each model on its own test year vs on WY2026 (2-year floods)</h3><span class="tag brief">For the meeting</span></div><a href="figures/q1_national_dumbbell_q2.png"><img src="figures/q1_national_dumbbell_q2.png" alt="Q1. Each model on its own test year vs on WY2026 (2-year floods)" loading="lazy"></a><figcaption>Each row is one model: grey dot = scored on its own test year (one of WY2021-25), blue dot = scored on WY2026. Flood score (CSI) ranged 0.13-0.26 across the five models on their own years and 0.15-0.20 on WY2026, so the gap between models narrowed from 0.13 to 0.05. Precision fell for 4 of 5 models; hour-by-hour NSE medians were lower on WY2026 (0.07-0.18 vs 0.31-0.42). Timing (peak and rise lags) changed little.</figcaption></figure><figure id="q1_national_dumbbell_q5"><div class="ttl"><h3>Q1. The same comparison for 5-year floods</h3></div><a href="figures/q1_national_dumbbell_q5.png"><img src="figures/q1_national_dumbbell_q5.png" alt="Q1. The same comparison for 5-year floods" loading="lazy"></a><figcaption>Rarer, larger floods. Flood score ranged 0.04-0.16 on the models&#x27; own years and 0.11-0.15 on WY2026; the model that was lowest on its own year (Model 3) is the highest on WY2026. Six panels only: hour-by-hour NSE/KGE do not depend on a flood level, so they appear once, in the 2-year figure.</figcaption></figure><figure id="q1_typical_year"><div class="ttl"><h3>Q1. Was WY2026 a typical flood year? (observations only)</h3><span class="tag brief">For the meeting</span></div><a href="figures/q1_typical_year.png"><img src="figures/q1_typical_year.png" alt="Q1. Was WY2026 a typical flood year? (observations only)" loading="lazy"></a><figcaption>Nationally WY2026 had 50 floods per 100 basins, about the same as WY2022 (50) and well below WY2024 (112). Regionally it was unusual: the Northeast &amp; Mid-Atlantic had its quietest of the six years (16 per 100 vs 22-173), the Southeast was also below all five earlier years (24 vs 55-158), and the Pacific Northwest its busiest (118 vs 43-72).</figcaption></figure><figure id="q1_groups_csi_q2"><div class="ttl"><h3>Q1. Flood score by region and basin type, WY2021-25 vs WY2026</h3><span class="tag brief">For the meeting</span></div><a href="figures/q1_groups_csi_q2.png"><img src="figures/q1_groups_csi_q2.png" alt="Q1. Flood score by region and basin type, WY2021-25 vs WY2026" loading="lazy"></a><figcaption>Pooled flood score for each group; small ticks are the five models. The biggest drop is the Northeast &amp; Mid-Atlantic (0.23 -&gt; 0.09), in its quietest flood year; the biggest rises are the Mississippi (0.17 -&gt; 0.28) and the Pacific Northwest (0.15 -&gt; 0.21), both busier than usual. Colorado &amp; Great Basin, the smallest basins, the wettest third and snow-affected basins are lowest on both sides.</figcaption></figure><figure id="q1_maps_csi"><div class="ttl"><h3>Q1. Where the flood score sits, WY2021-25 vs WY2026 (same colour scale)</h3><span class="tag poster">Poster candidate</span></div><a href="figures/q1_maps_csi.png"><img src="figures/q1_maps_csi.png" alt="Q1. Where the flood score sits, WY2021-25 vs WY2026 (same colour scale)" loading="lazy"></a><figcaption>Basins with at least 3 floods in total over WY2021-25 and at least 1 in WY2026 (442 basins). Left: all five test years pooled, each year scored by the model that had it held out (caught, missed and false alarms summed over the five years; a year with no flood adds only its false alarms). Middle: the five models on WY2026, counts summed over the five models. In the difference map blue = higher on WY2026, red = lower: {pct((dd &gt; 0).mean())} of basins are higher, 34% lower, median change +0.00.</figcaption></figure><figure id="q1_basin_persistence"><div class="ttl"><h3>Q1. Do the same basins stay easy or hard?</h3></div><a href="figures/q1_basin_persistence.png"><img src="figures/q1_basin_persistence.png" alt="Q1. Do the same basins stay easy or hard?" loading="lazy"></a><figcaption>Each dot is a basin (442), scored as in the maps above. Dashed: same score on both sides. Black line: the basins are sorted into 0.1-wide slices of their WY2021-25 score (0-0.1, 0.1-0.2, ...); each point is the median WY2026 score of one slice, drawn only where a slice has at least 10 basins. Basins that scored well on WY2021-25 tend to score well on WY2026, but loosely: Spearman rank correlation 0.33 (0.30-0.41 with other minimum-flood filters).</figcaption></figure></div>
+</div></section>
+
+<section class="band" id="q2"><div class="wrap">
+<h2>Q2. How different are the five models on the same floods?</h2>
+<p>WY2026 is the first year all five models face the same floods, so their differences can be read flood by flood.
+Among caught floods, the share whose observed peak is flat (more than one hour at the peak value) is 18%-28%, with no steady trend in how many models caught it; only 6 of 1,158 floods had a near miss (a missed flood with an unmatched predicted peak within 24 h).</p>
+<div class="grid"><figure id="q2_caught_by_how_many"><div class="ttl"><h3>Q2. How many of the five models caught each flood?</h3><span class="tag brief">For the meeting</span><span class="tag poster">Poster candidate</span></div><a href="figures/q2_caught_by_how_many.png"><img src="figures/q2_caught_by_how_many.png" alt="Q2. How many of the five models caught each flood?" loading="lazy"></a><figcaption>1,158 observed 2-year floods in WY2026. 51% were caught by none of the five models and 11% by all five. Dashed reference: each model catches a flood with its overall catch rate (24-32%), like a coin flip that ignores the flood and the other models. Then the shares would be 18% and 0.2%: the models catch and miss the same floods far more often. Part of this is the floods themselves (big floods are easy for all, small ones hard for all), so the reference is a floor, not a fair null. Floods 3x the 2-year level or more: {pct(big[5] / sum(big))} caught by all five; floods just over the line (1-1.25x): 68% caught by none.</figcaption></figure><figure id="q2_spread_among_models_that_caught"><div class="ttl"><h3>Q2. When several models caught a flood, how much do their peaks differ?</h3></div><a href="figures/q2_spread_among_models_that_caught.png"><img src="figures/q2_spread_among_models_that_caught.png" alt="Q2. When several models caught a flood, how much do their peaks differ?" loading="lazy"></a><figcaption>The 332 floods caught by at least three models. Predicted peak times differ by a median 6 h between the earliest and latest model (31% within 2 h, 15% a day or more); the highest predicted peak is a median 1.5x the lowest.</figcaption></figure><figure id="q2_false_alarms_shared"><div class="ttl"><h3>Q2. Do the models raise the same false alarms?</h3></div><a href="figures/q2_false_alarms_shared.png"><img src="figures/q2_false_alarms_shared.png" alt="Q2. Do the models raise the same false alarms?" loading="lazy"></a><figcaption>3,801 false alarms (predicted 2-year rises with no observed flood) form 2,039 episodes, counting alarms from different models in the same basin within ±6 h as one. 56% were raised by one model only, 4% by all five.</figcaption></figure><figure id="q2_spread_models_vs_years"><div class="ttl"><h3>Q2. Spread between models on the same floods vs across the test years</h3><span class="tag poster">Poster candidate</span></div><a href="figures/q2_spread_models_vs_years.png"><img src="figures/q2_spread_models_vs_years.png" alt="Q2. Spread between models on the same floods vs across the test years" loading="lazy"></a><figcaption>Spread = for one basin, the standard deviation of its five flood scores (one per model). WY2026: the five models on the same year. WY2021-25: each model on its own held-out year, using only years with a flood at that basin (at least 3 of 5). Both sides: the 300 basins that meet both rules. The curves step because a basin&#x27;s score rests on 1-3 floods, so it takes a few values (0, 1/3, 1/2, 1); when four models agree and one differs by 1, 0.5 or 0.25, the spread is exactly 0.4, 0.2 or 0.1. Median 0.09 when all five see the same WY2026 floods, 0.22 across WY2021-25, where each model saw a different year. The second mixes model differences with different floods.</figcaption></figure><figure id="q2_basin_spread_map"><div class="ttl"><h3>Q2. Where do the five models disagree most?</h3></div><a href="figures/q2_basin_spread_map.png"><img src="figures/q2_basin_spread_map.png" alt="Q2. Where do the five models disagree most?" loading="lazy"></a><figcaption>For each basin, the highest minus the lowest of the five models&#x27; WY2026 flood scores (CSI, 0-1; 723 basins with a WY2026 flood). A gap of 1 happens when, say, one model caught the basin&#x27;s only flood with no false alarm (score 1) and another missed it (score 0). {pct(bs[&#x27;share_range_ge_0_5&#x27;])} of basins have a gap of 0.5 or more, often because one or two floods decide a basin&#x27;s score. Most common in the Southeast (61%) and Pacific Northwest (54%), least in Colorado &amp; Great Basin (19%) and the most flashy quarter (28%).</figcaption></figure></div>
+</div></section>
+
+<section class="band" id="hydro"><div class="wrap">
+<h2>Hydrographs: 19 floods chosen by a rule fixed before drawing</h2>
+<p>The 12 reference basins (each at its largest WY2026 flood, or its highest flow if it had none), then 7 floods picked by how the models
+agreed, each from a new region where possible. Black = observed; colours = Models 1-5; blue bars from the top = basin-average hourly rain
+(MRMS); dashed line = 2-year level; shaded = the observed flood. Times UTC. &ldquo;Caught&rdquo; only means the model&rsquo;s rise overlapped the observed flood; it says nothing about peak size (in the widest size-spread example, Model 2 peaks about three times the observed). Where far below the 2-year level, a no-flood reference plot is scaled to its own flow and names the level instead of drawing it. Rain coverage: 0 of the 2,307 development basins have any missing hourly rain in WY2026; 0 of the 19 hydrograph windows have a gap.</p>
+<div class="grid"><figure id="hydro_01_01466500"><div class="ttl"><h3>Reference basin: no 2-year flood in WY2026 (year&#x27;s highest flow shown) - basin 01466500, Northeast &amp; Mid-Atlantic</h3></div><a href="figures/hydro_01_01466500.png"><img src="figures/hydro_01_01466500.png" alt="Reference basin: no 2-year flood in WY2026 (year&#x27;s highest flow shown) - basin 01466500, Northeast &amp; Mid-Atlantic" loading="lazy"></a><figcaption>No 2-year flood in WY2026; the window is centred on the year&#x27;s highest flow.</figcaption></figure><figure id="hydro_02_09470750"><div class="ttl"><h3>Reference basin: its largest WY2026 flood - basin 09470750, Colorado &amp; Great Basin</h3></div><a href="figures/hydro_02_09470750.png"><img src="figures/hydro_02_09470750.png" alt="Reference basin: its largest WY2026 flood - basin 09470750, Colorado &amp; Great Basin" loading="lazy"></a><figcaption>Peak 2.0x the 2-year level; caught by Models 3 and 5.</figcaption></figure><figure id="hydro_03_07325860"><div class="ttl"><h3>Reference basin: no 2-year flood in WY2026 (year&#x27;s highest flow shown) - basin 07325860, Plains, Missouri &amp; South-Central</h3></div><a href="figures/hydro_03_07325860.png"><img src="figures/hydro_03_07325860.png" alt="Reference basin: no 2-year flood in WY2026 (year&#x27;s highest flow shown) - basin 07325860, Plains, Missouri &amp; South-Central" loading="lazy"></a><figcaption>No 2-year flood in WY2026; the window is centred on the year&#x27;s highest flow.</figcaption></figure><figure id="hydro_04_03237280"><div class="ttl"><h3>Reference basin: its largest WY2026 flood - basin 03237280, Great Lakes, Ohio &amp; Tennessee</h3></div><a href="figures/hydro_04_03237280.png"><img src="figures/hydro_04_03237280.png" alt="Reference basin: its largest WY2026 flood - basin 03237280, Great Lakes, Ohio &amp; Tennessee" loading="lazy"></a><figcaption>Peak 2.2x the 2-year level; caught by no model.</figcaption></figure><figure id="hydro_05_09196500"><div class="ttl"><h3>Reference basin: no 2-year flood in WY2026 (year&#x27;s highest flow shown) - basin 09196500, Colorado &amp; Great Basin</h3></div><a href="figures/hydro_05_09196500.png"><img src="figures/hydro_05_09196500.png" alt="Reference basin: no 2-year flood in WY2026 (year&#x27;s highest flow shown) - basin 09196500, Colorado &amp; Great Basin" loading="lazy"></a><figcaption>No 2-year flood in WY2026; the window is centred on the year&#x27;s highest flow.</figcaption></figure><figure id="hydro_06_12079000"><div class="ttl"><h3>Reference basin: its largest WY2026 flood - basin 12079000, Pacific Northwest</h3></div><a href="figures/hydro_06_12079000.png"><img src="figures/hydro_06_12079000.png" alt="Reference basin: its largest WY2026 flood - basin 12079000, Pacific Northwest" loading="lazy"></a><figcaption>Peak 1.7x the 2-year level; caught by Models 2 and 4.</figcaption></figure><figure id="hydro_07_10242000"><div class="ttl"><h3>Reference basin: its largest WY2026 flood - basin 10242000, Colorado &amp; Great Basin</h3></div><a href="figures/hydro_07_10242000.png"><img src="figures/hydro_07_10242000.png" alt="Reference basin: its largest WY2026 flood - basin 10242000, Colorado &amp; Great Basin" loading="lazy"></a><figcaption>Peak 1.1x the 2-year level; caught by Model 5.</figcaption></figure><figure id="hydro_08_07360200"><div class="ttl"><h3>Reference basin: no 2-year flood in WY2026 (year&#x27;s highest flow shown) - basin 07360200, Upper &amp; Lower Mississippi</h3></div><a href="figures/hydro_08_07360200.png"><img src="figures/hydro_08_07360200.png" alt="Reference basin: no 2-year flood in WY2026 (year&#x27;s highest flow shown) - basin 07360200, Upper &amp; Lower Mississippi" loading="lazy"></a><figcaption>No 2-year flood in WY2026; the window is centred on the year&#x27;s highest flow.</figcaption></figure><figure id="hydro_09_08198500"><div class="ttl"><h3>Reference basin: its largest WY2026 flood - basin 08198500, Plains, Missouri &amp; South-Central</h3></div><a href="figures/hydro_09_08198500.png"><img src="figures/hydro_09_08198500.png" alt="Reference basin: its largest WY2026 flood - basin 08198500, Plains, Missouri &amp; South-Central" loading="lazy"></a><figcaption>Peak 18.0x the 2-year level; caught by all five models.</figcaption></figure><figure id="hydro_10_06918460"><div class="ttl"><h3>Reference basin: no 2-year flood in WY2026 (year&#x27;s highest flow shown) - basin 06918460, Plains, Missouri &amp; South-Central</h3></div><a href="figures/hydro_10_06918460.png"><img src="figures/hydro_10_06918460.png" alt="Reference basin: no 2-year flood in WY2026 (year&#x27;s highest flow shown) - basin 06918460, Plains, Missouri &amp; South-Central" loading="lazy"></a><figcaption>No 2-year flood in WY2026; the window is centred on the year&#x27;s highest flow.</figcaption></figure><figure id="hydro_11_03539778"><div class="ttl"><h3>Reference basin: no 2-year flood in WY2026 (year&#x27;s highest flow shown) - basin 03539778, Great Lakes, Ohio &amp; Tennessee</h3></div><a href="figures/hydro_11_03539778.png"><img src="figures/hydro_11_03539778.png" alt="Reference basin: no 2-year flood in WY2026 (year&#x27;s highest flow shown) - basin 03539778, Great Lakes, Ohio &amp; Tennessee" loading="lazy"></a><figcaption>No 2-year flood in WY2026; the window is centred on the year&#x27;s highest flow.</figcaption></figure><figure id="hydro_12_02059500"><div class="ttl"><h3>Reference basin: no 2-year flood in WY2026 (year&#x27;s highest flow shown) - basin 02059500, Southeast</h3></div><a href="figures/hydro_12_02059500.png"><img src="figures/hydro_12_02059500.png" alt="Reference basin: no 2-year flood in WY2026 (year&#x27;s highest flow shown) - basin 02059500, Southeast" loading="lazy"></a><figcaption>No 2-year flood in WY2026; the window is centred on the year&#x27;s highest flow.</figcaption></figure><figure id="hydro_13_08165500"><div class="ttl"><h3>Caught by all five models - basin 08165500, Plains, Missouri &amp; South-Central</h3><span class="tag poster">Poster candidate</span></div><a href="figures/hydro_13_08165500.png"><img src="figures/hydro_13_08165500.png" alt="Caught by all five models - basin 08165500, Plains, Missouri &amp; South-Central" loading="lazy"></a><figcaption>Peak 26.9x the 2-year level; caught by all five models.</figcaption></figure><figure id="hydro_14_10234500"><div class="ttl"><h3>Caught by none of the five - basin 10234500, Colorado &amp; Great Basin</h3></div><a href="figures/hydro_14_10234500.png"><img src="figures/hydro_14_10234500.png" alt="Caught by none of the five - basin 10234500, Colorado &amp; Great Basin" loading="lazy"></a><figcaption>Peak 11.3x the 2-year level; caught by no model.</figcaption></figure><figure id="hydro_15_01208950"><div class="ttl"><h3>Split: caught by two or three models - basin 01208950, Northeast &amp; Mid-Atlantic</h3><span class="tag brief">For the meeting</span><span class="tag poster">Poster candidate</span></div><a href="figures/hydro_15_01208950.png"><img src="figures/hydro_15_01208950.png" alt="Split: caught by two or three models - basin 01208950, Northeast &amp; Mid-Atlantic" loading="lazy"></a><figcaption>Peak 6.0x the 2-year level; caught by Models 2 and 4.</figcaption></figure><figure id="hydro_16_12091500"><div class="ttl"><h3>Widest peak-timing spread among the models that caught it (&gt;=3) - basin 12091500, Pacific Northwest</h3></div><a href="figures/hydro_16_12091500.png"><img src="figures/hydro_16_12091500.png" alt="Widest peak-timing spread among the models that caught it (&gt;=3) - basin 12091500, Pacific Northwest" loading="lazy"></a><figcaption>Peak 1.3x the 2-year level; caught by Models 3, 4 and 5.</figcaption></figure><figure id="hydro_17_05498700"><div class="ttl"><h3>Widest peak-size spread among the models that caught it (&gt;=3) - basin 05498700, Upper &amp; Lower Mississippi</h3></div><a href="figures/hydro_17_05498700.png"><img src="figures/hydro_17_05498700.png" alt="Widest peak-size spread among the models that caught it (&gt;=3) - basin 05498700, Upper &amp; Lower Mississippi" loading="lazy"></a><figcaption>Peak 1.4x the 2-year level; caught by Models 2, 3, 4 and 5.</figcaption></figure><figure id="hydro_18_04199500"><div class="ttl"><h3>Missed by most models but with a predicted rise within 24 h (most near misses, &gt;=1) - basin 04199500, Great Lakes, Ohio &amp; Tennessee</h3></div><a href="figures/hydro_18_04199500.png"><img src="figures/hydro_18_04199500.png" alt="Missed by most models but with a predicted rise within 24 h (most near misses, &gt;=1) - basin 04199500, Great Lakes, Ohio &amp; Tennessee" loading="lazy"></a><figcaption>Peak 1.01x the 2-year level; caught by no model.</figcaption></figure><figure id="hydro_19_02113850"><div class="ttl"><h3>The median flood (peak / 2-year level closest to the median of all WY2026 floods) - basin 02113850, Southeast</h3></div><a href="figures/hydro_19_02113850.png"><img src="figures/hydro_19_02113850.png" alt="The median flood (peak / 2-year level closest to the median of all WY2026 floods) - basin 02113850, Southeast" loading="lazy"></a><figcaption>Peak 1.3x the 2-year level; caught by no model.</figcaption></figure></div>
+</div></section>
+
+<section class="band" id="limits"><div class="wrap">
+<h2>Limits</h2>
+<div class="box"><ul>
+<li>Exploratory and post hoc: frozen WY2026 scores, read after the fact, on development basins only. Not the held-out test.</li>
+<li>No seed replicates: each model is a single training run, so differences between models mix different training years with random training noise.</li>
+<li>On WY2021-25 each model was scored on a different year, so model and year are mixed on that side; only WY2026 separates them.</li>
+<li>WY2026 is one year, and an unusual one regionally (quiet Northeast and Southeast, busy Pacific Northwest).</li>
+<li>A basin's flood score often rests on one to three floods, so per-basin scores jump in steps (0, 0.5, 1).</li>
+<li>Peak and rise lags are not capped: when a long observed event overlaps a long predicted one, lags of days count as a catch.</li>
+<li>Hour-by-hour NSE/KGE are basin medians from the frozen hourly scores, whose population still includes the two basins left out of the flood scores.</li>
+<li>The "independent models" line is a reference, not a model of how the models work.</li>
+</ul></div>
+</div></section>
+
+<section class="band" id="terms"><div class="wrap">
+<h2>Terms</h2>
+<div class="box"><ul>
+<li>Model 1-5 = the baseline model trained in rotation cycle 1-5 (each cycle held out one year: Model 1 -&gt; WY2021, ... Model 5 -&gt; WY2025). All five are taken at the training epoch picked for flood skill.</li>
+<li>Flood = an observed rise above the basin's 2-year flow level (or 5-year, where stated), same event rule as the frozen scores. Size = peak / 2-year level.</li>
+<li>Caught = a predicted rise above the same level that overlaps the observed one (within 6 h). False alarm = a predicted rise with no observed flood.</li>
+<li>Flood score (CSI) = caught / (caught + missed + false alarms). Recall = caught / all floods. Precision = caught / all predicted floods.</li>
+<li>Peak lag = predicted minus observed peak time; rise lag = the same for the time the flow crosses the 2-year level.</li>
+</ul></div>
+<footer><p>Built from the frozen WY2026 development scores; figures and tables in the work folder
+.scratch_local/wy2026_results_figures_20261216. Lead time 6 h, hourly.</p></footer>
+</div></section>
+<dialog id="viewer" aria-labelledby="viewer-title">
+<div class="bar"><h3 id="viewer-title"></h3><button type="button" id="viewer-close" aria-label="Close figure">&times;</button></div>
+<img id="viewer-img" alt="">
+<p>Esc, a click anywhere or &times; closes the figure.</p>
+</dialog>
+<script>
+{
+const dlg=document.getElementById('viewer');
+const img=document.getElementById('viewer-img');
+const ttl=document.getElementById('viewer-title');
+const close=()=>{if(dlg.open){try{dlg.close()}catch(e){dlg.removeAttribute('open')}}};
+const open=(a)=>{
+  const fig=a.closest('figure');
+  const h=fig&&fig.querySelector('h3');
+  const thumb=a.querySelector('img');
+  img.src=(thumb&&(thumb.currentSrc||thumb.src))||a.getAttribute('href');
+  img.alt=thumb?thumb.alt:'';
+  ttl.textContent=h?h.textContent:'';
+  try{dlg.showModal()}catch(e){dlg.setAttribute('open','')}
+};
+for(const a of document.querySelectorAll('figure>a')){
+  a.addEventListener('click',ev=>{ev.preventDefault();open(a)});
+}
+dlg.addEventListener('click',close);
+document.getElementById('viewer-close').addEventListener('click',ev=>{ev.stopPropagation();close()});
+document.addEventListener('keydown',ev=>{if(ev.key==='Escape')close()});
+dlg.addEventListener('close',()=>{img.removeAttribute('src')});
+}
+</script>
+</body></html>
