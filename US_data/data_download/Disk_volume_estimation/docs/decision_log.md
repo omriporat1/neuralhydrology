@@ -2,6 +2,41 @@
 
 # Decision Log
 
+## 2026-12-17 (afternoon) — Held-out claim and finalise code: Q2 cycle-5 area rule records and does not stop, Q3 lift-share acceptance, Q4 ids in refusals — record only
+
+**Cycle 5 lacks area-excluded basins at finalise (Q2).**
+- This applies to the held-out scope only, on the one-water-year finalise path.
+- When the basins the cycle-5 model did not score are all on cycle 5's own area-excluded (G3) list:
+  - cycle 5's own S-variance cut-off stays the applied one;
+  - the cut-off is also computed over every basin scored that year, with each missing basin filled by the median of the other cycles' observed variances for it;
+  - record, do not stop (control 2026-12-17, under Omri's standing rule for area and tolerance technicalities, mirroring Q1): neither the gap between the two cut-offs nor any basin changing side refuses, so the rule cannot strand the opening between claim and finalise (Q13);
+  - the basins whose observed variance falls on a different side of the two cut-offs, in any cycle's model, are counted;
+  - the cycles that scored every basin are checked against the cut-off over every basin (within 1e-4), not against cycle 5's reduced-set one.
+- The sealed variance sidecar records the missing basin ids, both cut-offs, their relative gap, and the side-changing basin ids with a count per cycle.
+- The printed line and the returned summary give counts only: basins missing, the gap, basins changing side.
+- A missing basin not on cycle 5's own area-excluded list still refuses, as before.
+- Earlier version (superseded the same day, never used on held-out data): the two cut-offs had to agree within 1e-4, else finalise refused.
+- Implementation:
+  - a keyword `fill_last_area_excluded` in `sealed_opening_finalise_amendment.one_year_s_variance_cutoff`, off by default;
+  - the runner sets it only for `spatial_holdout_nonca`;
+  - the development path is unchanged, which a test pins against the module at 33aa02a.
+
+**Lift share at the held-out claim (Q3, rule A4 of 2026-12-13).**
+- If more than 3 % of held-out basins with a threshold have their 2-year threshold lifted to the 0.02 mm/h floor, the claim refuses.
+- It goes on only when `--holdout-accept-lift-share <share>` gives that exact share (Omri's written acceptance).
+- An acceptance given when the share is not above the limit also refuses.
+- The claim prints the share on its own line.
+- The events-freeze check is unchanged.
+
+**Basin ids in messages (Q4).** Held-out basin ids may appear in refusal messages; reports stay counts only.
+
+**Why the rule was changed the same day (control).**
+- Whether cycle 5 drops a held-out basin for area cannot be known before the opening: the scorer derives each basin's area from that basin's own flow in cycle 5's training years, which is sealed. A catalogue-dates screen (counts only, no flow) found 0 of 250, but it missed both real cycle-4 drops on the development basins, so it predicts nothing (`.scratch_local/holdout_code_20261217/REPORT_g3_holdout_count.md`).
+- On synthetic 250-basin sets, dropping one basin moved the cut-off by a median 0.2-0.3 %, inside 1e-4 only 3-4 % of the time, so the first version would most likely have refused, inside the no-commit window.
+- A counts-only read of held-out flow before the claim was offered and not taken (a new way of opening sealed data).
+- Code: 15f3375 (first version), d746b74 (record, do not stop); 175 tests pass; fresh review PASS, nits only.
+- Left over: the claim receipt does not record a lift-share acceptance; the held-out event freeze and the decision log record it instead.
+
 ## 2026-12-17 — Held-out opening: Omri's answers to the 14 preparation questions, a standing rule for area and tolerance technicalities, and the analysis plan fixed before the opening — record only
 
 Questions with background: `.scratch_local/holdout_opening_prep_20261214/QUESTIONS_FOR_OMRI.md`. Answers as given:
