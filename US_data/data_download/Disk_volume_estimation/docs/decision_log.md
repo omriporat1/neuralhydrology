@@ -2,6 +2,65 @@
 
 # Decision Log
 
+## 2026-12-17 — Held-out opening: Omri's answers to the 14 preparation questions, a standing rule for area and tolerance technicalities, and the analysis plan fixed before the opening — record only
+
+Questions with background: `.scratch_local/holdout_opening_prep_20261214/QUESTIONS_FOR_OMRI.md`. Answers as given:
+`.scratch_local/control_20261217/HELDOUT_ANSWERS.md`. Nothing sealed was read for any of them.
+
+**Standing rule (Omri, at question 2).** Basin-area and float-tolerance technicalities are decided by Claude's
+recommendation without asking each time: take the option that keeps the run going under rules already decided and
+reads no extra sealed data, record what happened and report counts. Omri is asked only if a result's direction
+would change, more than about 1 % of a basin set is affected, or sealed data would be opened in a new way. Each
+such choice still gets a line in this log.
+
+**Scoring and finalise.**
+- **Q1.** A basin on different sides of the low-variance cut-off for different models: recorded, not a stop. The
+  count is reported and the affected comparison shown with and without those basins.
+- **Q2 (standing rule).** If the cycle-5 model leaves out held-out basins and they are exactly on its own
+  area-exclusion list, the cut-off is also computed over every scored basin (other models' values for the missing
+  ones). Within the 1e-4 tolerance finalise goes on and records the missing basins; otherwise it refuses as today.
+  Coded with tests, off by default; only the held-out run turns it on.
+- **Q12 (standing rule).** Held-out WY2026 uses the 2026-12-15 rule (tolerance 1e-4, cut-off over every scored
+  basin), with Q1 and Q2 settled.
+
+**Thresholds.**
+- **Q3.** If more than 3 % of held-out basins have their 2-year level lifted to the 0.02 mm/h floor, the claim
+  stops before any model runs, unless Omri's written acceptance (rule A4, 2026-12-13) is given to the claim. The
+  events-freeze check stays.
+- **Q8 (standing rule).** Areas for the held-out threshold build come from the S1 basin table (checksum a8894f…),
+  so threshold areas match the event-score areas; the build reports how many basins differ from the
+  attribute-file area by more than 1 % (counts only).
+- **Q9.** The 0.01 and 0.05 mm/h sensitivity tables are built in the same read of held-out flow as the main 0.02
+  table. They feed no score; using them later is a separate, labelled decision.
+- **Q11.** Held-out basins with no threshold (region without a development fit) are counted and reported; the
+  rules stay as they are.
+
+**Procedure.**
+- **Q4.** Held-out basin ids may appear in refusal messages; reports stay counts only.
+- **Q5 and Q10.** The contract wording stays; the ledger notes that the opening starts at the threshold build, and
+  Omri's go for the opening covers the threshold build.
+- **Q6.** The held-out code (claim on the held-out list and table, Q2, Q3, two review fixes) is committed and pushed
+  after its tests and a fresh review. Moriah pulls only at Omri's go.
+- **Q7.** Package v003 for both held-out scorings (one package, one checksum, as in the development opening).
+- **Q13.** No commit to master between the held-out claim and its finalise, docs and close-day included. Close-day
+  notes wait in `.scratch_local/` and are committed right after finalise.
+
+**Analysis plan (Q14), approved by Omri as version 2.** Fixed before the opening in
+`docs/holdout_analysis_plan_v001.md` (sha256 recorded in the commit message). In short:
+- Frame: Q1 (do development skills hold on held-out basins, like with like) and Q2 (how different are the five
+  models on the same held-out floods); method comparisons secondary.
+- Every analysis of the WY2026 development page is repeated with the same definitions and filters, plus F1 next to
+  CSI (Decision 2b of 2026-12-16).
+- **14a.** The basin-mix reweighting is one robustness line under the Q1 table. Omri doubted it matters; a dry
+  run on static attributes agrees: region shares within 1.2 points, weights 0.75-1.27, effective size 2,282 of
+  2,307 (`.scratch_local/control_20261217/reweight_dryrun/`).
+- **14b.** Per-basin model spread on held-out WY2026: the WY2026 page's rule (basins with at least one flood,
+  best-minus-worst CSI).
+- **14c.** Distance vs 2-year CSI: basins with at least 3 observed 2-year floods over their five own test years.
+- Against the plan: the WY2026 development reading's own open choices are not settled yet; freezing copies them.
+  If a development choice changes later, the held-out reading shows both, the changed one labelled "added after the
+  opening".
+
 ## 2026-12-16 — Meeting with Efrat: stage 1 closes after the held-out opening with a summary and a plan review; flood definition kept as the working rule; richer rain inputs parked — record only
 
 **Decision 1 (Efrat, Omri agreed).** Stage 1 is concluded after the 250 held-out basins are opened and read. For
@@ -35,6 +94,19 @@ such as min and max. The plan stays flexible: if the basin average proves a hard
 - Against Decision 3: Omri sees the basin average as a likely ceiling on skill, and the meeting showed small
   basins and peak timing as the weak spots, where rain spread matters most. Answer: the stage plan stays rigid so
   the PhD moves forward; the question is reopened at the Dec 30 review with the stage-1 summary in hand.
+
+## 2026-12-15 (evening) — WY2026 development opening completed: finalise, flood-count acknowledgement, event scores; results read along two questions — record only
+
+**What happened (session "Day 2026-12-15 control" and its fix session).** All runs at fix commit 33aa02a, each with Omri's go.
+- **Amendment record** written on Moriah (Omri: "Approve the record", 2026-12-15 15:38 local); sha 8fa13b58….
+- **Finalise** job 47368002 (Omri: "Yes, submit it"), 15:46–15:51, exit 0, 276 files hashed. One cut-off 8.2772e-05 (cycle 5's value, all 2,307 basins). Largest cross-model variance gap 2.84e-05 relative (basin 12465400), under the 1e-4 tolerance; no basin changes side between models (231 below the cut-off in cycles 1, 2, 3, 5; 230 in cycle 4, one of its area-excluded basins).
+- **Events-freeze** job 47368130 (Omri: "Yes, submit it"), 16:01–16:09, exit 0. 2-year floods: 1,164 events in 2,306 basins (cycle 4: 1,160 in 2,304); 5-year: 341 (339). 08255500 has no threshold (known since 2026-12-10). 40 of 220 cells under 30 events, all at the 5-year level; they report counts only. Counts file sha c1ef153a…5405eb76a.
+- **Acknowledgement and event scores.** Omri: "Yes, acknowledge" (16:20). Events-score job 47368345, 16:16–17:15, exit 0, 19 files; comparison sha 7e306b15…1aed; written record 7750c3de….
+- **First numbers (2-year floods, five models pooled):** arm 2 vs baseline at the flood pick CSI −0.050 [−0.062, −0.038], 5/5 models (WY2021-25: −0.043); at the NSE pick −0.008 (tie); flood pick vs NSE pick for the baseline +0.022 (WY2021-25: +0.030). 5-year: −0.044, +0.001, +0.029. Exploratory reading only; the five models share one year, so 5/5 counts models, not years.
+
+**How the results are read (Omri, 2026-12-15).** Two questions, also for the held-out basins later: (1) do the skills learned on the WY2021-25 test years hold on WY2026, compared like with like; (2) how different are the five models on the same floods, read through the event-score metrics. Method comparisons (arm 2, checkpoint pick) are secondary. Figures must show differences at a glance; 15–20 rule-based hydrographs with rain bars. Built overnight in `.scratch_local/wy2026_results_figures_20261216/`.
+
+**Strongest argument against (recorded).** The two questions were set after the first national numbers were seen, so the reading frame is not blind to WY2026. The scores themselves were fixed before; the frame for the held-out basins is to be frozen before that opening (frozen 2026-12-17, see that entry).
 
 ## 2026-12-15 — WY2026 development finalise: one cut-off check with a float tolerance and the area-excluded basins; fix in the runner, frozen record v001 unchanged
 
