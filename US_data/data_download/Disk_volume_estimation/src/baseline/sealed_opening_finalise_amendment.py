@@ -115,11 +115,30 @@ def slot_water_year_mode(score_paths: Sequence) -> str:
                                       "cut-off check is built for that")
 
 
-def one_year_s_variance_cutoff(score_paths: Sequence, *, rtol: float = RTOL) -> dict[str, Any]:
+LAST_CYCLE_FILL_KEY = "last_cycle_area_excluded_fill"
+LAST_CYCLE_FILL_RULE = (
+    "Held-out opening only (Omri 2026-12-17, held-out question 2): when the last cycle (the one whose cut-off the "
+    "frozen comparison applies) lacks basins and every one of them is on that cycle's own area-excluded (G3) list, "
+    "its own cut-off stays the applied one; the cut-off is also computed over every basin scored that year, each "
+    "missing basin filled with the median of the other cycles' observed variances for it; the two must agree within "
+    f"the relative tolerance {RTOL:g}, else the finalise refuses. The missing basin ids are recorded here.")
+
+
+def one_year_s_variance_cutoff(score_paths: Sequence, *, rtol: float = RTOL,
+                               fill_last_area_excluded: bool = False) -> dict[str, Any]:
     """The checks and record of a one-year slot (module docstring, point 1).
     Reads the score files only and writes nothing. The record has the frozen
     record's ``by_water_year`` and ``s_years_variant`` shape plus the spread;
-    :func:`check_one_year_comparison_cutoff` adds the comparison's value."""
+    :func:`check_one_year_comparison_cutoff` adds the comparison's value.
+
+    ``fill_last_area_excluded`` (off by default; the runner sets it for the
+    held-out scope only): the last cycle may lack basins, all on its own
+    area-excluded list (the B1 check above still refuses any other missing
+    basin), when its own cut-off agrees within ``rtol`` with the cut-off over
+    every basin, the missing ones filled from the other cycles
+    (:data:`LAST_CYCLE_FILL_RULE`). The record then carries
+    :data:`LAST_CYCLE_FILL_KEY`; with the flag off the record and every
+    refusal are as before."""
     cycles: list[dict[str, Any]] = []
     wy_: Optional[int] = None
     base_in_order: dict[int, list[dict]] = {}
@@ -176,7 +195,28 @@ def one_year_s_variance_cutoff(score_paths: Sequence, *, rtol: float = RTOL) -> 
             f"the relative tolerance {rtol:g}, largest {off[0][0]} ({off[0][1]:.3g}); first {[b for b, _ in off[:5]]}")
     applied = wa._variance_thresholds(base_in_order).get(wy_)  # what the frozen comparison applies
     last = cycles[-1]
-    if last["lacks"]:
+    last_values = last["values"]
+    fill_block: Optional[dict[str, Any]] = None
+    if fill_last_area_excluded:
+        fill_block = {"rule": LAST_CYCLE_FILL_RULE, "cycle": last["cycle"], "n_basins_missing": len(last["lacks"]),
+                      "missing_basin_ids": list(last["lacks"]), "applied_cutoff_mm2_per_h2": applied,
+                      "n_basins_in_applied_cutoff": len(last["values"]),  # by_water_year counts the filled ones
+                      "cutoff_over_every_basin_filled_mm2_per_h2": None, "rel_gap": None}
+        if last["lacks"]:
+            fill = {b: float(np.median([_num(c["values"][b]) for c in cycles if b in c["values"]]))
+                    for b in last["lacks"]}  # B1 above: each is scored by another cycle and on last's G3
+            filled_rows = list(base_in_order[last["cycle"]]) + [
+                {"basin_id": b, "water_year": wy_, "obs_var_mm_h": v} for b, v in fill.items()]
+            filled_cut = wa._variance_thresholds({last["cycle"]: filled_rows}).get(wy_)
+            fgap = None if (filled_cut is None or applied is None) else rel_gap([filled_cut, applied])
+            fill_block.update({"cutoff_over_every_basin_filled_mm2_per_h2": filled_cut, "rel_gap": fgap})
+            if not (_same(filled_cut, applied) or (fgap is not None and fgap <= rtol)):
+                raise SealedOpeningAmendmentError(
+                    f"water year {wy_}: cycle {last['cycle']} (the last score file) lacks {len(last['lacks'])} "
+                    f"area-excluded basin(s) {last['lacks'][:5]}; its own cut-off {applied} and the cut-off over "
+                    f"every basin with those filled from the other cycles, {filled_cut}, differ beyond {rtol:g}")
+            last_values = {**last["values"], **fill}
+    elif last["lacks"]:
         raise SealedOpeningAmendmentError(
             f"water year {wy_}: the cut-off the frozen comparison applies comes from cycle {last['cycle']} (the "
             f"last score file), which lacks {len(last['lacks'])} basin(s) {last['lacks'][:5]}; decision B1 needs "
@@ -206,13 +246,13 @@ def one_year_s_variance_cutoff(score_paths: Sequence, *, rtol: float = RTOL) -> 
                 flips.append({"basin_id": b, "below_in_cycles": sorted(k for k, v in finite if v < applied)})
     below = {str(c["cycle"]): int(sum(1 for v in c["values"].values() if np.isfinite(_num(v)) and applied is not None
                                       and _num(v) < applied)) for c in cycles}
-    finite_union = [b for b in union if np.isfinite(_num(last["values"][b]))]
+    finite_union = [b for b in union if np.isfinite(_num(last_values[b]))]
     year = {"cycles": sorted(c["cycle"] for c in cycles), "cutoff_mm2_per_h2": applied, "n_basins": len(union),
             "n_basins_finite_variance": len(finite_union), "basins_sha256": wa.population_sha256(union),
             "every_cycle_same_basins_and_values": False,
             "every_cycle_same_basins_and_values_within_rtol_except_area_excluded": True}
     s_years_here = wy_ in wa.S_YEARS
-    return {
+    out = {
         "schema": CUTOFF_SCHEMA, "schema_version": 1, "method": ONE_YEAR_METHOD, "decision_log_entry":
         DECISION_LOG_ENTRY, "rtol": rtol, "percentile": wa.S_VARIANCE_PERCENTILE, "water_year": wy_,
         "applied_cutoff_mm2_per_h2": applied, "applied_from_cycle": last["cycle"],
@@ -232,6 +272,9 @@ def one_year_s_variance_cutoff(score_paths: Sequence, *, rtol: float = RTOL) -> 
                      ("" if s_years_here else "; none of this slot's water years is one, so the variant is "
                       "empty in the comparison (n_pairs 0) and is not applicable here, not a result"))},
         "amendment": None, "finalise_scoring_record": None}
+    if fill_block is not None:
+        out[LAST_CYCLE_FILL_KEY] = fill_block
+    return out
 
 
 def _same(a, b) -> bool:

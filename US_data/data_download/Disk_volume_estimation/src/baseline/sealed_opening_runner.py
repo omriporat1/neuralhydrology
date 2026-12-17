@@ -5,8 +5,9 @@ one before it is done:
 
 1. :func:`step_claim` (CPU job): refuse a finalised scope or a pending re-score
    (re-check point a); for the held-out scope, refuse unless every held-out
-   basin has an area and a slope value (or an approved gap list names it);
-   refuse a scope whose threshold source is not built;
+   basin has an area and a slope value (or an approved gap list names it),
+   and check the held-out threshold table the way the held-out event freeze
+   will read it (:func:`check_holdout_threshold_table`);
    hash every package file a slot reads against its package manifest (the
    receipt records each file's sha256, D16); claim
    (``sealed_scope_opening.claim_scope_opening``, the one-time receipt);
@@ -86,14 +87,16 @@ def scope_slots(scope_id: str) -> list[str]:
 def threshold_source(scope_id: str) -> str:
     """How the scope's per-basin flood thresholds are obtained (decision draft
     D4). The development scope uses the frozen through-WY2025 table, given as
-    a file. The held-out scope's thresholds are computed inside the opening
-    from each basin's own record before WY2026 (DESIGN B-Q2); that
-    computation is not built, so the held-out scope is refused."""
+    a file. The held-out scope's table is built from each basin's own record
+    through WY2025 (DESIGN B-Q2) by the frozen threshold build
+    (``scripts/build_flood_thresholds.py``, then ``apply-floor``) in a
+    separate job before the claim; the claim takes that table pinned by
+    sha256, checks it (:func:`check_holdout_threshold_table`) and freezes it
+    in the scope's folder before any prediction is read."""
     if scope_id == w.SCOPE_ID:
         return "frozen_table"
     if scope_id == w.HOLDOUT_SCOPE_ID:
-        raise SealedOpeningRunnerError(f"scope {scope_id}: its threshold computation (each basin's own record "
-                                       "before WY2026, DESIGN B-Q2) is not built; the runner does not open it")
+        return "built_table"
     raise SealedOpeningRunnerError(f"unknown scope {scope_id!r}")
 
 
@@ -463,11 +466,137 @@ def check_holdout_attribute_coverage(basin_ids: Sequence[str], *, area_file, are
             "gap_list_sha256": None if gap_list is None else str(gap_list_sha256).lower()}
 
 
+def check_holdout_threshold_table(path, sha256: str, basin_ids: Sequence[str], *, holdout_table,
+                                  holdout_table_sha256: str, dev_freeze_dir,
+                                  dev_freeze_manifest_sha256: str,
+                                  accept_lift_share: Optional[float] = None) -> dict[str, Any]:
+    """Before the held-out claim: the held-out threshold table, pinned by ``sha256``, read exactly as the
+    held-out event freeze will read it (``wy_rotation_event_scores.load_thresholds``), so a table that freeze
+    would refuse stops the claim instead of the freeze after the opening (the claim freezes the table once).
+
+    The table must be the final floored tiered table (``flood_thresholds_final.csv``); its floor must be the
+    development freeze's ``floor_mm_h`` (the freeze manifest in ``dev_freeze_dir``, pinned by
+    ``dev_freeze_manifest_sha256``); it has one row per held-out basin (``basin_ids``) and no other; its area
+    and HUC02 must match the pinned held-out basin information table (``holdout_table``, the freeze's
+    basin_meta), and every HUC02 must have a macro region in the development freeze's selection policy.
+
+    The q2-lifted share (rule A4) is judged here too (Omri 2026-12-17, held-out question 3), before any model
+    runs: above the 3 % limit the table is refused unless ``accept_lift_share`` is that share as Omri accepted
+    it in writing (the reader's own check: equal to 4 decimals); an acceptance given for a share that is not
+    above the limit is refused as well. The held-out event freeze still judges it with his acceptance record.
+    Writes nothing. The returned record holds counts and sha256 only (no basin id, no threshold value); a
+    refusal passes on the reader's own message, which may name basins and, for a row not floored as the reader
+    would floor it, its values. A malformed input (an unreadable or non-UTF-8 file, a missing manifest key, a
+    column that is not what the reader expects) is refused with this function's error, not a raw traceback
+    (review 2026-12-16, NIT 2)."""
+    import pandas as pd
+
+    from . import sealed_event_scores as se
+    from . import wy_rotation_event_scores as ev
+    from .compact_selection import SelectionError, build_macro_region_map, load_selection_policy
+
+    path = Path(path)
+    if not sha256 or not path.is_file() or sha256_path(path) != str(sha256).lower():
+        raise SealedOpeningRunnerError(f"held-out threshold table {path}: missing, or its sha256 differs from the "
+                                       f"pinned {sha256!r}")
+    # defensive: check_dev_freeze_for_claim has already checked this manifest and its policy; read again here
+    # so this function does not depend on being called after it
+    mpath = Path(dev_freeze_dir) / ev.FROZEN_MANIFEST
+    if not mpath.is_file() or sha256_path(mpath) != dev_freeze_manifest_sha256:
+        raise SealedOpeningRunnerError(f"development freeze manifest {mpath} is missing or is not the checked one "
+                                       f"({dev_freeze_manifest_sha256})")
+    dm = _load_json(mpath, "development freeze manifest")
+    try:
+        floor = float(dm["constants"]["floor_mm_h"])
+        pol = dm["inputs"]["selection_policy"]
+        policy = se._resolve(pol["path"], sealed.project_root())  # as the event freeze resolves it
+        pol_sha = pol["sha256"]
+    except (KeyError, TypeError, ValueError) as exc:
+        raise SealedOpeningRunnerError(f"development freeze manifest {mpath}: no usable floor_mm_h or "
+                                       f"selection_policy ({exc!r})") from exc
+    if not policy.is_file() or sha256_path(policy) != pol_sha:
+        raise SealedOpeningRunnerError(f"selection policy {policy} differs from the development freeze's")
+    if accept_lift_share is not None and (isinstance(accept_lift_share, bool)
+                                          or not isinstance(accept_lift_share, (int, float))):
+        raise SealedOpeningRunnerError(f"the accepted lift share must be a number, not {accept_lift_share!r}")
+    population = [str(b).strip() for b in basin_ids]
+    try:
+        fmt = ev.threshold_table_format(pd.read_csv(path, nrows=0).columns)
+        if fmt != ev.THRESHOLD_FORMAT_FINAL:
+            raise SealedOpeningRunnerError(f"held-out threshold table {path} is in the {fmt!r} form; the held-out "
+                                           f"scope takes the final floored tiered table ({ev.THRESHOLD_FORMAT_FINAL})")
+        region_map = build_macro_region_map(load_selection_policy(policy))
+        # the share first, for a plain refusal above the limit (rule A4); a malformed column is refused by the
+        # reader below
+        thr = pd.read_csv(path, dtype={"STAID": str, "HUC02": str}, float_precision="round_trip")
+        share, n_has, n_lift = None, None, None
+        if thr["has_threshold"].dtype == bool and thr["q2_lifted"].dtype == bool:
+            n_has = int(thr["has_threshold"].sum())
+            n_lift = int((thr["has_threshold"] & thr["q2_lifted"]).sum())
+            share = (n_lift / n_has) if n_has else None
+        if share is not None and share > ev.LIFT_SHARE_LIMIT and accept_lift_share is None:
+            raise SealedOpeningRunnerError(
+                f"held-out threshold table {path}: {n_lift} of {n_has} held-out basins with a threshold "
+                f"({share:.2%}, share {share:.4f}) have their 2-year threshold lifted to the floor, above the "
+                f"{ev.LIFT_SHARE_LIMIT:.0%} limit (rule A4); the held-out claim refuses unless Omri's written "
+                f"acceptance of this share is given (--holdout-accept-lift-share {share:.4f}); nothing is claimed")
+        # the frozen reader checks the acceptance (equal to the share to 4 decimals) and every other rule
+        loaded = ev.load_thresholds(path, expected_sha256=str(sha256).lower(), floor_mm_h=floor,
+                                    basin_meta=holdout_table, basin_meta_sha256=str(holdout_table_sha256).lower(),
+                                    population=population, region_map=region_map,
+                                    accept_lift_share=accept_lift_share)
+    except (ev.WyRotationEventScoreError, SelectionError, pd.errors.ParserError, pd.errors.EmptyDataError,
+            KeyError, ValueError, TypeError, UnicodeDecodeError, OSError) as exc:
+        what = "" if isinstance(exc, (ev.WyRotationEventScoreError, SelectionError)) else f"{type(exc).__name__}: "
+        raise SealedOpeningRunnerError(f"held-out threshold table {path}: the held-out event freeze would refuse "
+                                       f"it: {what}{exc}") from exc
+    lift = loaded["lift_check"]
+    if accept_lift_share is not None and not lift["above_limit"]:
+        raise SealedOpeningRunnerError(
+            f"held-out threshold table {path}: an accepted lift share ({accept_lift_share!r}) was given, but the "
+            f"table's q2-lifted share {lift['share']} is not above the {ev.LIFT_SHARE_LIMIT:.0%} limit; rule A4 "
+            "needs no acceptance here, so this may be another table than the one accepted; nothing is claimed")
+    return {"path": path.as_posix(), "sha256": str(sha256).lower(), "format": fmt,
+            "floor_mm_h": floor, "n_rows": len(thr), "n_population": len(population),
+            "holdout_table_sha256": str(holdout_table_sha256).lower(),
+            "selection_policy_sha256": pol_sha,
+            "q2_lift_share": {"n_with_threshold": lift["n_with_threshold"], "n_q2_lifted": lift["n_q2_lifted"],
+                              "share": lift["share"], "limit": ev.LIFT_SHARE_LIMIT,
+                              "above_limit": lift["above_limit"], "accepted_share": lift["accepted_share"],
+                              "accepted": lift["accepted"],
+                              "judged_by": "the claim (rule A4, Omri 2026-12-17 held-out question 3) and again "
+                                           "the held-out event freeze, with Omri's acceptance record"}}
+
+
+def _holdout_scope_population(holdout_basin_file, project_root: Path) -> tuple[dict, dict, list[str]]:
+    """The WY2026 dates contract (of every slot's run folders), the held-out scope contract and its population;
+    ``holdout_basin_file`` must hold exactly that population, without repeats."""
+    from . import spatial_holdout_opening as sho
+
+    contract = w.verify_opening_contract(w.build_opening_contract())
+    scope_contract = sho.build_holdout_scope_contract(project_root)
+    if scope_contract.get("wy2026_opening_contract_sha256") != contract["checksum_sha256"]:
+        raise SealedOpeningRunnerError(f"scope {w.HOLDOUT_SCOPE_ID}: its contract's WY2026 dates contract "
+                                       f"{scope_contract.get('wy2026_opening_contract_sha256')} is not the one "
+                                       f"the run folders use ({contract['checksum_sha256']})")
+    population = _population_ids(scope_contract, project_root)
+    try:
+        given = w._basin_list(Path(holdout_basin_file))
+    except (w.Wy2026OpeningError, UnicodeDecodeError) as exc:
+        raise SealedOpeningRunnerError(f"held-out basin file {holdout_basin_file}: cannot be read: {exc}") from exc
+    if len(given) != len(set(given)) or sealed._membership_sha256(given) != sealed._membership_sha256(population):
+        raise SealedOpeningRunnerError(f"held-out basin file {holdout_basin_file} does not hold exactly the "
+                                       f"{len(population)} held-out basins of the scope contract")
+    return contract, scope_contract, list(population)
+
+
 def step_claim(*, stage_id: str, scope_id: str, approval_path, manifest: Mapping, scoring_procedure: Mapping,
                packages: Mapping[str, Mapping[str, str]], slot_packages: Mapping[str, str], threshold_table,
                dev_freeze_dir, holdout_basin_file=None, holdout_table=None,
                holdout_table_sha256: Optional[str] = None, holdout_gap_list=None,
                holdout_gap_list_sha256: Optional[str] = None, holdout_gap_list_out=None,
+               holdout_threshold_table=None, holdout_threshold_table_sha256: Optional[str] = None,
+               holdout_accept_lift_share: Optional[float] = None,
                job_id: Optional[str] = None, project_root=None) -> dict:
     """Claim, freeze the thresholds, materialise every run folder.
 
@@ -492,8 +621,25 @@ def step_claim(*, stage_id: str, scope_id: str, approval_path, manifest: Mapping
     goes into the receipt and the result; the held-out freeze later takes the
     same table and refuses another. A refusal writes the gap list draft to
     ``holdout_gap_list_out`` (default :func:`holdout_gap_list_draft_path`).
+    Then, for the held-out scope (Omri 2026-12-14, the claim-step fix of the
+    held-out opening plan): the scope contract is the held-out one
+    (``spatial_holdout_opening.build_holdout_scope_contract``, whose WY2026
+    dates contract must be the one the run folders use); the population is
+    its 250 held-out ids, and ``holdout_basin_file`` must hold exactly them;
+    the held-out threshold table (``holdout_threshold_table`` and its
+    ``holdout_threshold_table_sha256``, built before the claim) is checked by
+    :func:`check_holdout_threshold_table` and then frozen. ``threshold_table``
+    is the development scope's argument and is refused for the held-out one.
+    The basin file is checked against the held-out scope contract before any
+    attribute check (review 2026-12-16, NIT 1). If more than 3 % of the
+    held-out basins with a threshold have their 2-year threshold lifted to
+    the floor, the claim refuses unless ``holdout_accept_lift_share`` gives
+    that share, as Omri accepted it in writing (rule A4; Omri 2026-12-17,
+    held-out question 3); the held-out event freeze judges it again with his
+    acceptance record.
     Returns {receipt, ledger_line, thresholds, run_folders, dev_freeze} (and
-    holdout_attribute_coverage for the held-out scope)."""
+    holdout_attribute_coverage and holdout_threshold_check for the held-out
+    scope)."""
     from . import sealed_event_scores as se  # the development freeze check and the held-out table columns
     project_root = Path(project_root or sealed.project_root())
     check_no_rescore_path_needed(stage_id, scope_id)
@@ -501,13 +647,17 @@ def step_claim(*, stage_id: str, scope_id: str, approval_path, manifest: Mapping
         raise SealedOpeningRunnerError(f"scope {scope_id}: the frozen threshold table is required")
     dev_freeze = se.check_dev_freeze_for_claim(scoring_procedure, dev_freeze_dir, scope_id=scope_id,
                                                threshold_table=threshold_table)
-    holdout_given = [x for x in (holdout_table, holdout_table_sha256, holdout_gap_list, holdout_gap_list_sha256)
-                     if x is not None]
+    holdout_given = [x for x in (holdout_table, holdout_table_sha256, holdout_gap_list, holdout_gap_list_sha256,
+                                 holdout_threshold_table, holdout_threshold_table_sha256,
+                                 holdout_accept_lift_share) if x is not None]
     if scope_id == w.HOLDOUT_SCOPE_ID:
         if holdout_basin_file is None or holdout_table is None or holdout_table_sha256 is None:
             raise SealedOpeningRunnerError(f"scope {scope_id}: the held-out basin file and the pinned held-out "
                                            "basin information table (and its sha256) are required before the claim")
-        ids = w._basin_list(Path(holdout_basin_file))
+        # review 2026-12-16 NIT 1: the given basin file is checked against the held-out scope contract first,
+        # so a wrong file is refused as such (and no gap-list draft is written for the wrong basins)
+        contract, scope_contract, population = _holdout_scope_population(holdout_basin_file, project_root)
+        ids = population
         check_holdout_table_rows(holdout_table, holdout_table_sha256, ids, se.HOLDOUT_TABLE_COLUMNS)
         coverage = check_holdout_attribute_coverage(
             ids, area_file=holdout_table, area_sha256=holdout_table_sha256, area_column=se.HOLDOUT_AREA_COLUMN,
@@ -517,9 +667,16 @@ def step_claim(*, stage_id: str, scope_id: str, approval_path, manifest: Mapping
         check_holdout_table_freeze_values(holdout_table, ids, id_column=se.HOLDOUT_TABLE_COLUMNS[0],
                                           area_column=se.HOLDOUT_AREA_COLUMN,
                                           snow_column=se.HOLDOUT_SNOW_COLUMN)
+        if threshold_table is not None:
+            raise SealedOpeningRunnerError(f"scope {scope_id}: --threshold-table is the development scope's frozen "
+                                           "table; the held-out scope takes its own built table "
+                                           "(holdout_threshold_table and its sha256)")
+        if holdout_threshold_table is None or holdout_threshold_table_sha256 is None:
+            raise SealedOpeningRunnerError(f"scope {scope_id}: the held-out threshold table (built before the claim) "
+                                           "and its sha256 are required")
     elif holdout_given or holdout_gap_list_out is not None:
-        raise SealedOpeningRunnerError(f"scope {scope_id}: the held-out basin information table and gap list "
-                                       f"apply to {w.HOLDOUT_SCOPE_ID} only")
+        raise SealedOpeningRunnerError(f"scope {scope_id}: the held-out basin information table, gap list, "
+                                       f"threshold table and accepted lift share apply to {w.HOLDOUT_SCOPE_ID} only")
     else:
         coverage = None
     if threshold_source(scope_id) == "frozen_table" and threshold_table is None:
@@ -528,10 +685,13 @@ def step_claim(*, stage_id: str, scope_id: str, approval_path, manifest: Mapping
     if set(slot_packages) != set(slots) or set(slot_packages.values()) - set(packages):
         raise SealedOpeningRunnerError(f"slot packages {dict(slot_packages)} must name a given package for each "
                                        f"slot {slots}")
-    contract = w.verify_opening_contract(w.build_opening_contract())
-    if scope_id != w.SCOPE_ID:  # unreachable while threshold_source refuses the held-out scope
-        raise SealedOpeningRunnerError(f"scope {scope_id}: only {w.SCOPE_ID} is wired")
-    population = _population_ids(contract, project_root)
+    threshold_check = None
+    if scope_id == w.SCOPE_ID:
+        contract = w.verify_opening_contract(w.build_opening_contract())  # the WY2026 dates of the run folders
+        scope_contract, table = contract, threshold_table
+        population = _population_ids(contract, project_root)
+    else:  # contract, scope contract and population checked at the top of the held-out branch (NIT 1)
+        table = holdout_threshold_table
     slot_basins = {}
     for slot in slots:
         if w.EVALUATION_SLOTS[slot]["scope_id"] == w.HOLDOUT_SCOPE_ID:
@@ -541,14 +701,24 @@ def step_claim(*, stage_id: str, scope_id: str, approval_path, manifest: Mapping
         else:
             slot_basins[slot] = population
     files = package_file_identities(packages, slot_packages, slot_basins)
+    if scope_id == w.HOLDOUT_SCOPE_ID:  # last, right before the claim (review 2026-12-14, SHOULD-FIX 2)
+        threshold_check = check_holdout_threshold_table(
+            holdout_threshold_table, holdout_threshold_table_sha256, population, holdout_table=holdout_table,
+            holdout_table_sha256=holdout_table_sha256, dev_freeze_dir=dev_freeze_dir,
+            dev_freeze_manifest_sha256=dev_freeze["manifest_sha256"], accept_lift_share=holdout_accept_lift_share)
     receipt = sealed.claim_scope_opening(
-        stage_id=stage_id, scope_id=scope_id, approval_path=approval_path, scope_contract=contract,
+        stage_id=stage_id, scope_id=scope_id, approval_path=approval_path, scope_contract=scope_contract,
         manifest=manifest, scoring_procedure=scoring_procedure,
         packages={n: p["sha256"] for n, p in packages.items()},
         package_dirs={n: p["dir"] for n, p in packages.items()}, job_id=job_id,
         package_files=files, slot_packages=dict(slot_packages), holdout_attribute_coverage=coverage)
-    thresholds = sealed.freeze_scope_thresholds(stage_id, scope_id, table_path=threshold_table,
-                                                basin_ids=population)
+    thresholds = sealed.freeze_scope_thresholds(stage_id, scope_id, table_path=table, basin_ids=population)
+    if threshold_check is not None and thresholds.get("table_sha256") != threshold_check["sha256"]:
+        # the table changed between the check and the freeze: the frozen copy is not the checked table
+        raise SealedOpeningRunnerError(f"scope {scope_id}: the frozen threshold table's sha256 "
+                                       f"{thresholds.get('table_sha256')} is not the checked "
+                                       f"{threshold_check['sha256']}; the claim is made, so this needs the "
+                                       "re-score path")
     folders = []
     for slot in slots:
         basins = holdout_basin_file if w.EVALUATION_SLOTS[slot]["scope_id"] == w.HOLDOUT_SCOPE_ID else None
@@ -563,6 +733,8 @@ def step_claim(*, stage_id: str, scope_id: str, approval_path, manifest: Mapping
            "run_folders": folders, "dev_freeze": dev_freeze}
     if coverage is not None:
         out["holdout_attribute_coverage"] = coverage
+    if threshold_check is not None:
+        out["holdout_threshold_check"] = threshold_check
     return out
 
 
@@ -758,7 +930,13 @@ def step_finalise(*, stage_id: str, scope_id: str, manifest: Mapping, scoring_pr
     each score their own year keeps the frozen pair. An approved amendment
     record in the scope's folder lets HEAD carry the listed fix files; its
     sha256 goes into the one-year sidecars and a byte copy into staging (so
-    the final outputs manifest carries it)."""
+    the final outputs manifest carries it).
+
+    Held-out scope only (Omri 2026-12-17, held-out question 2): the last
+    cycle may lack basins that are all on its own area-excluded list when its
+    own cut-off agrees within the tolerance with the cut-off over every basin
+    (the missing ones filled from the other cycles); the sidecar records the
+    missing ids, the return value counts only."""
     check_no_rescore_path_needed(stage_id, scope_id)
     receipt = _check_launch(stage_id, scope_id, manifest, scoring_procedure)
     try:
@@ -781,6 +959,7 @@ def step_finalise(*, stage_id: str, scope_id: str, manifest: Mapping, scoring_pr
         paths[slot] = want
     record = sealed.verify_scope_for_scoring(stage_id, scope_id, scoring_procedure=scoring_procedure,
                                              entry_point=ENTRY_FINALISE)
+    last_cycle_fill: dict[str, dict] = {}  # counts only; the ids are in the sealed sidecar
     for slot, want in paths.items():
         final = staging / w.SLOT_DIRS[slot] / hs.COMPARISON_DIR
         for old in (final, final.with_name(final.name + wa.STAGING_SUFFIX)):
@@ -788,7 +967,11 @@ def step_finalise(*, stage_id: str, scope_id: str, manifest: Mapping, scoring_pr
                 wa.set_aside_staging(old)
         work = final.with_name(final.name + wa.STAGING_SUFFIX)
         if fa.slot_water_year_mode(want) == "one_year":  # decision log 2026-12-15
-            cutoff = fa.one_year_s_variance_cutoff(want)  # refuses before anything is written
+            cutoff = fa.one_year_s_variance_cutoff(  # refuses before anything is written
+                want, fill_last_area_excluded=(scope_id == w.HOLDOUT_SCOPE_ID))  # Omri 2026-12-17, held-out Q2
+            fill = cutoff.get(fa.LAST_CYCLE_FILL_KEY)
+            if fill is not None:
+                last_cycle_fill[slot] = {"n_basins_missing": fill["n_basins_missing"], "rel_gap": fill["rel_gap"]}
             cutoff = fa.check_one_year_comparison_cutoff(
                 wa.compare_assessment(want, work, require_all_cycles=True), cutoff)
             cutoff["amendment"] = (None if amendment is None else
@@ -805,7 +988,7 @@ def step_finalise(*, stage_id: str, scope_id: str, manifest: Mapping, scoring_pr
     outputs = staging_outputs(staging)
     final_dir = sealed.finalise_scope_opening(stage_id, scope_id, outputs=outputs)
     return {"final": final_dir.as_posix(), "n_outputs": len(outputs), "scoring_record": record,
-            "amendment_sha256": amendment[1] if amendment else None}
+            "amendment_sha256": amendment[1] if amendment else None, "last_cycle_area_excluded_fill": last_cycle_fill}
 
 
 # ----------------------------------------------------------------------------- step 4: event scores (seam)

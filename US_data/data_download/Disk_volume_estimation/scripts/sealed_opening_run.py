@@ -12,8 +12,11 @@ reviewed, pushed commit, through scripts/sealed_opening_submit.sh.
         --dev-freeze-dir <WY2021-25 event freeze; the procedure pins its manifest sha256>
       held-out scope, instead of --threshold-table:
         --holdout-basin-file <250 ids> --holdout-table <pinned held-out basin information table>
-        --holdout-table-sha256 <its sha256> [--holdout-gap-list <approved gap list .json>
+        --holdout-table-sha256 <its sha256>
+        --holdout-threshold-table <held-out flood_thresholds_final.csv, built before the claim>
+        --holdout-threshold-table-sha256 <its sha256> [--holdout-gap-list <approved gap list .json>
         --holdout-gap-list-sha256 <its sha256>] [--holdout-gap-list-out <where a refusal writes the draft>]
+        [--holdout-accept-lift-share <share to 4 decimals, only with Omri's written acceptance (rule A4)>]
     python scripts/sealed_opening_run.py cycle --stage-id stage1 --scope wy2026_development --cycle K
         --manifest <...> --scoring-procedure <...>
     python scripts/sealed_opening_run.py finalise --stage-id stage1 --scope wy2026_development
@@ -43,6 +46,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.baseline import nh_raw_space_evaluation as nre  # noqa: E402
+from src.baseline import sealed_opening_finalise_amendment as fa  # noqa: E402
 from src.baseline import sealed_opening_hour_scores as hs  # noqa: E402
 from src.baseline import sealed_opening_runner as runner  # noqa: E402
 from src.baseline import sealed_event_scores as se  # noqa: E402
@@ -54,7 +58,8 @@ from src.baseline import wy_rotation_scoring as sc  # noqa: E402
 
 REFUSALS = (runner.SealedOpeningRunnerError, sealed.SealedScopeOpeningError, w.Wy2026OpeningError,
             hs.SealedOpeningHourScoresError, sc.WyRotationScoringError, nre.RawSpaceEvaluationError,
-            rot.WyRotationRunsError, se.SealedEventScoresError, ev.WyRotationEventScoreError)
+            rot.WyRotationRunsError, se.SealedEventScoresError, ev.WyRotationEventScoreError,
+            fa.SealedOpeningAmendmentError)
 
 
 def _common(p: argparse.ArgumentParser, *, launch: bool = True) -> None:
@@ -85,6 +90,13 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--holdout-gap-list-sha256", help="sha256 of that gap list")
     c.add_argument("--holdout-gap-list-out", type=Path,
                    help="where a refused coverage check writes the gap list draft (default: beside the scope)")
+    c.add_argument("--holdout-threshold-table", type=Path,
+                   help="the held-out flood_thresholds_final.csv built before the claim (held-out scope only)")
+    c.add_argument("--holdout-threshold-table-sha256", help="sha256 of that held-out threshold table")
+    c.add_argument("--holdout-accept-lift-share", type=float,
+                   help="held-out scope only, and only with Omri's written acceptance (rule A4): the share of "
+                        "held-out basins whose 2-year threshold is lifted to the floor, to 4 decimals, when it is "
+                        "above 3 %%; without it such a claim refuses")
     c.add_argument("--job-id")
     k = sub.add_parser("cycle", help="evaluate and score one cycle in every slot of the scope (GPU)")
     _common(k)
@@ -113,6 +125,25 @@ def build_parser() -> argparse.ArgumentParser:
 def _holdout_table_args(p: argparse.ArgumentParser, what: str) -> None:
     p.add_argument("--holdout-table", type=Path, help=f"the pinned held-out basin information table; {what}")
     p.add_argument("--holdout-table-sha256", help="sha256 of the held-out basin information table")
+
+
+def fill_line(slot: str, fill: dict) -> str:
+    """Counts only (held-out question 2); the basin ids stay in the sealed sidecar."""
+    if not fill["n_basins_missing"]:
+        return f"slot {slot}: cycle 5 scored every held-out basin; its own S-variance cut-off applied"
+    gap = "n/a" if fill.get("rel_gap") is None else f"{fill['rel_gap']:.2g}"
+    return (f"slot {slot}: cycle 5 lacked {fill['n_basins_missing']} area-excluded basin(s); its own S-variance "
+            f"cut-off applied, within {gap} of the cut-off over every basin (tolerance 1e-4)")
+
+
+def lift_share_line(lift: dict) -> str:
+    """One plain line for the held-out claim (Omri 2026-12-17, held-out question 3): the share of held-out basins
+    whose 2-year threshold is lifted to the floor, against the 3 % limit of rule A4."""
+    verdict = ("below the limit" if not lift["above_limit"]
+               else f"ABOVE the limit, accepted by Omri (share {lift['accepted_share']:.4f})")
+    share = "n/a" if lift.get("share") is None else f"{lift['share']:.2%}"
+    return (f"HELD-OUT 2-YEAR FLOOR LIFT SHARE: {share} ({lift['n_q2_lifted']} of "
+            f"{lift['n_with_threshold']} basins with a threshold), limit {lift['limit']:.0%}: {verdict}")
 
 
 def main(argv=None) -> int:
@@ -152,10 +183,16 @@ def main(argv=None) -> int:
                 dev_freeze_dir=a.dev_freeze_dir, holdout_basin_file=a.holdout_basin_file,
                 holdout_table=a.holdout_table, holdout_table_sha256=a.holdout_table_sha256,
                 holdout_gap_list=a.holdout_gap_list, holdout_gap_list_sha256=a.holdout_gap_list_sha256,
-                holdout_gap_list_out=a.holdout_gap_list_out, job_id=a.job_id)
+                holdout_gap_list_out=a.holdout_gap_list_out, holdout_threshold_table=a.holdout_threshold_table,
+                holdout_threshold_table_sha256=a.holdout_threshold_table_sha256,
+                holdout_accept_lift_share=a.holdout_accept_lift_share, job_id=a.job_id)
             print(f"claimed {a.scope} for {a.stage_id}: receipt "
                   f"{(sealed.scope_root(a.stage_id, a.scope) / sealed.RECEIPT_NAME).as_posix()}")
             print(f"thresholds frozen: {json.dumps(out['thresholds'], sort_keys=True)}")
+            if "holdout_threshold_check" in out:  # counts and sha256 only
+                print(lift_share_line(out["holdout_threshold_check"]["q2_lift_share"]))
+                print(f"held-out threshold table checked: "
+                      f"{json.dumps(out['holdout_threshold_check'], sort_keys=True)}")
             for f in out["run_folders"]:
                 print(f"  {f['slot']:<22} {f['run_id']}  {f['folder']}")
             print("ledger line (add it locally with scripts/record_sealed_opening.py on a copy of the receipt):")
@@ -174,6 +211,8 @@ def main(argv=None) -> int:
             out = runner.step_finalise(stage_id=a.stage_id, scope_id=a.scope, manifest=manifest,
                                        scoring_procedure=proc)
             print(f"finalised {a.scope} for {a.stage_id}: {out['final']} ({out['n_outputs']} files hashed)")
+            for slot, fill in sorted((out.get("last_cycle_area_excluded_fill") or {}).items()):
+                print(fill_line(slot, fill))
     except REFUSALS as exc:
         print(f"REFUSE: {exc}")
         return 2

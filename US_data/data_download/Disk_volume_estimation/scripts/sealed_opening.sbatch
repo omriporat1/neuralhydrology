@@ -93,7 +93,7 @@ RUN=(scripts/sealed_opening_run.py "${SUB[@]}" --stage-id "${STAGE_ID}" --scope 
      --manifest "${MANIFEST}" --scoring-procedure "${PROCEDURE}")
 case "${STEP}" in
     claim)
-        : "${CLAIM_ARGS:?the claim --approval/--package/--slot-package/--dev-freeze-dir and --threshold-table (or the held-out --holdout-basin-file/--holdout-table/--holdout-table-sha256) arguments}"
+        : "${CLAIM_ARGS:?the claim --approval/--package/--slot-package/--dev-freeze-dir and --threshold-table (or the held-out --holdout-basin-file/--holdout-table/--holdout-table-sha256/--holdout-threshold-table/--holdout-threshold-table-sha256, plus --holdout-accept-lift-share only with the written acceptance of Omri) arguments}"
         [[ "${CLAIM_ARGS}" != *[*?]* ]] || { echo "CLAIM_ARGS holds * or ?; refusing" >&2; exit 1; }
         set -f  # no globbing while CLAIM_ARGS is split (review 2026-12-08, item O4)
         # shellcheck disable=SC2206  # CLAIM_ARGS holds space-free paths and names, split on purpose
