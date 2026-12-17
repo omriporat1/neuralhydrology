@@ -932,11 +932,13 @@ def step_finalise(*, stage_id: str, scope_id: str, manifest: Mapping, scoring_pr
     sha256 goes into the one-year sidecars and a byte copy into staging (so
     the final outputs manifest carries it).
 
-    Held-out scope only (Omri 2026-12-17, held-out question 2): the last
-    cycle may lack basins that are all on its own area-excluded list when its
-    own cut-off agrees within the tolerance with the cut-off over every basin
-    (the missing ones filled from the other cycles); the sidecar records the
-    missing ids, the return value counts only."""
+    Held-out scope only (Omri 2026-12-17, held-out question 2; record, do
+    not stop, control 2026-12-17 under Omri's standing rule): the last cycle
+    may lack basins that are all on its own area-excluded list; its own
+    cut-off stays the applied one, and the cut-off over every basin (the
+    missing ones filled from the other cycles), their gap and the scored
+    basins on a different side of the two are recorded, never refused. The
+    sidecar records the ids, the return value counts only."""
     check_no_rescore_path_needed(stage_id, scope_id)
     receipt = _check_launch(stage_id, scope_id, manifest, scoring_procedure)
     try:
@@ -971,7 +973,9 @@ def step_finalise(*, stage_id: str, scope_id: str, manifest: Mapping, scoring_pr
                 want, fill_last_area_excluded=(scope_id == w.HOLDOUT_SCOPE_ID))  # Omri 2026-12-17, held-out Q2
             fill = cutoff.get(fa.LAST_CYCLE_FILL_KEY)
             if fill is not None:
-                last_cycle_fill[slot] = {"n_basins_missing": fill["n_basins_missing"], "rel_gap": fill["rel_gap"]}
+                last_cycle_fill[slot] = {"n_basins_missing": fill["n_basins_missing"], "rel_gap": fill["rel_gap"],
+                                         "n_basins_changing_side":
+                                             fill["n_basins_changing_side_between_the_two_cutoffs"]}
             cutoff = fa.check_one_year_comparison_cutoff(
                 wa.compare_assessment(want, work, require_all_cycles=True), cutoff)
             cutoff["amendment"] = (None if amendment is None else

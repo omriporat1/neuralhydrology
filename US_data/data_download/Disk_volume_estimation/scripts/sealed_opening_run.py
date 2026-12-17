@@ -132,8 +132,10 @@ def fill_line(slot: str, fill: dict) -> str:
     if not fill["n_basins_missing"]:
         return f"slot {slot}: cycle 5 scored every held-out basin; its own S-variance cut-off applied"
     gap = "n/a" if fill.get("rel_gap") is None else f"{fill['rel_gap']:.2g}"
+    side = "n/a" if fill.get("n_basins_changing_side") is None else str(fill["n_basins_changing_side"])
     return (f"slot {slot}: cycle 5 lacked {fill['n_basins_missing']} area-excluded basin(s); its own S-variance "
-            f"cut-off applied, within {gap} of the cut-off over every basin (tolerance 1e-4)")
+            f"cut-off applied; relative gap to the cut-off over every basin {gap}; scored basins on a different "
+            f"side of the two cut-offs (any model): {side}; recorded, not a stop")
 
 
 def lift_share_line(lift: dict) -> str:

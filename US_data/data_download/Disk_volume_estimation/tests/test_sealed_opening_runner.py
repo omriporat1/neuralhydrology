@@ -1145,10 +1145,11 @@ def _tied_low_values(H):
     return {b: (0.5 if i < 100 else 1.0 + 0.01 * i) for i, b in enumerate(H.ids)}
 
 
-def test_holdout_finalise_keeps_cycle_5s_cut_off_when_it_left_area_basins_out_within_tolerance(C, H, monkeypatch):
-    """Omri 2026-12-17, held-out question 2: cycle 5's scorer left basins out for area (on its own G3 list); its
-    own cut-off stays the applied one because the cut-off over every basin (the missing ones filled from the
-    other cycles) agrees within 1e-4. The sealed sidecar names the basins; the return value counts only."""
+def test_holdout_finalise_passes_with_no_side_changes_when_cycle_5_left_area_basins_out(C, H, monkeypatch):
+    """Omri 2026-12-17, held-out question 2, record, do not stop (control 2026-12-17): cycle 5's scorer left
+    basins out for area (on its own G3 list); its own cut-off stays the applied one, the cut-off over every basin
+    (the missing ones filled from the other cycles) and the gap are recorded, and no scored basin falls on a
+    different side of the two. The sealed sidecar names the basins; the return value counts only."""
     from src.baseline import sealed_opening_finalise_amendment as fa
     drop = H.ids[-2:]
     _ho_finalise_inputs(C, H, monkeypatch, ho26_lacks={5: drop}, base_values=_tied_low_values(H))
@@ -1164,8 +1165,11 @@ def test_holdout_finalise_keeps_cycle_5s_cut_off_when_it_left_area_basins_out_wi
     assert side["by_water_year"]["2026"]["n_basins"] == 250
     assert side["by_water_year"]["2026"]["n_basins_finite_variance"] == 250
     assert fill["n_basins_in_applied_cutoff"] == 248
+    assert fill["cutoff_over_every_basin_filled_mm2_per_h2"] != fill["applied_cutoff_mm2_per_h2"]
+    assert fill["n_basins_changing_side_between_the_two_cutoffs"] == 0
+    assert fill["basins_changing_side_between_the_two_cutoffs"] == []
     assert out["last_cycle_area_excluded_fill"] == {
-        "holdout_wy2026": {"n_basins_missing": 2, "rel_gap": fill["rel_gap"]}}
+        "holdout_wy2026": {"n_basins_missing": 2, "rel_gap": fill["rel_gap"], "n_basins_changing_side": 0}}
     assert not any(b in json.dumps(out["last_cycle_area_excluded_fill"]) for b in H.ids)  # counts only
     assert fa.LAST_CYCLE_FILL_KEY not in _ho_sidecar(out, "holdout_rotation_year")  # the frozen pair, as before
 
@@ -1176,19 +1180,36 @@ def test_holdout_finalise_records_an_empty_fill_when_cycle_5_scored_every_basin(
     out = runner.step_finalise(stage_id=STAGE, scope_id=HO, manifest=C.manifest, scoring_procedure=C.procedure)
     fill = _ho_sidecar(out)[fa.LAST_CYCLE_FILL_KEY]
     assert fill["n_basins_missing"] == 0 and fill["missing_basin_ids"] == [] and fill["rel_gap"] is None
-    assert out["last_cycle_area_excluded_fill"] == {"holdout_wy2026": {"n_basins_missing": 0, "rel_gap": None}}
+    assert fill["n_basins_changing_side_between_the_two_cutoffs"] == 0
+    assert out["last_cycle_area_excluded_fill"] == {
+        "holdout_wy2026": {"n_basins_missing": 0, "rel_gap": None, "n_basins_changing_side": 0}}
 
 
-def test_holdout_finalise_refuses_when_cycle_5s_cut_off_and_the_filled_one_differ(C, H, monkeypatch):
-    """Question 2, the refuse path: cycle 5 left out its lowest basin for area, which moves the 10th
-    percentile by a whole step (about 4 %); finalise refuses as before and writes nothing."""
+def test_holdout_finalise_records_side_changes_and_does_not_refuse_when_the_two_cut_offs_differ(C, H, monkeypatch):
+    """Question 2, record, do not stop: cycle 5 left out its lowest basin for area, which moves the 10th
+    percentile by a whole step (about 3 %, far beyond 1e-4). Finalise no longer refuses: it applies cycle 5's own
+    cut-off, records both cut-offs, the gap and the one basin on a different side of the two (in every cycle),
+    and returns counts only. The full cycles are checked against the cut-off over every basin."""
     from src.baseline import sealed_opening_finalise_amendment as fa
     spaced = {b: 0.1 * (i + 1) for i, b in enumerate(H.ids)}
     _ho_finalise_inputs(C, H, monkeypatch, ho26_lacks={5: H.ids[:1]}, base_values=spaced)
-    with pytest.raises(fa.SealedOpeningAmendmentError,
-                       match=rf"cycle 5 .*lacks 1 area-excluded basin.*{H.ids[0]}.*differ beyond 0.0001"):
-        runner.step_finalise(stage_id=STAGE, scope_id=HO, manifest=C.manifest, scoring_procedure=C.procedure)
-    assert not (sealed.scope_root(STAGE, HO) / sealed.FINAL_NAME).exists()
+    out = runner.step_finalise(stage_id=STAGE, scope_id=HO, manifest=C.manifest, scoring_procedure=C.procedure)
+    assert (sealed.scope_root(STAGE, HO) / sealed.FINAL_NAME).exists()
+    side = _ho_sidecar(out)
+    fill = side[fa.LAST_CYCLE_FILL_KEY]
+    assert fill["missing_basin_ids"] == [H.ids[0]] and fill["n_basins_missing"] == 1
+    assert side["applied_cutoff_mm2_per_h2"] == side["per_cycle"]["5"]["own_cutoff_mm2_per_h2"]  # cycle 5's own
+    assert fill["applied_cutoff_mm2_per_h2"] == pytest.approx(2.68, rel=1e-4)  # 10th pct of 0.2 .. 25.0
+    assert fill["cutoff_over_every_basin_filled_mm2_per_h2"] == pytest.approx(2.59, rel=1e-4)  # of 0.1 .. 25.0
+    assert fill["rel_gap"] > 100 * fa.RTOL
+    assert fill["basins_changing_side_between_the_two_cutoffs"] == [H.ids[25]]  # obs variance 2.6
+    assert fill["n_basins_changing_side_between_the_two_cutoffs"] == 1
+    assert fill["basins_changing_side_between_the_two_cutoffs_by_cycle"] == {str(k): 1 for k in runner.CYCLES}
+    for k in (1, 2, 3, 4):
+        assert side["per_cycle"][str(k)]["rel_gap_to_cutoff_over_every_basin"] <= fa.RTOL
+    assert out["last_cycle_area_excluded_fill"] == {
+        "holdout_wy2026": {"n_basins_missing": 1, "rel_gap": fill["rel_gap"], "n_basins_changing_side": 1}}
+    assert not any(b in json.dumps(out["last_cycle_area_excluded_fill"]) for b in H.ids)  # counts only
 
 
 def test_holdout_finalise_refuses_when_cycle_5_missed_a_basin_not_on_its_area_list(C, H, monkeypatch):
@@ -1276,11 +1297,15 @@ def test_the_amendment_cut_off_with_the_flag_off_is_unchanged_from_its_committed
 
 
 def test_cli_prints_the_cycle_5_fill_as_counts_only():
-    assert cli.fill_line("holdout_wy2026", {"n_basins_missing": 2, "rel_gap": 3.1e-5}) == (
-        "slot holdout_wy2026: cycle 5 lacked 2 area-excluded basin(s); its own S-variance cut-off applied, "
-        "within 3.1e-05 of the cut-off over every basin (tolerance 1e-4)")
-    assert "scored every held-out basin" in cli.fill_line("holdout_wy2026", {"n_basins_missing": 0, "rel_gap": None})
-    assert "within n/a of" in cli.fill_line("holdout_wy2026", {"n_basins_missing": 1, "rel_gap": None})
+    assert cli.fill_line("holdout_wy2026", {"n_basins_missing": 2, "rel_gap": 0.034,
+                                            "n_basins_changing_side": 3}) == (
+        "slot holdout_wy2026: cycle 5 lacked 2 area-excluded basin(s); its own S-variance cut-off applied; "
+        "relative gap to the cut-off over every basin 0.034; scored basins on a different side of the two "
+        "cut-offs (any model): 3; recorded, not a stop")
+    assert "scored every held-out basin" in cli.fill_line(
+        "holdout_wy2026", {"n_basins_missing": 0, "rel_gap": None, "n_basins_changing_side": 0})
+    line = cli.fill_line("holdout_wy2026", {"n_basins_missing": 1, "rel_gap": None, "n_basins_changing_side": None})
+    assert "every basin n/a;" in line and "(any model): n/a;" in line
 
 
 def test_cli_lift_share_line_survives_a_table_with_no_threshold():

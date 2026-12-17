@@ -120,8 +120,12 @@ LAST_CYCLE_FILL_RULE = (
     "Held-out opening only (Omri 2026-12-17, held-out question 2): when the last cycle (the one whose cut-off the "
     "frozen comparison applies) lacks basins and every one of them is on that cycle's own area-excluded (G3) list, "
     "its own cut-off stays the applied one; the cut-off is also computed over every basin scored that year, each "
-    "missing basin filled with the median of the other cycles' observed variances for it; the two must agree within "
-    f"the relative tolerance {RTOL:g}, else the finalise refuses. The missing basin ids are recorded here.")
+    "missing basin filled with the median of the other cycles' observed variances for it. Record, do not stop "
+    "(control 2026-12-17 under Omri's standing rule for area and tolerance technicalities, mirroring question 1): "
+    "both cut-offs, their relative gap and the scored basins on a different side of the two cut-offs in any cycle "
+    "are recorded here with the missing basin ids, and neither the gap nor the side changes refuse. The cycles that "
+    "scored every basin are checked against the cut-off over every basin (within the relative tolerance "
+    f"{RTOL:g}). A missing basin not on the last cycle's own area-excluded list still refuses.")
 
 
 def one_year_s_variance_cutoff(score_paths: Sequence, *, rtol: float = RTOL,
@@ -134,9 +138,11 @@ def one_year_s_variance_cutoff(score_paths: Sequence, *, rtol: float = RTOL,
     ``fill_last_area_excluded`` (off by default; the runner sets it for the
     held-out scope only): the last cycle may lack basins, all on its own
     area-excluded list (the B1 check above still refuses any other missing
-    basin), when its own cut-off agrees within ``rtol`` with the cut-off over
-    every basin, the missing ones filled from the other cycles
-    (:data:`LAST_CYCLE_FILL_RULE`). The record then carries
+    basin); its own cut-off stays the applied one, and the cut-off over every
+    basin (the missing ones filled from the other cycles), the gap between the
+    two and the scored basins on a different side of them are recorded, never
+    refused (:data:`LAST_CYCLE_FILL_RULE`). The cycles that scored every basin
+    are then checked against the cut-off over every basin. The record carries
     :data:`LAST_CYCLE_FILL_KEY`; with the flag off the record and every
     refusal are as before."""
     cycles: list[dict[str, Any]] = []
@@ -197,11 +203,16 @@ def one_year_s_variance_cutoff(score_paths: Sequence, *, rtol: float = RTOL,
     last = cycles[-1]
     last_values = last["values"]
     fill_block: Optional[dict[str, Any]] = None
+    full_check_cut = applied  # what a cycle that scored every basin is checked against
+    checked_over_every_basin = False
     if fill_last_area_excluded:
         fill_block = {"rule": LAST_CYCLE_FILL_RULE, "cycle": last["cycle"], "n_basins_missing": len(last["lacks"]),
                       "missing_basin_ids": list(last["lacks"]), "applied_cutoff_mm2_per_h2": applied,
                       "n_basins_in_applied_cutoff": len(last["values"]),  # by_water_year counts the filled ones
-                      "cutoff_over_every_basin_filled_mm2_per_h2": None, "rel_gap": None}
+                      "cutoff_over_every_basin_filled_mm2_per_h2": None, "rel_gap": None,
+                      "n_basins_changing_side_between_the_two_cutoffs": 0,
+                      "basins_changing_side_between_the_two_cutoffs": [],
+                      "basins_changing_side_between_the_two_cutoffs_by_cycle": {}}
         if last["lacks"]:
             fill = {b: float(np.median([_num(c["values"][b]) for c in cycles if b in c["values"]]))
                     for b in last["lacks"]}  # B1 above: each is scored by another cycle and on last's G3
@@ -209,12 +220,25 @@ def one_year_s_variance_cutoff(score_paths: Sequence, *, rtol: float = RTOL,
                 {"basin_id": b, "water_year": wy_, "obs_var_mm_h": v} for b, v in fill.items()]
             filled_cut = wa._variance_thresholds({last["cycle"]: filled_rows}).get(wy_)
             fgap = None if (filled_cut is None or applied is None) else rel_gap([filled_cut, applied])
-            fill_block.update({"cutoff_over_every_basin_filled_mm2_per_h2": filled_cut, "rel_gap": fgap})
-            if not (_same(filled_cut, applied) or (fgap is not None and fgap <= rtol)):
-                raise SealedOpeningAmendmentError(
-                    f"water year {wy_}: cycle {last['cycle']} (the last score file) lacks {len(last['lacks'])} "
-                    f"area-excluded basin(s) {last['lacks'][:5]}; its own cut-off {applied} and the cut-off over "
-                    f"every basin with those filled from the other cycles, {filled_cut}, differ beyond {rtol:g}")
+            # Record, do not stop: neither the gap nor the side changes refuse (LAST_CYCLE_FILL_RULE).
+            sides: Optional[list[str]] = None
+            by_cycle: Optional[dict[str, int]] = None
+            if filled_cut is not None and applied is not None and np.isfinite(_num(filled_cut)) \
+                    and np.isfinite(_num(applied)):
+                by_cycle = {str(c["cycle"]): 0 for c in cycles}
+                changed = set()
+                for c in cycles:  # scored values only, never the filled ones
+                    for b, v in c["values"].items():
+                        x = _num(v)
+                        if np.isfinite(x) and (x < applied) != (x < filled_cut):
+                            changed.add(b)
+                            by_cycle[str(c["cycle"])] += 1
+                sides = sorted(changed)
+                full_check_cut, checked_over_every_basin = filled_cut, True
+            fill_block.update({"cutoff_over_every_basin_filled_mm2_per_h2": filled_cut, "rel_gap": fgap,
+                               "n_basins_changing_side_between_the_two_cutoffs": None if sides is None else len(sides),
+                               "basins_changing_side_between_the_two_cutoffs": sides,
+                               "basins_changing_side_between_the_two_cutoffs_by_cycle": by_cycle})
             last_values = {**last["values"], **fill}
     elif last["lacks"]:
         raise SealedOpeningAmendmentError(
@@ -225,14 +249,25 @@ def one_year_s_variance_cutoff(score_paths: Sequence, *, rtol: float = RTOL,
     for c in cycles:
         full = not c["lacks"]
         gap = None if (c["own"] is None or applied is None) else rel_gap([c["own"], applied])
-        if full and not (_same(c["own"], applied) or (gap is not None and gap <= rtol)):
-            raise SealedOpeningAmendmentError(f"water year {wy_}: cycle {c['cycle']} scored every basin but its own "
-                                              f"cut-off {c['own']} differs from the applied {applied} beyond {rtol:g}")
+        if not checked_over_every_basin:
+            if full and not (_same(c["own"], applied) or (gap is not None and gap <= rtol)):
+                raise SealedOpeningAmendmentError(f"water year {wy_}: cycle {c['cycle']} scored every basin but its "
+                                                  f"own cut-off {c['own']} differs from the applied {applied} beyond "
+                                                  f"{rtol:g}")
+        else:  # the held-out rule fired: a full cycle is checked against the cut-off over every basin
+            fgap_c = None if c["own"] is None else rel_gap([c["own"], full_check_cut])
+            if full and not (_same(c["own"], full_check_cut) or (fgap_c is not None and fgap_c <= rtol)):
+                raise SealedOpeningAmendmentError(
+                    f"water year {wy_}: cycle {c['cycle']} scored every basin but its own cut-off {c['own']} differs "
+                    f"from the cut-off over every basin {full_check_cut} beyond {rtol:g}")
         per_cycle[str(c["cycle"])] = {
             "own_cutoff_mm2_per_h2": c["own"], "n_basins": len(c["values"]), "area_excluded_G3": c["g3"],
             "lacks_basins": c["lacks"], "rel_gap_to_applied": gap,
             "role": ("applied" if c is last else "checked" if full else
                      "information only: lacks its own area-excluded basins")}
+        if checked_over_every_basin:
+            per_cycle[str(c["cycle"])]["rel_gap_to_cutoff_over_every_basin"] = (
+                None if c["own"] is None else rel_gap([c["own"], full_check_cut]))
     vals = np.array(list(gaps.values()), dtype=np.float64)
     worst = max(gaps, key=gaps.get) if gaps else None
     near, flips = [], []
