@@ -2,6 +2,13 @@
 
 Format: date, 3-5 lines (did / output links / tomorrow). Written by `/eod`.
 
+## 2026-12-17 (Thu)
+- **Held-out questions 1-14 answered** one at a time; analysis plan frozen as `docs/holdout_analysis_plan_v001.md`; standing rule: area/tolerance edge cases follow Claude's recommendation. Operational-ideas list started (`docs/operational_ideas.md`). Decision-log 2026-12-17 (also the WY2026 outcomes entry of 12-15).
+- **Commits (all pushed, origin = 43f946e):** e6201ee F1 reading layer; 15f3375 + d746b74 held-out claim/finalise code (175 tests, review PASS); 1dfe0f7, 43f946e decision log + plan. v003 tarballs deleted on h2o and Moriah; four old sessions archived.
+- **Held-out opening launched** on Omri's go (~15:20), session holdout-open-1217, `.scratch_local/holdout_opening_20261217/`: threshold build → claim at 43f946e → cycle array → finalise → events freeze, all jobs exit 0 by ~18:05 (ledger f6f996f, lift share 0.40 %, cycle-5 rule not fired); stopped at the flood counts, no score computed.
+- **Waiting:** Omri's held-out flood-count acknowledgement (per slot); F1 decision draft (`.scratch_local/f1_event_score_20261217/DECISION_LOG_DRAFT_f1.md`).
+- Tomorrow (Fri 18): acknowledge the held-out counts (both slots), then held-out event scores. Scheduled: away until 15:00.
+
 ## 2026-12-16 (Wed)
 - Brief for today's 15:00 meeting drafted by the one-time scheduled run (WY2026 section marked "[edit] draft", to go through with Omri first): [meetings/2026-12-16.md](meetings/2026-12-16.md); page copies in [meetings/2026-12-16_artifacts/](meetings/2026-12-16_artifacts/README.md).
 - **Meeting with Efrat held** (15:00): outcome and the Dec 17-30 plan in [meetings/2026-12-16.md](meetings/2026-12-16.md). Stage 1 closes after the held-out opening, with a summary and plan review on Dec 30; the Dec 30 lab talk is a literature review (slides). Flood rule kept; F1 added as a standard event score (Omri, 12-17). Decision-log 2026-12-16.
