@@ -2,6 +2,22 @@
 
 # Decision Log
 
+## 2026-12-21 — Held-out reading rebuild v002: frozen per-cycle 30-flood rule, side notes A/B, new gallery rules, hourly ensemble and alarm vote — record only
+
+Source: `.scratch_local/holdout_reading_20261220/DECISION_LOG_DRAFT_rebuild.md` and `REBUILD_NOTES.md` (added with Omri's approval, 2026-12-21). Results in `.scratch_local/holdout_reading_20261220/results_v002/` (71 files + sha256 manifest, verified locally against Moriah). Held-out per-basin data stayed on Moriah (option b).
+
+**Counts-only rule (Omri: "Yes, rebuild it").** The v001 reading script applied the 30-flood minimum to the five-model pooled total only; the frozen rule (2026-12-06, 2026-12-17; `small_reason` in `src/baseline/wy_rotation_event_scores.py`) also requires every cycle ≥ 30. v002 applies the frozen rule to the region/basin-type table and figure and writes per-cycle counts. 14 held-out cells became counts only (own years: all 7 regions + snow, fewest floods in one cycle 0-20; WY2026: 6 of 7 regions at 7-19 per cycle; Great Lakes, Ohio & Tennessee keeps its rate at exactly 30). Development cells and the area/wetness thirds keep their rates. H/M/F unchanged; the 23 national files are byte-identical to v001. Anti-slip check: the same rule on the national group reproduces the scorer's own flags on all four sides.
+
+**Frozen-plan side notes (Omri: "Yes, same run").** A: headline table without the 4 out-of-range basins (246 kept), largest change 0.02. B: held-out NSE vs distance to nearest development basin, Spearman −0.18; 31 basins beyond the development 90th percentile, including all 4.
+
+**Gallery rules, changed after the reading (Omri: "Yes, same run", "No minimum, label", "You need to fix this").** ≥ 80 % observed hours in the window (4 of 110 floods excluded); the timing-spread slot takes single-peak floods only; no minimum flood size, each panel labelled with area, peak m³/s and multiple of the 2-year flood. USGS site numbers in titles and `hydrograph_figures.csv` for the 17 gallery basins only, a narrow exception to option b at Omri's request. v001 figures 11, 13, 17 fail the new rules and stay in the appendix.
+
+**Five-model views as stage-1 results, WY2026 only, untuned, labelled "added after the reading".** Hourly ensemble (median, mean, mean of the middle three; Omri: "Add that to the stage-1 result; ... it does not involve tuning"): held-out median NSE +0.14 over a typical single model, ensemble better in 91 % of basins, about the best single model; hydrographs show ensembles thick, members thin (Omri). Alarm vote at ≥1 to all 5 models (Omri: "Yes, all five levels."), all levels counted alike (episodes merged within the 6 h pad): 2-3 of 5 best on development; held-out intervals overlap; no level picked. Populations: development 2,304-2,305 basins, held-out 250/250.
+
+**Check fixes (technical, recorded because the first pass touched > 1 % of basins).** Ensemble observation agreement now within 0.001 m³/s (largest real gap 0.00026; the first relative 1e-6 test wrongly dropped 186/250 held-out and 1,611 development basins; 0 now). Side-note-B check uses relative 1e-12 (failed job 47506092 from a CSV round-trip; its folders moved aside, not deleted). Ensemble rerun moved from a full glacier queue to catfish, job 47508679 (Omri: "It can check if other resources or nodes in Moriah are available"); 47507911 cancelled after it started.
+
+**Open.** The Moriah manifest id-check pattern misses 8-digit ids starting 1-9 (local check clean); fix before the next reading. Two cosmetic figure glitches left as is (`hydro_ens_ho26_14` subtitle rounding; "Wy2026" panel title). Still drafts: `holdout_page_20261220/DECISION_LOG_DRAFT_holdout_page.md` (page choices and reading answers, kept there by design) and `lab_talk_litrev_20261220/DECISION_LOG_DRAFT_lab_talk.md`.
+
 ## 2026-12-20 — Held-out opening (spatial_holdout_nonca), stage 1: flood counts acknowledged, event scores run, reading outputs built on Moriah — record only
 
 Source: `.scratch_local/holdout_opening_20261217/DECISION_LOG_DRAFT_holdout_opening.md` and `.scratch_local/control_20261220/DECISION_LOG_DRAFT_control_20261220.md` (added with Omri's approval, 2026-12-21).
@@ -25,6 +41,39 @@ Source: `.scratch_local/holdout_opening_20261217/DECISION_LOG_DRAFT_holdout_open
 - Not built: Tier-2 extras (plan v001 steps 7-8).
 
 **Still drafts, not logged:** F1 reading layer (`.scratch_local/f1_event_score_20261217/DECISION_LOG_DRAFT_f1.md`); results-page presentation choices and the open counts-only question (pooled vs per-model 30-flood minimum; `.scratch_local/holdout_page_20261220/DECISION_LOG_DRAFT_holdout_page.md`); IMS copy choices (`.scratch_local/ims_copy_plan_20261220/DECISION_LOG_DRAFT_ims_copy.md`). Follow-up noted: the development WY2026 page appears to label the driest group "wettest third".
+
+## 2026-12-20 — IMS folder copy to h2o: copy method, folder layout, order and checks — record only (added 2026-12-21)
+
+**Login.** The IMS site needs a Windows (NTLM) login. Omri saved it himself in `~/.netrc` (chmod 600) on h2o. Claude never asked for it, typed it or stored it.
+
+**Method: a project-written curl script, not `wget -nc` or rclone.** rclone's http mode cannot do NTLM and is not installed. `wget -nc` leaves interrupted files half-written and then skips them. The script writes `.part` files, checks each file's size against the site listing, and moves files into place with a hard link that fails if the name exists, so it never overwrites. Re-running resumes.
+- Batched: one curl process per directory, 8 directories at once. Measured on h2o: a new curl per file took 0.18 s per file; a batched curl took 0.033 s per file (131 files/s at 8 at once, 241 at 16). Total about 2.5 days, against about 12 days for CLM alone with the first design. 8 rather than 16, to be gentle with both servers; `P=16` stays available.
+
+**Layout.** New folders named like the site (`MANUALS/`, `INCA_RAIN_ARCHIVE/`, `INCA_ARCHIVE/`, `CLM/`) under `DataFromIMSApril2026`, not merged into existing folders. Known duplicates are accepted in return for complete, self-contained site copies: 336,074 INCA_ARCHIVE files (65 GB) already in INCA_Database/INCA_EC with the same name and size, and INCA_RAIN_ARCHIVE 2010–2022 matching the RainMaps tar contents (about 14 GB). That is about 80 GB, 4 % of the copy.
+- Work files go in `DataFromIMSApril2026/_ims_copy_work/` because `/home` on h2o is full. Measurement output is in `/tmp/ims_crawl_omrip` on h2o (about 730 MB, chmod 700) and can be deleted once the copy is settled. screen is used, since tmux is not installed.
+
+**Order and scope.** MANUALS → INCA_RAIN_ARCHIVE → INCA_ARCHIVE → CLM, by measured size. CLM is by far the largest: 1.89 TB in 23.7 million files. Everything is copied, CLM included. The driver stops after any folder whose copy logged a failure or whose check is not clean.
+
+**Completeness** is checked by file size against the site listing, since the site gives no checksums. The check streams the list line by line.
+
+**Files the IMS firewall refuses are listed and skipped (Omri, 2026-12-21).** The firewall refused 523 uncompressed rain `.asc` files with a "Request Rejected" page. Omri chose to continue and ask IMS about them separately. The copy logs them as `BLOCKED_BY_IMS` and does not stop for them; the completeness check reports them apart. Any other failure still stops the copy, and so do refusals reaching at least 2,000 files and more than 1 % of the files tried.
+
+Draft: `.scratch_local/ims_copy_plan_20261220/DECISION_LOG_DRAFT_ims_copy.md`. Approved by Omri 2026-12-21 ("Yes, add it").
+
+## 2026-12-17 — F1 as a reading-layer event score (Decision 2b, 2026-12-16, implemented) — record only (added 2026-12-21)
+
+**F1 is computed in a reading layer, not in the frozen scoring files.** `src/baseline/event_score_f1.py` (e6201ee) computes F1 = 2H/(2H+M+F) from the saved counts. Pooled F1 sums the counts first. CSI stays the main score.
+- Check against the saved CSI: passes on every saved development table at floors 0.01/0.02/0.05 (6,104 / 6,104 / 6,048 values, largest relative gap 2.6e-16). The held-out reading (job 47463397) matched the comparison files to the same 2.6e-16, which settles the one-year check the draft left open.
+
+**F1 intervals reuse the frozen basin resampling** (seed 20261115, 2,000 draws). An F1 interval is given only after the same resampling reproduces the saved CSI, recall and precision intervals exactly. F1 rises with CSI, so an F1 interval excludes 0 exactly when the CSI interval does; at floor 0.02 this was confirmed for every comparison, line and group.
+
+**Figures.**
+- Shared scales: WY2026 national dumbbells put CSI, F1, recall and precision on one 0–0.55 scale (before: CSI 0–0.32, recall 0–0.42). In the WY2021-25 difference figure (F3), CSI and F1 share a scale; recall and precision keep their own.
+- CSI only, with a note on the page, because F1 gives the same order and signs: region, snow, basin and map figures (WY2026); region and floor figures (WY2021-25); the event-CSI checkpoint-pick figure (f9), whose counts were not in the files read.
+
+**Open, carried:** the published WY2021-25 near-miss figure (f6_near.png, 616 px, with median lines) was not drawn by the current `make_figs.py` (564 px). This mismatch was already there before F1; the published figure is kept. Check it before reusing that page script.
+
+Draft: `.scratch_local/f1_event_score_20261217/DECISION_LOG_DRAFT_f1.md`. Approved by Omri 2026-12-21 ("Yes, add it").
 
 ## 2026-12-17 (afternoon) — Held-out claim and finalise code: Q2 cycle-5 area rule records and does not stop, Q3 lift-share acceptance, Q4 ids in refusals — record only
 

@@ -2,6 +2,13 @@
 
 Format: date, 3-5 lines (did / output links / tomorrow). Written by `/eod`.
 
+## 2026-12-21 (Mon)
+- **Held-out reading finished with Omri; rebuild v002 done** (`.scratch_local/holdout_reading_20261220/results_v002/`, catfish job 47508679): frozen per-cycle 30-flood rule (14 held-out cells counts only), side notes A/B, new gallery rules, hourly ensemble (held-out median NSE +0.14) and alarm vote at all five levels. Omri: the additions "enrich our results, leaving space for further discussion". Page updated: https://claude.ai/artifact/DtkT2QqfAx4gSDoaASVMd5.
+- **Decision log:** rebuild v002 (12-21), IMS copy method (12-20), F1 reading layer (12-17), all record only. WY2026 development page dryness labels fixed (low = driest). Operational ideas #7-8 filled. Liron message sent. 12-20 closed (2d244b3).
+- **Lab talk:** discussion started with Omri, fruitful; purpose and process in `.scratch_local/lab_talk_litrev_20261220/DECISION_LOG_DRAFT_lab_talk.md`; session reading Yang et al. 2026 and Quintero 2026. IMS copy to h2o still running.
+- Tomorrow (Tue 22): check the IMS copy status; review the lab-talk paper insights (morning); agree the stage-1 messages and draft the IGS abstract (to Efrat by Wed 23).
+- Scheduled: evening event 19:30-20:30.
+
 ## 2026-12-20 (Sun) (closed 2026-12-21)
 - **Held-out opening, stage 1 done:** event scores both exit 0 at f6f996f (rotation years 47462667, WY2026 47463059); reading outputs built on Moriah, job 47463397, results in `.scratch_local/holdout_reading_20261220/results/` (option b, Omri confirmed). Decision-log 2026-12-20 (record only).
 - **Held-out results page** (private): https://claude.ai/artifact/DtkT2QqfAx4gSDoaASVMd5; reading it with Omri started, not finished. Lab talk materials inventory `.scratch_local/lab_talk_litrev_20261220/MATERIALS_INVENTORY.md`; talk discussion not started. Israeli data codes package + draft for Liron in `.scratch_local/liron_israeli_codes_20261220/`.
