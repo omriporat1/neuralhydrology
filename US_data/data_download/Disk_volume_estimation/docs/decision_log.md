@@ -2,6 +2,30 @@
 
 # Decision Log
 
+## 2026-12-20 — Held-out opening (spatial_holdout_nonca), stage 1: flood counts acknowledged, event scores run, reading outputs built on Moriah — record only
+
+Source: `.scratch_local/holdout_opening_20261217/DECISION_LOG_DRAFT_holdout_opening.md` and `.scratch_local/control_20261220/DECISION_LOG_DRAFT_control_20261220.md` (added with Omri's approval, 2026-12-21).
+
+**Opening, 2026-12-17 (Omri's go ~15:20: "I give the go.").**
+- Threshold build (h2o, exit 0): 250 of 250 held-out basins have a threshold (standard 232, lower confidence 9, regional 9). 2-year lift share at the 0.02 floor 1/250 = 0.40 % (under 3 %, no Q3 acceptance needed). Sensitivity floors 0.01 → 0 %, 0.05 → 2.80 % (built, unscored). Table sha256 `a549045c…5851558`. Q8 area check: 0 of 250 differ by > 1 %.
+- Readiness 47409562 READY at 43f946e; claim 47413984, receipt `26bb4d62…aae7e`; ledger commit f6f996f; cycle array 47414333 (tasks 1-5) and finalise 47414334, all COMPLETED 0:0.
+- Q2 cycle-5 area rule did not fire on any gap. Rotation-year slot: WY2021 248 basins, WY2022 249 (no finite target), 250 for WY2023-25.
+- Events freeze, both slots, exit 0: rotation years (job 47420319, counts sha256 `934bf225…5d23`), WY2026 (job 47420353, `f159b827…ff33`). Most region and snow cells are under the 30-flood minimum; national cells are above.
+
+**Flood counts acknowledged (2026-12-17).** Omri, after seeing the counts table: "Yes, acknowledge both."
+
+**Event scores (2026-12-20), at f6f996f, both exit 0.**
+- Rotation years: job 47462667, `EVENT_SCORES_WRITTEN.json` sha256 `787e8f0b…17b2`. National 2-year, pooled over five cycles, arm minus reference, basin-bootstrap 95 %: C1 (magw_flood − base_flood) CSI −0.019 [−0.035, −0.003], k 4/5; C2 (magw_nse − base_nse) CSI +0.004 [−0.010, +0.018], k 3/5.
+- WY2026: the launch was stopped twice by the session's permission check; Omri allowed it ("Yes, run it"). Job 47463059, sha256 `44b4075c…6bd6257`. 550 observed 2-year floods pooled (110 per model), 230 five-year. C1 CSI −0.029 [−0.059, −0.007], k 5/5; C2 CSI −0.006 [−0.028, +0.012], k 4/5. Timing on common hits is counts only (a cycle under 30 common hits).
+- Numbers only, no verdict. The magw NSE pick is λ = 0.5 in all five cycles, so C2 and C4_l0.5_nse are the same models.
+
+**Reading outputs stay on Moriah (option b).** Built on Moriah; only finished figures, aggregate tables and a sha256 manifest come back to `.scratch_local/holdout_reading_20261220/`. Held-out per-basin score files and series are not copied locally. Chosen by the control session while Omri was away, confirmed by Omri 2026-12-20 ~15:15: "I confirm option b, keep the data on Moriah."
+- Job 47463381 stopped on a scratch-script check (development model 4 scored 2,305 of 2,307 basins on WY2026); the check was limited to basins scored by all five models. Rerun 47463397 at f6f996f: every F1 matched the comparison files (max relative gap 2.6e-16), held-out WY2026 false alarms matched the frozen counts (0 mismatches), 44 files back, all sha256 match, no basin ids.
+- Edge cases under the standing rule (each < 1 % of basins, no result direction affected): area thirds on development terciles (6 of 2,307 basins move third); each side uses its scored population as the score files have it; flood agreement counts only floods seen by all five models (development WY2026 1,158; held-out 110); flashiness thirds on development RBI terciles; 5 basins without a wetness value; one bootstrap generator (seed 20261115, 2,000 draws); maps side by side on a shared scale, no difference map; 17 hydrographs (tiers 9/6/2), three categories empty for lack of candidates, rain read for those 17 only.
+- Not built: Tier-2 extras (plan v001 steps 7-8).
+
+**Still drafts, not logged:** F1 reading layer (`.scratch_local/f1_event_score_20261217/DECISION_LOG_DRAFT_f1.md`); results-page presentation choices and the open counts-only question (pooled vs per-model 30-flood minimum; `.scratch_local/holdout_page_20261220/DECISION_LOG_DRAFT_holdout_page.md`); IMS copy choices (`.scratch_local/ims_copy_plan_20261220/DECISION_LOG_DRAFT_ims_copy.md`). Follow-up noted: the development WY2026 page appears to label the driest group "wettest third".
+
 ## 2026-12-17 (afternoon) — Held-out claim and finalise code: Q2 cycle-5 area rule records and does not stop, Q3 lift-share acceptance, Q4 ids in refusals — record only
 
 **Cycle 5 lacks area-excluded basins at finalise (Q2).**

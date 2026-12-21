@@ -2,6 +2,13 @@
 
 Format: date, 3-5 lines (did / output links / tomorrow). Written by `/eod`.
 
+## 2026-12-20 (Sun) (closed 2026-12-21)
+- **Held-out opening, stage 1 done:** event scores both exit 0 at f6f996f (rotation years 47462667, WY2026 47463059); reading outputs built on Moriah, job 47463397, results in `.scratch_local/holdout_reading_20261220/results/` (option b, Omri confirmed). Decision-log 2026-12-20 (record only).
+- **Held-out results page** (private): https://claude.ai/artifact/DtkT2QqfAx4gSDoaASVMd5; reading it with Omri started, not finished. Lab talk materials inventory `.scratch_local/lab_talk_litrev_20261220/MATERIALS_INVENTORY.md`; talk discussion not started. Israeli data codes package + draft for Liron in `.scratch_local/liron_israeli_codes_20261220/`.
+- **IMS folder copy to h2o** planned (`.scratch_local/ims_copy_plan_20261220/PLAN.md`) and running (~2.5 days; CLM is 1.89 TB).
+- **Waiting:** the rest of the held-out page (incl. counts-only rule: pooled vs per-model); drafts F1, held-out page, IMS choices; Liron message (Omri sends); IGS abstract to Efrat by Dec 23.
+- Tomorrow (Mon 21): finish the held-out results page with Omri, then start the lab-talk literature review. Scheduled: running practice 18:30-20:00 (leave ~18:00).
+
 ## 2026-12-17 (Thu)
 - **Held-out questions 1-14 answered** one at a time; analysis plan frozen as `docs/holdout_analysis_plan_v001.md`; standing rule: area/tolerance edge cases follow Claude's recommendation. Operational-ideas list started (`docs/operational_ideas.md`). Decision-log 2026-12-17 (also the WY2026 outcomes entry of 12-15).
 - **Commits (all pushed, origin = 43f946e):** e6201ee F1 reading layer; 15f3375 + d746b74 held-out claim/finalise code (175 tests, review PASS); 1dfe0f7, 43f946e decision log + plan. v003 tarballs deleted on h2o and Moriah; four old sessions archived.
