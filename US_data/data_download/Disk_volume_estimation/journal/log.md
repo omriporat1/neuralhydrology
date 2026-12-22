@@ -2,6 +2,13 @@
 
 Format: date, 3-5 lines (did / output links / tomorrow). Written by `/eod`.
 
+## 2026-12-22 (Tue)
+- **Literature first (Omri):** no additions to stage 1 for now (warned-before-the-rise split, "flow stays as it is now" reference); reopen after the wide scan. IGS abstract moved to a draft on Dec 27, to Efrat Dec 28; week plan updated.
+- **Lab talk:** 42 papers added to Zotero; reading map, must-read notes, KIT/Potsdam note and talk skeleton v002 done and gone over by Omri (`.scratch_local/lab_talk_litrev_20261220/TALK_SKELETON.md`); session now searching three holes (floods all models miss, snow, peak timing).
+- **IMS copy to h2o finished** 13:29, all sizes match; 523 rain-archive files refused by IMS (readme in the copy folder). Groundwater classes: none reported.
+- **Waiting:** pass over the four stage-1 messages before Thu 24; OK on the lab-talk drafts; IGS registration by Dec 31.
+- Tomorrow (Wed 23): review the three hole searches, then the 15-minute pass over the messages; agree what Claude does alone Dec 24-26. Scheduled: seminar 11:00-12:00, busy 19:00-22:00.
+
 ## 2026-12-21 (Mon)
 - **Held-out reading finished with Omri; rebuild v002 done** (`.scratch_local/holdout_reading_20261220/results_v002/`, catfish job 47508679): frozen per-cycle 30-flood rule (14 held-out cells counts only), side notes A/B, new gallery rules, hourly ensemble (held-out median NSE +0.14) and alarm vote at all five levels. Omri: the additions "enrich our results, leaving space for further discussion". Page updated: https://claude.ai/artifact/DtkT2QqfAx4gSDoaASVMd5.
 - **Decision log:** rebuild v002 (12-21), IMS copy method (12-20), F1 reading layer (12-17), all record only. WY2026 development page dryness labels fixed (low = driest). Operational ideas #7-8 filled. Liron message sent. 12-20 closed (2d244b3).
