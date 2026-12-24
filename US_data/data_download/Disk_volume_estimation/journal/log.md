@@ -2,6 +2,13 @@
 
 Format: date, 3-5 lines (did / output links / tomorrow). Written by `/eod`.
 
+## 2026-12-23 (Wed) (closed 2026-12-24)
+- **Stage-1 messages settled with Omri:** three approved (unseen basins; shared misses; agreement as trust, 2026 only), and "one basin in one year tells us little" kept as a working assumption. Draft: `.scratch_local/holdout_page_20261220/DECISION_LOG_DRAFT_holdout_page.md`.
+- **Where the false alarms are** (exploratory, parked): 12 of 250 unseen basins make about 70 % of them; groundwater-fed and snowy basins stand out. Figures in `.scratch_local/holdout_reading_20261220/remote_check_20261223/`. Three comparison habits adopted.
+- **Lab talk:** gap claims checked against the main papers, outline choices ready (`.scratch_local/lab_talk_litrev_20261220/OUTLINE_CHOICES_20261223.md`); Omri added all papers to Zotero. Groundwater classes: none reported.
+- **Waiting:** the three outline choices; on Sun 27, the decision-log drafts and IGS registration.
+- Tomorrow (Thu 24): lab talk only, then hand over the Dec 24-26 work (full reading, slide text, IGS abstract draft). Scheduled: away from 13:30 until Fri 18:00; the 12:00 meeting moved to Sun 27, 14:00-15:00.
+
 ## 2026-12-22 (Tue)
 - **Literature first (Omri):** no additions to stage 1 for now (warned-before-the-rise split, "flow stays as it is now" reference); reopen after the wide scan. IGS abstract moved to a draft on Dec 27, to Efrat Dec 28; week plan updated.
 - **Lab talk:** 42 papers added to Zotero; reading map, must-read notes, KIT/Potsdam note and talk skeleton v002 done and gone over by Omri (`.scratch_local/lab_talk_litrev_20261220/TALK_SKELETON.md`); session now searching three holes (floods all models miss, snow, peak timing).
