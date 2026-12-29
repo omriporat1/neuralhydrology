@@ -241,9 +241,7 @@ def step_compare(args) -> None:
         raise SystemExit("REFUSE: the runs were trained on different data packages")
     _say(f"loaded {len(series)} prediction sets, leads {leads}")
     six = Run(args, ls.BASELINE_LEAD)
-    ref = lc.reference_from_package(frozen_events=events, huc02=lc.read_huc02(args.event_root / "frozen" /
-                                                                              es.FROZEN_THRESHOLDS_CSV),
-                                    package_root=summaries[6]["package_root"], baseline_spec=six.spec,
+    ref = lc.reference_from_package(frozen_events=events, package_root=summaries[6]["package_root"], baseline_spec=six.spec,
                                     population=six.population, project_root=PROJECT_ROOT)
     _say(f"observations read from the package: {len(ref.basins)} basins")
     regression = {}

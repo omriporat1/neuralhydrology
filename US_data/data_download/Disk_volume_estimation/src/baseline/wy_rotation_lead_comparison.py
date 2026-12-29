@@ -49,7 +49,6 @@ MAIN_TAU = es.MATCH_TAU_H
 LINES = es.LINES
 PERSISTENCE = "persistence"
 MODELS = (*ls.RULES, PERSISTENCE)
-STORM_BLOCK_H = 168  # a storm = one large river region (HUC02) in one fixed 7-day block
 EARLY_LIMIT_H = 6  # an alarm "in time" is "too early" beyond this, at every lead; not the matching tolerance
 SMALL_CELL = 30  # fewer floods than this in any cycle: counts only (frozen 6 h rule)
 NO_CONCLUSION = ("Test of the procedure on {n} test year{s}. It gives no conclusion about lead time: "
@@ -65,10 +64,10 @@ SIZE_BINS = ((-math.inf, -0.5, "more than 50 % too low"), (-0.5, -0.25, "25-50 %
              (0.5, math.inf, "more than 50 % too high"))
 MISSED = "missed"
 
-FLOOD_FIELDS = ("cycle", "line", "basin", "flood", "start_h", "end_h", "peak_h", "peak_m3s", "storm", "model", "lead",
+FLOOD_FIELDS = ("cycle", "line", "basin", "flood", "start_h", "end_h", "peak_h", "peak_m3s", "model", "lead",
                 "hit_6h", "hit_3h", "hit_1h", "saved_pair_3h", "saved_pair_1h", "start_error_h", "warning_h",
                 "peak_time_error_h", "peak_size_error")
-ALARM_FIELDS = ("cycle", "line", "basin", "model", "lead", "start_h", "storm", "false_6h", "false_3h", "false_1h")
+ALARM_FIELDS = ("cycle", "line", "basin", "model", "lead", "start_h", "false_6h", "false_3h", "false_1h")
 NSE_FIELDS = ("cycle", "basin", "model", "lead", "nse")
 
 
@@ -111,13 +110,15 @@ def persistence_grid(known: np.ndarray, lead: int) -> np.ndarray:
 class Reference:
     """Observations every lead is compared with. ``basins[b]``: ``grid`` (the
     6 h admitted observations, m3/s), ``known`` (all observations of the year,
-    for persistence), ``area_km2``, ``huc``, ``lines`` ({line: flood level or None})
-    and ``frozen`` (the frozen 6 h record)."""
+    for persistence), ``area_km2``, ``lines`` ({line: flood level or None})
+    and ``frozen`` (the frozen 6 h record). ``population``: every basin of the
+    frozen events, scored or not; the resampling draws from these, as in the 6 h scores."""
     cycle: int
     water_year: int
     grid_first: np.datetime64
     n_hours: int
     source: str
+    population: tuple[str, ...]
     basins: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
@@ -126,21 +127,17 @@ def _new_reference(frozen_events: Mapping[str, Any], source: str) -> Reference:
     first, n = es.water_year_grid(int(fe["water_year"]))
     if int(fe["lead_hours"]) != BASELINE_LEAD or int(fe["n_grid_hours"]) != n:
         raise LeadComparisonError("the frozen observed events are not the 6 h ones of this water year")
-    return Reference(int(fe["cycle"]), int(fe["water_year"]), first, n, source)
+    return Reference(int(fe["cycle"]), int(fe["water_year"]), first, n, source,
+                     tuple(sorted(fe["basins"])))
 
 
-def _reference_basin(f: Mapping[str, Any], grid, known, huc: str) -> dict[str, Any]:
-    return {"grid": grid, "known": known, "area_km2": float(f["area_km2"]), "huc": str(huc), "frozen": f,
+def _reference_basin(f: Mapping[str, Any], grid, known) -> dict[str, Any]:
+    return {"grid": grid, "known": known, "area_km2": float(f["area_km2"]), "frozen": f,
             "lines": {l: (None if f["lines"].get(l) is None else float(f["lines"][l]["T_m3s"])) for l in LINES}}
 
 
-def read_huc02(thresholds_csv) -> dict[str, str]:
-    with open(thresholds_csv, newline="", encoding="utf-8") as fh:
-        return {r["STAID"].zfill(8): r["HUC02"].zfill(2) for r in csv.DictReader(fh)}
-
-
-def reference_from_package(*, frozen_events: Mapping[str, Any], huc02: Mapping[str, str], package_root,
-                           baseline_spec: ls.LeadSpec, population: Sequence[str], project_root=None) -> Reference:
+def reference_from_package(*, frozen_events: Mapping[str, Any], package_root, baseline_spec: ls.LeadSpec,
+                           population: Sequence[str], project_root=None) -> Reference:
     """Reference observations read from the package exactly as the event freeze
     did; each basin must reproduce its frozen fingerprint, gaps and floods."""
     if baseline_spec.lead_hours != BASELINE_LEAD or baseline_spec.cycle != int(frozen_events["cycle"]):
@@ -169,12 +166,11 @@ def reference_from_package(*, frozen_events: Mapping[str, Any], huc02: Mapping[s
         ok = np.isfinite(values)
         idx = es.grid_index(dates[ok], grid_first=ref.grid_first, n_hours=ref.n_hours, lead_hours=BASELINE_LEAD)
         known = es.place_on_grid(idx, runoff_mm_per_h_to_discharge_m3s(values[ok], f["area_km2"]), ref.n_hours)
-        ref.basins[b] = _reference_basin(f, grid, known, huc02[b])
+        ref.basins[b] = _reference_basin(f, grid, known)
     return ref
 
 
-def reference_from_series(series: Mapping[str, tuple], *, frozen_events: Mapping[str, Any],
-                          huc02: Mapping[str, str]) -> Reference:
+def reference_from_series(series: Mapping[str, tuple], *, frozen_events: Mapping[str, Any]) -> Reference:
     """Reference taken from a 6 h result file instead of the package, for dry runs
     where the package is not at hand. Its observations carry the result file's
     rounding, so no reported number may come from it (``source`` says so)."""
@@ -185,7 +181,7 @@ def reference_from_series(series: Mapping[str, tuple], *, frozen_events: Mapping
         _area, dates, obs, _sim = series[b]
         idx = es.grid_index(dates, grid_first=ref.grid_first, n_hours=ref.n_hours, lead_hours=BASELINE_LEAD)
         grid = es.place_on_grid(idx, obs, ref.n_hours)
-        ref.basins[b] = _reference_basin(f, grid, grid, huc02[b])
+        ref.basins[b] = _reference_basin(f, grid, grid)
     return ref
 
 
@@ -246,10 +242,6 @@ def check_baseline(series: Mapping[str, tuple], ref: Reference, saved_evaluation
 
 
 # ---------------------------------------------------------------------------- one cycle
-
-def _storm(cycle: int, huc: str, hour: int) -> str:
-    return f"{cycle}-{huc}-{int(hour) // STORM_BLOCK_H:02d}"
-
 
 def compare_cycle(series: Mapping[tuple[int, str], Mapping[str, tuple]], ref: Reference) -> dict[str, Any]:
     """Score all leads of one cycle on shared hours and one flood list.
@@ -339,8 +331,7 @@ def compare_cycle(series: Mapping[tuple[int, str], Mapping[str, tuple]], ref: Re
                     if model != PERSISTENCE and any((i in paired[tau]) == (i in m[tau]["miss"]) for tau in TOLERANCES):
                         raise LeadComparisonError(f"basin {b}: flood {i} is neither one hit nor one miss at {lead} h")
                     row = {"cycle": cyc, "line": line, "basin": b, "flood": i, "start_h": o[0], "end_h": o[1],
-                           "peak_h": o[2], "peak_m3s": o[3], "storm": _storm(cyc, r["huc"], o[0]), "model": model,
-                           "lead": lead, "start_error_h": None, "warning_h": None, "peak_time_error_h": None,
+                           "peak_h": o[2], "peak_m3s": o[3], "model": model, "lead": lead, "start_error_h": None, "warning_h": None, "peak_time_error_h": None,
                            "peak_size_error": None, "saved_pair_3h": 0, "saved_pair_1h": 0}
                     for tau in TOLERANCES:
                         row[f"hit_{tau}h"] = int(i in paired[tau])
@@ -355,10 +346,9 @@ def compare_cycle(series: Mapping[tuple[int, str], Mapping[str, tuple]], ref: Re
                 for j in sorted(set().union(*(v["false"] for v in m.values()))):
                     h = sim_ev[j][0]
                     alarms.append({"cycle": cyc, "line": line, "basin": b, "model": model, "lead": lead, "start_h": h,
-                                   "storm": _storm(cyc, r["huc"], h),
                                    **{f"false_{tau}h": int(j in m[tau]["false"]) for tau in TOLERANCES}})
     meta = {"cycle": cyc, "water_year": ref.water_year, "leads": leads, "reference": ref.source,
-            "basins": sorted(want), "own_hours": own_hours, "shared_hours": shared_total,
+            "basins": sorted(want), "population": list(ref.population), "own_hours": own_hours, "shared_hours": shared_total,
             "basins_without_shared_hours": no_shared, "max_relative_area_difference": max_area_diff,
             "persistence_hours_without_value": persistence_missing, "flood_counts": counts,
             "floods_dropped_everywhere": dropped}
@@ -368,7 +358,7 @@ def compare_cycle(series: Mapping[tuple[int, str], Mapping[str, tuple]], ref: Re
 # ---------------------------------------------------------------------------- tables on disk
 
 _TABLES = (("floods", FLOOD_FIELDS), ("alarms", ALARM_FIELDS), ("nse", NSE_FIELDS))
-_TEXT = {"line", "basin", "storm", "model"}
+_TEXT = {"line", "basin", "model"}
 _FLOAT = {"peak_m3s", "peak_size_error", "nse"}
 
 
@@ -440,21 +430,13 @@ def _interval(x: np.ndarray) -> Optional[list[float]]:
     return [float(v) for v in np.percentile(x, wa.BOOT_PERCENTILES)] if x.size else None
 
 
-def _wider(by_unit: Mapping[str, Optional[list[float]]]) -> dict[str, Any]:
-    ok = {k: v for k, v in by_unit.items() if v is not None}
-    if not ok:
-        return {"interval": None, "resampled": None, **by_unit}
-    k = max(ok, key=lambda u: ok[u][1] - ok[u][0])
-    return {"interval": ok[k], "resampled": k, **by_unit}
-
-
-def _counts_by_unit(floods, alarms, unit: str, index: Mapping[str, int]) -> dict[str, np.ndarray]:
-    """Per resampling unit: hits, misses, false alarms per tolerance, floods warned in time, and those of
+def _counts_by_basin(floods, alarms, index: Mapping[str, int]) -> dict[str, np.ndarray]:
+    """Per basin: hits, misses, false alarms per tolerance, floods warned in time, and those of
     them whose alarm starts more than ``EARLY_LIMIT_H`` before the observed crossing."""
     out = {f"{x}{tau}": np.zeros(len(index)) for x in "HMF" for tau in TOLERANCES}
     out["T"], out["E"] = np.zeros(len(index)), np.zeros(len(index))
     for r in floods:
-        k = index[r[unit]]
+        k = index[r["basin"]]
         for tau in TOLERANCES:
             out[f"{'H' if r[f'hit_{tau}h'] else 'M'}{tau}"][k] += 1
         in_time = r["warning_h"] is not None and r["warning_h"] >= 1
@@ -462,7 +444,7 @@ def _counts_by_unit(floods, alarms, unit: str, index: Mapping[str, int]) -> dict
         out["E"][k] += int(in_time and r["start_error_h"] < -EARLY_LIMIT_H)
     for r in alarms:
         for tau in TOLERANCES:
-            out[f"F{tau}"][index[r[unit]]] += r[f"false_{tau}h"]
+            out[f"F{tau}"][index[r["basin"]]] += r[f"false_{tau}h"]
     return out
 
 
@@ -480,15 +462,19 @@ def _statistics(c: Mapping[str, Any]) -> dict[str, Any]:
 def summarise(cycles: Sequence[Mapping[str, Any]], *, n_boot: int = wa.N_BOOT,
               seed: int = wa.BOOTSTRAP_SEED) -> dict[str, Any]:
     """All reported numbers, pooled over the given cycles' tables. Intervals
-    resample basins, and storms, with the same draws at every lead (so lead
-    differences are paired); the wider of the two is the one to quote."""
+    resample basins as the 6 h scores do: all basins of the population, with
+    replacement, a drawn basin bringing all its floods and cycles; the draws are
+    the same at every lead, so lead differences are paired."""
     metas = [c["meta"] for c in cycles]
     if len({m["cycle"] for m in metas}) != len(metas) or len({tuple(m["leads"]) for m in metas}) != 1:
         raise LeadComparisonError("cycles must be distinct and hold the same leads")
     leads = list(metas[0]["leads"])
     basins = sorted(set().union(*(m["basins"] for m in metas)))
-    b_index = {b: i for i, b in enumerate(basins)}
-    b_draws = es.bootstrap_weights(len(basins), seed=seed, n_boot=n_boot)
+    population = sorted(set().union(*(m["population"] for m in metas)))
+    if not set(basins) <= set(population):
+        raise LeadComparisonError("a compared basin is not in the population that is resampled")
+    index = {b: i for i, b in enumerate(population)}
+    draws = es.bootstrap_weights(len(population), seed=seed, n_boot=n_boot)
     group: dict[tuple, dict[str, list]] = {}
     for c in cycles:
         for name in ("floods", "alarms"):
@@ -496,23 +482,16 @@ def summarise(cycles: Sequence[Mapping[str, Any]], *, n_boot: int = wa.N_BOOT,
                 group.setdefault((r["line"], r["model"], r["lead"]), {"floods": [], "alarms": []})[name].append(r)
     lines: dict[str, Any] = {}
     for line in LINES:
-        rows = [r for (l, _m, _k), g in group.items() if l == line for r in (*g["floods"], *g["alarms"])]
         per_cycle = {m["cycle"]: m["flood_counts"][line]["compared"] for m in metas}
         small = min(per_cycle.values()) < SMALL_CELL
-        s_index = {s: i for i, s in enumerate(sorted({r["storm"] for r in rows}))}
-        units = {"basins": ("basin", b_index, b_draws)}
-        if s_index:
-            units["storms"] = ("storm", s_index, es.bootstrap_weights(len(s_index), seed=seed, n_boot=n_boot))
         res: dict[str, Any] = {}
         for model in MODELS:
             boots, points = {}, {}
             for lead in leads:
                 g = group.get((line, model, lead), {"floods": [], "alarms": []})
-                boots[lead] = {}
-                for u, (key, index, w) in units.items():
-                    c = _counts_by_unit(g["floods"], g["alarms"], key, index)
-                    boots[lead][u] = _statistics({k: w @ v for k, v in c.items()})
-                    total = {k: float(v.sum()) for k, v in c.items()}
+                c = _counts_by_basin(g["floods"], g["alarms"], index)
+                boots[lead] = _statistics({k: draws @ v for k, v in c.items()})
+                total = {k: float(v.sum()) for k, v in c.items()}
                 points[lead] = {k: float(v) for k, v in _statistics(total).items()}
                 hit = [r for r in g["floods"] if r["hit_6h"]]
                 few = es.timing_counts_only_reason(  # medians need 30 caught floods, in every cycle
@@ -545,25 +524,25 @@ def summarise(cycles: Sequence[Mapping[str, Any]], *, n_boot: int = wa.N_BOOT,
                     e["scores"] = None  # counts only
                     continue
                 e["scores"] = {k: {"value": points[lead][k] if math.isfinite(points[lead][k]) else None,
-                                   **_wider({u: _interval(boots[lead][u][k]) for u in units})} for k in points[lead]}
+                                   "interval": _interval(boots[lead][k])} for k in points[lead]}
                 if lead != BASELINE_LEAD:
                     d = {k: points[lead][k] - points[BASELINE_LEAD][k] for k in points[lead]}
                     e["difference_from_6h"] = {
                         k: {"value": d[k] if math.isfinite(d[k]) else None,
-                            **_wider({u: _interval(boots[lead][u][k] - boots[BASELINE_LEAD][u][k]) for u in units})}
+                            "interval": _interval(boots[lead][k] - boots[BASELINE_LEAD][k])}
                         for k in d}
-        lines[line] = {"floods_per_cycle": per_cycle, "counts_only": small, "n_storms": len(s_index), "models": res}
+        lines[line] = {"floods_per_cycle": per_cycle, "counts_only": small, "models": res}
     return {"schema": SCHEMA, "part": "summary",
             "note": NO_CONCLUSION.format(n="one" if len(metas) == 1 else len(metas), s="" if len(metas) == 1 else "s"),
             "cycles": [m["cycle"] for m in metas], "water_years": [m["water_year"] for m in metas], "leads": leads,
             "early_limit_h": EARLY_LIMIT_H,
             "reference": sorted({m["reference"] for m in metas}), "n_basins": len(basins),
             "resampling": {"n": n_boot, "seed": seed, "percentiles": list(wa.BOOT_PERCENTILES),
-                           "storm": "one HUC02 region in one fixed 7-day block of the water year"},
-            "flood_levels": lines, "median_nse": _nse_summary(cycles, leads, b_index, b_draws)}
+                           "unit": "basins", "n_population": len(population)},
+            "flood_levels": lines, "median_nse": _nse_summary(cycles, leads, index, draws)}
 
 
-def _nse_summary(cycles, leads, b_index, draws) -> dict[str, Any]:
+def _nse_summary(cycles, leads, index, draws) -> dict[str, Any]:
     """Median NSE over basin-years defined at every lead and model; basins resampled."""
     keys = [(m, l) for m in MODELS for l in leads]
     table: dict[tuple, dict[tuple, float]] = {}
@@ -575,7 +554,7 @@ def _nse_summary(cycles, leads, b_index, draws) -> dict[str, Any]:
     if not use:
         return out
     x = np.array([[table[u][k] for k in keys] for u in use])
-    own = np.array([b_index[b] for _c, b in use])
+    own = np.array([index[b] for _c, b in use])
     boots = np.full((len(draws), len(keys)), np.nan)
     for i, w in enumerate(draws):
         rep = np.repeat(np.arange(len(use)), w[own])
@@ -610,8 +589,9 @@ def table_markdown(summary: Mapping[str, Any]) -> str:
     wys = ", ".join(str(w) for w in summary["water_years"])
     out = ["# Lead times side by side", "", f"**{summary['note']}**", "",
            f"Test water year {wys}; {summary['n_basins']:,} basins; the same hours and the same floods at every lead. "
-           "Brackets: 95 % range from resampling basins or storms, whichever is wider. "
            f"Observations: {', '.join(summary['reference'])}.",
+           "Brackets: 95 % range from resampling basins. The ranges treat basins as independent; one weather event can "
+           "flood many basins, so the real uncertainty is probably somewhat larger.",
            f"With fewer than {SMALL_CELL} floods, or {SMALL_CELL} caught floods, only counts are given.",
            "In time: the alarm comes at least 1 h before the observed crossing. Early: the predicted crossing is "
            f"more than {EARLY_LIMIT_H} h before the observed one; the limit is the same at every lead.", ""]

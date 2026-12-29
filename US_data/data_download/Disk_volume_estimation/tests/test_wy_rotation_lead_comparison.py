@@ -91,8 +91,7 @@ def events(frozen):
 @pytest.fixture(scope="module")
 def ref(world, frozen, events):
     return lc.reference_from_package(
-        frozen_events=events, huc02=lc.read_huc02(frozen["dir"] / es.FROZEN_THRESHOLDS_CSV),
-        package_root=world["data_dir"], baseline_spec=ls.lead_spec(world["contract"], cycle=CYCLE),
+        frozen_events=events, package_root=world["data_dir"], baseline_spec=ls.lead_spec(world["contract"], cycle=CYCLE),
         population=ES.POP, project_root=world["root"])
 
 
@@ -202,8 +201,7 @@ def test_the_6h_check_notices_one_changed_basin(world, scored, series, ref):
 
 
 def test_the_reference_refuses_another_contract_or_a_basin_outside_the_population(world, frozen, events, tmp_path):
-    huc = lc.read_huc02(frozen["dir"] / es.FROZEN_THRESHOLDS_CSV)
-    kw = dict(frozen_events=events, huc02=huc, package_root=world["data_dir"], project_root=world["root"])
+    kw = dict(frozen_events=events, package_root=world["data_dir"], project_root=world["root"])
     with pytest.raises(lc.LeadComparisonError, match="not in the development population"):
         lc.reference_from_package(baseline_spec=ls.lead_spec(world["contract"], cycle=3), population=ES.POP[:2], **kw)
     path = tmp_path / "c.json"
@@ -299,8 +297,8 @@ def test_the_alarm_of_a_flood_taken_out_is_not_a_false_alarm_at_a_tighter_tolera
            {(3, r): one(3, 1021, 1026) for r in ls.RULES}
     grid = obs.copy()
     grid[:6] = np.nan
-    ref = lc.Reference(cycle=3, water_year=2023, grid_first=issue0, n_hours=n, source="made up",
-                       basins={"b": {"area_km2": 1.0, "grid": grid, "known": obs.copy(), "huc": "01",
+    ref = lc.Reference(cycle=3, water_year=2023, grid_first=issue0, n_hours=n, source="made up", population=("b",),
+                       basins={"b": {"area_km2": 1.0, "grid": grid, "known": obs.copy(),
                                      "lines": {"q2": 10.0, "q5": None},
                                      "frozen": {"lines": {"q2": {"gap_touch": [False]}}}}})
     got = lc.compare_cycle(sims, ref)
@@ -431,16 +429,45 @@ def test_intervals_are_repeatable_and_paired_across_leads(tables):
     assert a["median_nse"]["models"]["flood"]["1"]["difference_from_6h"] == {"value": 0.0, "interval": [0.0, 0.0]}
 
 
-def test_the_basin_interval_equals_a_plain_loop(tables):
-    n = 60
-    got = lc.summarise([tables], n_boot=n)["flood_levels"]["q2"]["models"]["flood"]["12"]["scores"]["recall_3h"]["basins"]
-    rows = [r for r in tables["floods"] if (r["line"], r["model"], r["lead"]) == ("q2", "flood", 12)]
-    basins = sorted(ES.POP)
-    values = []
-    for w in es.bootstrap_weights(4, seed=lc.wa.BOOTSTRAP_SEED, n_boot=n):
-        h = sum(w[basins.index(r["basin"])] * r["hit_3h"] for r in rows)
-        values.append(h / sum(w[basins.index(r["basin"])] for r in rows))
-    np.testing.assert_allclose(got, np.percentile(values, lc.wa.BOOT_PERCENTILES))
+def test_the_intervals_resample_all_basins_of_the_population_as_the_6h_scores_do(tables, ref, events):
+    """Also a basin without a scored year takes part in the draw; the draws are the same at every lead."""
+    assert list(ref.population) == sorted(events["basins"]) == tables["meta"]["population"]
+    basins = sorted([*ES.POP, "00000001"])  # shifts every position
+    more, n = {**tables, "meta": {**tables["meta"], "population": basins}}, 60
+    got = lc.summarise([more], n_boot=n)
+    assert (got["n_basins"], got["resampling"]["n_population"], got["resampling"]["unit"]) == (4, 5, "basins")
+    rng, draws = np.random.default_rng(lc.wa.BOOTSTRAP_SEED), []
+    for _ in range(n):
+        draws.append([basins[i] for i in rng.integers(0, 5, 5)])
+
+    def recall(lead):
+        rows = [r for r in tables["floods"] if (r["line"], r["model"], r["lead"]) == ("q2", "flood", lead)]
+        return np.array([sum(d.count(r["basin"]) * r["hit_3h"] for r in rows) /
+                         sum(d.count(r["basin"]) for r in rows) for d in draws])
+    e = got["flood_levels"]["q2"]["models"]["flood"]["12"]
+    np.testing.assert_allclose(e["scores"]["recall_3h"]["interval"],
+                               np.percentile(recall(12), lc.wa.BOOT_PERCENTILES))
+    np.testing.assert_allclose(e["difference_from_6h"]["recall_3h"]["interval"],
+                               np.percentile(recall(12) - recall(6), lc.wa.BOOT_PERCENTILES))
+    assert set(e["scores"]["recall_3h"]) == set(e["difference_from_6h"]["recall_3h"]) == {"value", "interval"}
+    with pytest.raises(lc.LeadComparisonError, match="not in the population"):
+        lc.summarise([{**tables, "meta": {**tables["meta"], "population": ES.POP[:2]}}], n_boot=5)
+
+
+def test_the_draws_are_those_of_the_6h_scores(tables, monkeypatch):
+    """2,000 resamples with the seed of the earlier scoring, drawn once for all leads."""
+    seen, real = [], es.bootstrap_weights
+    monkeypatch.setattr(es, "bootstrap_weights", lambda n, **kw: seen.append(real(n, **kw)) or seen[-1])
+    got = lc.summarise([tables])
+    assert (got["resampling"]["seed"], got["resampling"]["n"]) == (20261115, 2000)
+    assert len(seen) == 1
+    np.testing.assert_array_equal(seen[0], real(len(ES.POP)))
+
+
+def test_the_table_says_that_the_ranges_treat_basins_as_independent(tables):
+    text = lc.table_markdown(lc.summarise([tables], n_boot=20))
+    assert "from resampling basins. The ranges treat basins as independent; one weather event can flood many " \
+           "basins, so the real uncertainty is probably somewhat larger." in text
 
 
 def test_few_floods_give_counts_only(tables):

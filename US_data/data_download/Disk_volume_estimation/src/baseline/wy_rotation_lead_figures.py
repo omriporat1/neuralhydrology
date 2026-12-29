@@ -70,7 +70,7 @@ def figure_caught(s: Mapping[str, Any], path, *, pick: str, line: str, stamp=Non
         _pct_axis(ax, 100)
     axes[1].legend(title="Matching tolerance", frameon=False, fontsize=9, loc="best")
     return _finish(fig, Path(path), f"{LEVEL[line]}: caught floods and right alarms",
-                   f"Bars: 95 % range from resampling basins or storms (the wider one). {PICK[pick].capitalize()}.\n"
+                   f"Bars: 95 % range from resampling basins. {PICK[pick].capitalize()}.\n"
                    f"{s['note']}", stamp)
 
 
