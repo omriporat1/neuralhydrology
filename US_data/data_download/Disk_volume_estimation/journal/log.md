@@ -3,12 +3,13 @@
 Format: date, 3-5 lines (did / output links / tomorrow). Written by `/eod`.
 
 ## 2026-12-29 (Tue)
+- Brief for the Dec 30 meeting with Efrat drafted by the scheduled run: [meetings/2026-12-30.md](meetings/2026-12-30.md).
 - **Why floods are caught, late or missed** (step 0 of the lead-time experiment, 6-hour forecasts, familiar basins, 2021-25): of 5,832 missed floods, late rain is a likely reason for 31 % and not a good explanation for 44 %; main numbers recomputed by a separate agent. `.scratch_local/flood_rain_groups_20261229/RESULT.md`. Omri: rain window 24 h with 48 h as a check; "in time" = at least 1 h of warning.
 - **Stage-1 page ready for Efrat** after Omri's comments (sample sizes, false-alarm curves, exact number of models, late-rain figure): https://claude.ai/artifact/PD62gykeYA7LA9F1STZ2FP; offline copy `.scratch_local/stage1_summary_20261227/index.html`. Omri accepted the measures proposed for every lead time.
-- **Lead-time pilot** (1, 3, 12 h): preparation session started; it stops before any push or Moriah job. University internet unstable. Groundwater classes: none reported.
+- **Lead-time pilot launched** (1, 3, 12 h; test year 2023; jobs 47728353, 47728740; commit 15a5785); all three running at 18:06. Scoring code written and reviewed (cf07a98, d67bb71, 8a7ea0b), not pushed. Omri approved scoring and then 12 further runs, both with conditions; uncertainty from resampling basins only, no storms; main number = share of floods with an alarm in time. University internet unstable. Groundwater classes: none reported.
 - **Decision log:** rain window, flood groups (both 12-29) and the lasting literature-review decisions (12-24) added with Omri's approval.
-- **Waiting:** Efrat's comments on the IGS abstract, then submission and its decision-log entry; for the pilot, the test year, review, push and launch.
-- Tomorrow (Wed 30): show Efrat the stage-1 page and the stage-2 plan, then submit the IGS abstract (deadline Thu 31). Scheduled: seminar 11:00-12:00, Efrat 13:30-14:30, webinar 16:00-18:00, busy 19:00-21:00; Thu 31 away 08:00-17:00, busy 18:30-21:30.
+- **Waiting:** Efrat's comments on the IGS abstract, then submission and its decision-log entry; three lead-time drafts for the decision log.
+- Tomorrow (Wed 30): new control session; read `.scratch_local/control_20261229/HANDOVER_20261230.md`; bring the Dec 30 brief up to date (it still says the pilot has not started); show Efrat the stage-1 page and the stage-2 plan; submit the IGS abstract (deadline Thu 31). Scheduled: seminar 11:00-12:00, Efrat 13:30-14:30, webinar 16:00-18:00, busy 19:00-21:00; Thu 31 away 08:00-17:00, busy 18:30-21:30.
 
 ## 2026-12-28 (Mon) (reconstructed)
 - **IGS abstract** written with Omri through v008 and sent by Omri to Efrat (`.scratch_local/igs_abstract_20261227/IGS_2027_abstract_for_Efrat.docx`).
