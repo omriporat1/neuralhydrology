@@ -171,9 +171,18 @@ def _arm(config: Mapping[str, Any]) -> tuple[str, float]:
     return f"magw-l{float(lam):g}", float(lam)
 
 
+def _pilot_lead(config: Mapping[str, Any]) -> Optional[int]:
+    """Lead (h) of a lead-pilot run; ``None`` for the 6 h runs, whose names stay as they were."""
+    match = re.search(r"lead(\d+)$", str((config.get("target_variables") or [""])[0]))
+    return None if match is None or int(match.group(1)) == 6 else int(match.group(1))
+
+
 def run_layout(*, cycle: int, config: Mapping[str, Any], is_canary: bool) -> dict[str, str]:
     """W&B name / group / job_type of a rotation run (design v2 layout)."""
     arm, _ = _arm(config)
+    lead = _pilot_lead(config)
+    if lead is not None:
+        arm = f"{arm}-lead{lead:02d}"
     if is_canary:
         return {"name": f"canary-c{cycle}-{arm}", "group": "canary", "job_type": "canary"}
     return {"name": f"c{cycle}-{arm}", "group": arm, "job_type": "train"}
@@ -204,6 +213,8 @@ def run_config(*, row: Mapping[str, Any], campaign_row: Mapping[str, Any], confi
     """The W&B config of a rotation run: identity, years, frozen hyperparameters and
     the Slurm ids of the job (``slurm``, from :func:`slurm_ids`)."""
     arm, lam = _arm(config)
+    lead = _pilot_lead(config)
+    contract = campaign_row.get("split_contract") or campaign["split_contract"]  # one per run in the lead pilot
     hyper = {k: config[k] for k in CONFIG_KEYS if k in config}
     out = {
         "flashnh_run_id": row["run_id"],
@@ -211,12 +222,13 @@ def run_config(*, row: Mapping[str, Any], campaign_row: Mapping[str, Any], confi
         "cycle": int(row["cycle"]),
         "arm": arm,
         "lambda": lam,
+        **({} if lead is None else {"lead_hours": lead}),
         "is_canary": bool(row.get("is_canary")),
         "train_wys": list(campaign_row.get("train_wys", [])),
         "checkpoint_wy": campaign_row.get("checkpoint_wy"),
         "assessment_wy": campaign_row.get("assessment_wy"),
-        "split_contract_id": campaign["split_contract"].get("contract_id"),
-        "split_contract_sha256": campaign["split_contract"].get("file_sha256"),
+        "split_contract_id": contract.get("contract_id"),
+        "split_contract_sha256": contract.get("file_sha256"),
         "config_sha256": row.get("config_sha256") or campaign_row.get("config_sha256"),
         "manifest_sha256": manifest_sha256,
         "hyperparameters": json.loads(json.dumps(hyper, default=str)),

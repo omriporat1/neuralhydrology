@@ -75,7 +75,7 @@ sys.path.insert(0, str(ROOT))
 
 from src.baseline import pilot_orchestration as po  # noqa: E402
 from src.baseline import wy_rotation_runs as rot  # noqa: E402
-from src.baseline.wy_rotation_split import load_split_contract, verify_basin_population  # noqa: E402
+from src.baseline.wy_rotation_lead_contracts import load_rotation_contract, verify_rotation_population  # noqa: E402
 
 _CANONICAL_MORIAH_PYTHON = "/sci/labs/efratmorin/omripo/Flash-NH/envs/flashnh-moriah/bin/python"
 RECEIPT_NAME = "wy_rotation_run_receipt.json"
@@ -619,8 +619,9 @@ def _run_locked(args, *, provenance, policy, checked, campaign, campaign_row, ep
                                      manifest_sha256=receipt["manifest_sha256"], provenance=provenance)
             receipt["wandb"] = tracker.receipt_record()
             _write_json(receipt_path, receipt)
-        contract = load_split_contract(campaign["split_contract"]["path"])
-        population = verify_basin_population(contract, ROOT)
+        # The lead pilot has one split contract per run (in its row); the other campaigns have one for all runs.
+        contract = load_rotation_contract((campaign_row.get("split_contract") or campaign["split_contract"])["path"])
+        population = verify_rotation_population(contract, ROOT)
 
         if resume is not None:  # checked before anything was written: one NH run dir, fully trained
             nh_run_dir = po.discover_nh_run_dir(config_dir, row["run_id"])
@@ -662,7 +663,8 @@ def _run_locked(args, *, provenance, policy, checked, campaign, campaign_row, ep
         _write_json(receipt_path, receipt)
         _track(tracker, "rotation_evaluation_records", lambda: tracker.log_evaluation_records(receipt["evaluation"]))
 
-        evidence = rot.verify_score_blind_run(nh_run_dir, cycle=row["cycle"], epochs=epochs, population=population)
+        evidence = rot.verify_score_blind_run(nh_run_dir, cycle=row["cycle"], epochs=epochs, population=population,
+                                              target=config["target_variables"][0])
         _write_json(config_dir / EVIDENCE_NAME, evidence)
         if not evidence["passed"]:
             raise rot.WyRotationRunsError(f"score-blind verification failed: {evidence['problems']}")

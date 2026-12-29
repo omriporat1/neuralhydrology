@@ -241,12 +241,13 @@ def _verified_sealing_and_population(cfg_dict: dict):
     """``(RotationSealing, population set)`` for a config declaring a split
     contract, ``(None, None)`` for one that declares none. Fail closed
     (:class:`FlashNHDatasetError`) as ``parse_rotation_sealing`` and
-    ``verify_basin_population`` do."""
+    ``verify_rotation_population`` do."""
     from src.baseline.nh_raw_space_evaluation import (
         HOLDOUT_TEST_POPULATION, OBSERVATION_CUTOFF_CONFIG_KEY, ROTATION_CYCLE_CONFIG_KEY, SEALED_OPENING_CONFIG_KEY,
         SPLIT_CONTRACT_CONFIG_KEY, RawSpaceEvaluationError, parse_rotation_sealing,
     )
-    from src.baseline.wy_rotation_split import WyRotationSplitError, verify_basin_population
+    from src.baseline.wy_rotation_lead_contracts import verify_rotation_population
+    from src.baseline.wy_rotation_split import WyRotationSplitError
 
     key = tuple(repr(cfg_dict.get(k)) for k in (SPLIT_CONTRACT_CONFIG_KEY, ROTATION_CYCLE_CONFIG_KEY,
                                                 OBSERVATION_CUTOFF_CONFIG_KEY, SEALED_OPENING_CONFIG_KEY))
@@ -286,7 +287,7 @@ def _verified_sealing_and_population(cfg_dict: dict):
         else:
             population_path = _PROJECT_ROOT / contract["basin_population"]["path"]
             population_stamp = _file_stamp(population_path)
-            population = frozenset(verify_basin_population(contract, _PROJECT_ROOT))
+            population = frozenset(verify_rotation_population(contract, _PROJECT_ROOT))
     except (WyRotationSplitError, OSError, KeyError, TypeError) as exc:
         raise FlashNHDatasetError(f"{where}: basin population refused: {exc}") from exc
     _SEALING_VERIFICATION_CACHE[key] = (sealing, population_path, (contract_stamp, population_stamp), population)

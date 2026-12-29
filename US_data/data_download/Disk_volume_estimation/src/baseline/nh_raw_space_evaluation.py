@@ -205,6 +205,10 @@ SPLIT_SEALING_RECEIPT_TEMPLATE = "flashnh_split_sealing_{period}.json"
 #: different contract that still verifies against itself.
 FROZEN_SPLIT_CONTRACT_CHECKSUMS = {
     "flashnh_wy_rotation_split_v001": "125b071b261fcc8a0bbb50254dc3babf9ad0eb2cb3b15e804910ff66d7422983",
+    # Lead-time pilot, one contract per lead (wy_rotation_lead_contracts); never valid for a one-time opening.
+    "flashnh_wy_rotation_split_lead01_v001": "e54ba6e550f93198743d8c8be5c73a3fb883872b7555801b621e617eee4f110a",
+    "flashnh_wy_rotation_split_lead03_v001": "e1db3fceaf9129b575dc1d71235c597a85cf309ac90b68b5e915e07d5db94a26",
+    "flashnh_wy_rotation_split_lead12_v001": "57dfba9930575e978eac564dbf3bb4b2470f2105ebdc218fb2590717dc4a6e1d",
 }
 #: Receipt fields that identify the sealing (the contract path is excluded:
 #: it legitimately differs between machines). ``sealed_opening`` is absent
@@ -427,9 +431,9 @@ def parse_rotation_sealing(config: Mapping, *, project_root=None) -> Optional[Ro
     verify as the frozen contract, or when the cycle is not an int in its
     table."""
     from .wy_rotation_split import (
-        NH_PERIODS, OBSERVATION_UPPER_BOUND, WyRotationSplitError, cycle_nh_dates, load_split_contract,
-        readable_observation_windows,
+        NH_PERIODS, OBSERVATION_UPPER_BOUND, WyRotationSplitError, cycle_nh_dates, readable_observation_windows,
     )
+    from .wy_rotation_lead_contracts import load_rotation_contract
     from .wy_rotation_split import _cycles_from_contract
 
     path_value = config.get(SPLIT_CONTRACT_CONFIG_KEY)
@@ -449,7 +453,7 @@ def parse_rotation_sealing(config: Mapping, *, project_root=None) -> Optional[Ro
     if not path.is_absolute():
         path = Path(project_root if project_root is not None else _PROJECT_ROOT) / path
     try:
-        contract = load_split_contract(path)
+        contract = load_rotation_contract(path)
     except WyRotationSplitError as exc:
         raise RawSpaceEvaluationError(f"split contract {path} refused: {exc}") from exc
     pinned = FROZEN_SPLIT_CONTRACT_CHECKSUMS.get(contract["contract_id"])
