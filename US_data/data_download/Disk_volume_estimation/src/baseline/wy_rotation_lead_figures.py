@@ -6,10 +6,10 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
-from .wy_rotation_lead_comparison import MISSED, PERSISTENCE, TOLERANCES
+from .wy_rotation_lead_comparison import EARLY_LIMIT_H, MISSED, PERSISTENCE, TOLERANCES
 
 INK, INK2, GRID, AXIS = "#191919", "#666666", "#e7e7e7", "#c2c2c2"
-BLUE, ORANGE, GRAY = "#257de0", "#f47230", "#c2c2c2"
+BLUE, LIGHT_BLUE, ORANGE, GRAY = "#257de0", "#a9cdf6", "#f47230", "#c2c2c2"
 TOL_COLOR = {6: "#1757ac", 3: "#338ced", 1: "#84b9f3"}
 LEVEL = {"q2": "2-year floods", "q5": "5-year floods"}
 PICK = {"flood": "model state chosen on floods", "nse": "model state chosen on NSE"}
@@ -75,30 +75,33 @@ def figure_caught(s: Mapping[str, Any], path, *, pick: str, line: str, stamp=Non
 
 
 def figure_fate(s: Mapping[str, Any], path, *, pick: str, line: str, stamp=None) -> Path:
-    """What happened to every observed flood: alarm before the crossing, alarm too late, missed."""
+    """What happened to every observed flood: alarm in time (split by how early), alarm too late, missed."""
     d, leads = s["flood_levels"][line], s["leads"]
     fig, ax = _plt().subplots(figsize=(7.4, 4.8))
-    parts = (("warned_in_time", "alarm before the crossing", BLUE, "white"),
+    parts = (("in_time_not_too_early", f"in time, at most {EARLY_LIMIT_H} h early", BLUE, "white"),
+             ("in_time_too_early", f"in time, but more than {EARLY_LIMIT_H} h early", LIGHT_BLUE, INK),
              ("alarm_not_in_time", "alarm too late", ORANGE, "white"), ("missed", "missed", GRAY, INK))
     for i, lead in enumerate(leads):
-        e, left = d["models"][pick][str(lead)], 0.0
+        e, left, side = d["models"][pick][str(lead)], 0.0, -9.0
         for key, name, color, ink in parts:
             v = 100 * e[key] / max(1, e["n_floods"])
             ax.bar(i, v, bottom=left, color=color, width=0.62, edgecolor="white", lw=1.5, label=name if i == 0 else None)
             if v >= 6.5:
                 ax.text(i, left + v / 2, f"{v:.0f} %", ha="center", va="center", color=ink, fontsize=10)
             elif v > 0:
-                ax.text(i + 0.34, left + v / 2, f"{v:.1f} %", ha="left", va="center", color=INK2, fontsize=8.5)
+                side = max(left + v / 2, side + 4.0)  # thin parts: labels beside the bar, kept apart
+                ax.text(i + 0.34, side, f"{v:.1f} %", ha="left", va="center", color=INK2, fontsize=8.5)
             left += v
     ax.set_xticks(range(len(leads)), [f"{x} h" for x in leads])
     ax.set_xlabel("Lead time")
     ax.set_ylabel("Share of all observed floods")
     _pct_axis(ax, 100)
-    ax.legend(frameon=False, ncols=3, loc="lower center", bbox_to_anchor=(0.5, 1.0), fontsize=9)
+    ax.legend(frameon=False, ncols=2, loc="lower center", bbox_to_anchor=(0.5, 1.0), fontsize=9)
     n = d["models"][pick][str(leads[0])]["n_floods"]
     return _finish(fig, Path(path), f"{LEVEL[line]}: was there an alarm in time?",
-                   f"The same {n:,} floods at every lead. Before the crossing: by at least 1 hour. "
-                   f"{PICK[pick].capitalize()}.\n{s['note']}", stamp)
+                   f"The same {n:,} floods at every lead. {PICK[pick].capitalize()}.\n"
+                   "In time: the alarm comes at least 1 hour before the crossing. Early: the predicted crossing is before the "
+                   f"observed one.\n{s['note']}", stamp)
 
 
 def figure_timing(s: Mapping[str, Any], path, *, pick: str, line: str, stamp=None) -> Path:

@@ -50,6 +50,7 @@ LINES = es.LINES
 PERSISTENCE = "persistence"
 MODELS = (*ls.RULES, PERSISTENCE)
 STORM_BLOCK_H = 168  # a storm = one large river region (HUC02) in one fixed 7-day block
+EARLY_LIMIT_H = 6  # an alarm "in time" is "too early" beyond this, at every lead; not the matching tolerance
 SMALL_CELL = 30  # fewer floods than this in any cycle: counts only (frozen 6 h rule)
 NO_CONCLUSION = ("Test of the procedure on {n} test year{s}. It gives no conclusion about lead time: "
                  "that needs all five rotations.")
@@ -448,14 +449,17 @@ def _wider(by_unit: Mapping[str, Optional[list[float]]]) -> dict[str, Any]:
 
 
 def _counts_by_unit(floods, alarms, unit: str, index: Mapping[str, int]) -> dict[str, np.ndarray]:
-    """Per resampling unit: hits, misses, false alarms per tolerance, and floods warned in time."""
+    """Per resampling unit: hits, misses, false alarms per tolerance, floods warned in time, and those of
+    them whose alarm starts more than ``EARLY_LIMIT_H`` before the observed crossing."""
     out = {f"{x}{tau}": np.zeros(len(index)) for x in "HMF" for tau in TOLERANCES}
-    out["T"] = np.zeros(len(index))
+    out["T"], out["E"] = np.zeros(len(index)), np.zeros(len(index))
     for r in floods:
         k = index[r[unit]]
         for tau in TOLERANCES:
             out[f"{'H' if r[f'hit_{tau}h'] else 'M'}{tau}"][k] += 1
-        out["T"][k] += int(r["warning_h"] is not None and r["warning_h"] >= 1)
+        in_time = r["warning_h"] is not None and r["warning_h"] >= 1
+        out["T"][k] += int(in_time)
+        out["E"][k] += int(in_time and r["start_error_h"] < -EARLY_LIMIT_H)
     for r in alarms:
         for tau in TOLERANCES:
             out[f"F{tau}"][index[r[unit]]] += r[f"false_{tau}h"]
@@ -468,6 +472,8 @@ def _statistics(c: Mapping[str, Any]) -> dict[str, Any]:
     n = np.asarray(c[f"H{MAIN_TAU}"], dtype=np.float64) + c[f"M{MAIN_TAU}"]
     with np.errstate(invalid="ignore", divide="ignore"):
         out["warned_in_time"] = c["T"] / n
+        out["in_time_too_early"] = c["E"] / n
+        out["in_time_not_too_early"] = (c["T"] - c["E"]) / n
     return out
 
 
@@ -519,6 +525,7 @@ def summarise(cycles: Sequence[Mapping[str, Any]], *, n_boot: int = wa.N_BOOT,
                     saved[f"{tau}h"] = {"hits": k, "missed": len(g["floods"]) - k, "false_alarms": f6 + h6 - k}
                 res.setdefault(model, {})[str(lead)] = {
                     "n_floods": len(g["floods"]), "warned_in_time": int(total["T"]),
+                    "in_time_too_early": int(total["E"]), "in_time_not_too_early": int(total["T"] - total["E"]),
                     "alarm_not_in_time": h6 - int(total["T"]), "missed": n_miss,
                     "counts": {f"{t}h": {"hits": int(total[f"H{t}"]), "missed": int(total[f"M{t}"]),
                                          "false_alarms": int(total[f"F{t}"])} for t in TOLERANCES},
@@ -549,6 +556,7 @@ def summarise(cycles: Sequence[Mapping[str, Any]], *, n_boot: int = wa.N_BOOT,
     return {"schema": SCHEMA, "part": "summary",
             "note": NO_CONCLUSION.format(n="one" if len(metas) == 1 else len(metas), s="" if len(metas) == 1 else "s"),
             "cycles": [m["cycle"] for m in metas], "water_years": [m["water_year"] for m in metas], "leads": leads,
+            "early_limit_h": EARLY_LIMIT_H,
             "reference": sorted({m["reference"] for m in metas}), "n_basins": len(basins),
             "resampling": {"n": n_boot, "seed": seed, "percentiles": list(wa.BOOT_PERCENTILES),
                            "storm": "one HUC02 region in one fixed 7-day block of the water year"},
@@ -604,13 +612,16 @@ def table_markdown(summary: Mapping[str, Any]) -> str:
            f"Test water year {wys}; {summary['n_basins']:,} basins; the same hours and the same floods at every lead. "
            "Brackets: 95 % range from resampling basins or storms, whichever is wider. "
            f"Observations: {', '.join(summary['reference'])}.",
-           f"With fewer than {SMALL_CELL} floods, or {SMALL_CELL} caught floods, only counts are given.", ""]
+           f"With fewer than {SMALL_CELL} floods, or {SMALL_CELL} caught floods, only counts are given.",
+           "In time: the alarm comes at least 1 h before the observed crossing. Early: the predicted crossing is "
+           f"more than {EARLY_LIMIT_H} h before the observed one; the limit is the same at every lead.", ""]
     for line, d in summary["flood_levels"].items():
         for model in MODELS:
             out += [f"## {_LEVELS[line]} - {_NAMES[model]}", "",
                     "| Lead | Floods | Caught (recall), 6 / 3 / 1 h tolerance | Alarms that were right (precision), "
-                    "6 / 3 / 1 h | Alarm before the crossing | Start error of caught floods, median (middle half) | "
-                    "Peak size error, median | Median NSE |", "|---|---|---|---|---|---|---|---|"]
+                    f"6 / 3 / 1 h | Alarm in time | Of these, more than {EARLY_LIMIT_H} h early | "
+                    f"In time and not more than {EARLY_LIMIT_H} h early | Start error of caught floods, median (middle half) | "
+                    "Peak size error, median | Median NSE |", "|" + "---|" * 10]
             for lead in summary["leads"]:
                 e = d["models"][model][str(lead)]
                 s = e["scores"]
@@ -627,6 +638,8 @@ def table_markdown(summary: Mapping[str, Any]) -> str:
                 out.append("| " + " | ".join([
                     f"{lead} h", f"{e['n_floods']:,}", three("recall"), three("precision"),
                     f"{e['warned_in_time']:,} floods" if s is None else _pct(s["warned_in_time"]),
+                    f"{e['in_time_too_early']:,} of {e['warned_in_time']:,}",
+                    f"{e['in_time_not_too_early']:,} floods" if s is None else _pct(s["in_time_not_too_early"]),
                     few if q is None else f"{q['p50']:+.0f} h ({q['p25']:+.0f} to {q['p75']:+.0f})",
                     few if z is None else f"{100 * z['p50']:+.0f} %", "-" if n is None else f"{n['value']:.2f}"]) + " |")
             out.append("")

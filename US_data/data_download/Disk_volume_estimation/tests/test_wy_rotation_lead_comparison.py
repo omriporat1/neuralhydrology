@@ -363,6 +363,56 @@ def test_the_summary_is_the_pooled_table(tables):
                     assert sum(x["n"] for x in d) == len(rows) and d[0]["bin"] == lc.MISSED
 
 
+def _with_start_errors(tables, errors):
+    """The first caught 2-year floods of the flood pick get these start errors, at every lead."""
+    out = json.loads(json.dumps(tables))
+    for lead in LEADS:
+        hit = [r for r in out["floods"] if (r["line"], r["model"], r["lead"]) == ("q2", "flood", lead) and r["hit_6h"]]
+        assert len(hit) > len(errors)
+        for r in hit:
+            r.update(start_error_h=lead, warning_h=0)  # no warning left
+        for r, x in zip(hit, errors):
+            r.update(start_error_h=x, warning_h=lead - x)
+    return out
+
+
+def test_too_early_means_more_than_6_h_before_the_crossing_at_every_lead(tables):
+    """6 h early is not too early, 7 h is; the limit does not move with the lead or the tolerance."""
+    got = lc.summarise([_with_start_errors(tables, [-6, -7, -30, 0, -1])], n_boot=20)
+    assert lc.EARLY_LIMIT_H == 6
+    for lead in LEADS:
+        e = got["flood_levels"]["q2"]["models"]["flood"][str(lead)]
+        assert (e["warned_in_time"], e["in_time_too_early"], e["in_time_not_too_early"]) == (5, 2, 3)
+        assert e["scores"]["in_time_not_too_early"]["value"] == pytest.approx(3 / e["n_floods"])
+        assert e["scores"]["in_time_too_early"]["value"] == pytest.approx(2 / e["n_floods"])
+        assert e["warned_in_time"] + e["alarm_not_in_time"] + e["missed"] == e["n_floods"]
+        row = [x for x in lc.table_markdown(got).splitlines() if x.startswith(f"| {lead} h")][0].split(" | ")
+        assert row[5] == "2 of 5" and row[6].startswith(f"{100 * 3 / e['n_floods']:.0f} %")
+
+
+def test_the_table_has_a_cell_under_every_heading(tables):
+    lines = [x for x in lc.table_markdown(lc.summarise([tables], n_boot=20)).splitlines() if x.startswith("|")]
+    assert len({x.count("|") for x in lines}) == 1
+    head = lines[0].split(" | ")
+    assert head[4:7] == ["Alarm in time", "Of these, more than 6 h early", "In time and not more than 6 h early"]
+
+
+def test_the_alarm_in_time_figure_splits_the_early_alarms(tables, monkeypatch):
+    from src.baseline import wy_rotation_lead_figures as lf
+    kept = {}
+    monkeypatch.setattr(lf, "_finish", lambda fig, *a: kept.setdefault("fig", fig))
+    got = lc.summarise([_with_start_errors(tables, [-6, -7, -30, 0, -1])], n_boot=20)
+    lf.figure_fate(got, "unused.png", pick="flood", line="q2")
+    bars = kept["fig"].axes[0].containers
+    n = got["flood_levels"]["q2"]["models"]["flood"]["1"]["n_floods"]
+    assert [b.get_label() for b in bars if b.get_label()[0] != "_"] == [
+        "in time, at most 6 h early", "in time, but more than 6 h early", "alarm too late", "missed"]
+    heights = [c.patches[0].get_height() for c in bars]
+    for i in range(len(LEADS)):
+        assert heights[4 * i:4 * i + 2] == pytest.approx([300 / n, 200 / n]) and sum(heights[4 * i:4 * i + 4]) == pytest.approx(100)
+    lf._plt().close(kept["fig"])
+
+
 def test_intervals_are_repeatable_and_paired_across_leads(tables):
     """Identical predictions at two leads must differ by exactly 0 in every resample."""
     twin = {**tables, "floods": [r for r in tables["floods"] if r["lead"] != 1],
