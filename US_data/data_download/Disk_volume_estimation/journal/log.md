@@ -2,6 +2,29 @@
 
 Format: date, 3-5 lines (did / output links / tomorrow). Written by `/eod`.
 
+## 2026-12-29 (Tue)
+- **Why floods are caught, late or missed** (step 0 of the lead-time experiment, 6-hour forecasts, familiar basins, 2021-25): of 5,832 missed floods, late rain is a likely reason for 31 % and not a good explanation for 44 %; main numbers recomputed by a separate agent. `.scratch_local/flood_rain_groups_20261229/RESULT.md`. Omri: rain window 24 h with 48 h as a check; "in time" = at least 1 h of warning.
+- **Stage-1 page ready for Efrat** after Omri's comments (sample sizes, false-alarm curves, exact number of models, late-rain figure): https://claude.ai/artifact/PD62gykeYA7LA9F1STZ2FP; offline copy `.scratch_local/stage1_summary_20261227/index.html`. Omri accepted the measures proposed for every lead time.
+- **Lead-time pilot** (1, 3, 12 h): preparation session started; it stops before any push or Moriah job. University internet unstable. Groundwater classes: none reported.
+- **Decision log:** rain window, flood groups (both 12-29) and the lasting literature-review decisions (12-24) added with Omri's approval.
+- **Waiting:** Efrat's comments on the IGS abstract, then submission and its decision-log entry; for the pilot, the test year, review, push and launch.
+- Tomorrow (Wed 30): show Efrat the stage-1 page and the stage-2 plan, then submit the IGS abstract (deadline Thu 31). Scheduled: seminar 11:00-12:00, Efrat 13:30-14:30, webinar 16:00-18:00, busy 19:00-21:00; Thu 31 away 08:00-17:00, busy 18:30-21:30.
+
+## 2026-12-28 (Mon) (reconstructed)
+- **IGS abstract** written with Omri through v008 and sent by Omri to Efrat (`.scratch_local/igs_abstract_20261227/IGS_2027_abstract_for_Efrat.docx`).
+- **Lead-time experiment approved** and added to the decision log (2026-12-28). First timing results: 2,292 of 8,124 floods detected (28 %), 1,706 (21 %) with at least 1 h of warning (`.scratch_local/control_20261228/tolerance/RESULT.md`).
+- **Stage-1 page:** message 2 reworded by Omri; timing shown as full distributions. **Lab talk v009:** flood count and detection rule corrected; the talk is now on Jan 13.
+
+## 2026-12-27 (Sun) (reconstructed)
+- **Decision log:** the stage-1 messages of 12-23 added with Omri's approval.
+- **First drafts:** IGS abstract (`.scratch_local/igs_abstract_20261227/`) and the stage-1 summary page (`.scratch_local/stage1_summary_20261227/`).
+- **Lab talk:** 65 comments from Omri worked into v007-v008 (`.scratch_local/lab_talk_litrev_20261220/v007_review/`); lead-time experiment outlined.
+
+## 2026-12-24 (Thu) (reconstructed; includes Dec 25-26)
+- 12-23 closed (7eca87a). IGS 2027 membership and conference registration went through (confirmation emails).
+- **Lab talk:** Omri agreed the slide order and gave the go to build; the four stage-2 versions confirmed, with the equal pair at 14 days. Away from 13:30 until Fri 18:00.
+- **Dec 25-26:** slides v002-v006 built and the claims checked against the papers (`.scratch_local/lab_talk_litrev_20261220/LITERATURE_CHECK_20261226.md`, `HANDOVER_20261226.md`).
+
 ## 2026-12-23 (Wed) (closed 2026-12-24)
 - **Stage-1 messages settled with Omri:** three approved (unseen basins; shared misses; agreement as trust, 2026 only), and "one basin in one year tells us little" kept as a working assumption. Draft: `.scratch_local/holdout_page_20261220/DECISION_LOG_DRAFT_holdout_page.md`.
 - **Where the false alarms are** (exploratory, parked): 12 of 250 unseen basins make about 70 % of them; groundwater-fed and snowy basins stand out. Figures in `.scratch_local/holdout_reading_20261220/remote_check_20261223/`. Three comparison habits adopted.

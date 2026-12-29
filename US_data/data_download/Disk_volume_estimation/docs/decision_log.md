@@ -2,6 +2,81 @@
 
 # Decision Log
 
+## 2026-12-29 — Why floods are detected in time, late or missed: group definitions and first evidence (step 0 of the lead-time experiment)
+
+Source: `.scratch_local/flood_rain_groups_20261229/RESULT.md`. Existing 6-hour forecasts, 2,307 development basins, WY2021-25, 2-year floods. No model, split, target or scoring rule changes. Added with Omri's approval, 2026-12-29.
+
+**Decided (Omri).** "In time" means at least 1 hour of warning; kept after seeing the result. This gives 1,706 floods in time, 586 late and 5,832 missed. The rain window is in the entry below.
+
+**Working definitions (Claude's suggestion, accepted by Omri for this comparison).**
+- Groups are compared within the five frozen basin-area classes and within flood-size classes split at 1.2, 1.5 and 2 times the 2-year level.
+- Floods with less than 5 mm in the window are a separate group. Windows with a rain gap or starting before the water year are left out and counted.
+- A missed flood that stayed above the level for 7 or more unbroken hours counts as "late rain is not a good explanation". A shorter one with at least half of its rain in the last 6 hours counts as "late rain is a likely reason".
+
+**First evidence, not a decision.** Of the missed floods, 31 % fall in "likely reason" and 44 % in "not a good explanation". This split of the short floods was chosen after the first results. Main numbers recomputed independently on 2026-12-29. It does not prove the cause; the pilot tests that. Correction to the 2026-12-28 timing note: rank correlation 0.48, not 0.47.
+
+**Strongest argument against.** The 7-hour rule is not strict, because rain after the start can keep the flow high. Counting only long floods with little rain in the next 6 hours, "not a good explanation" falls from 44 % to 28 % of the missed floods.
+
+## 2026-12-29 — Event-rain window for comparing floods detected in time, late and missed: 24 hours, with 48 hours as a check
+
+Source: `.scratch_local/control_20261229/DECISION_LOG_DRAFT_event_rain_window.md`. Added with Omri's approval, 2026-12-29.
+
+**Decision (Omri, 2026-12-29).** The rain of a flood is the basin-average rain in the 24 hours up to the hour the observed flow first exceeded the 2-year level. The same comparison is repeated with 48 hours as a check. Fixed before any rain result was read.
+
+**Why.** Step 0 of the lead-time experiment (entry of 2026-12-28) requires the window to be fixed first. The measure is the share of this rain that fell in the last 6 hours, which the 6-hour forecast could not know.
+
+**Strongest argument against.** 24 hours may cut off part of the rain in larger, slower basins. The 48-hour check should show whether that matters.
+
+## 2026-12-28 — Lead-time experiment: scoring rule, order of steps, and lead time 0 for simulation only
+
+Source: `.scratch_local/lab_talk_litrev_20261220/LEAD_TIME_EXPERIMENT_OUTLINE_20261227.md`. Added with Omri's approval, 2026-12-28. Nothing has been launched.
+
+**Question.** Are floods missed because the rain had not fallen yet when the forecast was made, or because the model did not turn known rain into a flood?
+
+**Decisions (Omri).**
+1. Step 0 first, without training: score the existing 6-hour predictions of WY2021-25 at 1, 3 and 6 hours, compute the warning time, and compare floods detected in time, detected late and missed (rain in the last 6 hours before the crossing, and duration above the flood level). The event-rain window is fixed before any result is read.
+2. Pilot after step 0: lead times 1, 3 and 12 hours in one rotation, 3 runs, about 14 GPU-hours. It tests the procedure and gives no conclusion. The other four rotations (12 runs, about 56 GPU-hours) and any further lead time need a new go-ahead.
+3. Lead time 0 is allowed as a target for simulation only, never as a forecast. It needs a change of the target check in `src/baseline/nh_config_generation.py`.
+4. Scoring at every lead time: precision and recall at the same tolerances (1, 3 and 6 hours), and the share of floods with an alarm before the observed crossing.
+
+**Kept fixed.** The frozen 6-hour configuration (120 h input, 12 epochs), no hyperparameter search, standard NSE loss. The flood pick is the main result and the NSE pick stands beside it, each chosen per lead time on the checkpoint year. One model per lead time. The same basins, floods and hours for all lead times.
+
+**Not used.** WY2026 and the held-out basins: opened once per stage and never used to pick a model (2026-12-06). Omri: after the full results over 2021-2025, another opening of both sets might be approved. That is a separate, later decision.
+
+**Strongest arguments against.** The configuration was chosen at 6 hours, so other lead times may look slightly worse for that reason only. Stage 2 may change the model, and the curve would then have to be repeated.
+
+## 2026-12-24 — Literature review for the lab talk: the decisions that outlast the talk — record only (added 2026-12-29)
+
+Source: `.scratch_local/lab_talk_litrev_20261220/DECISION_LOG_DRAFT_lab_talk.md` (discussions of 2026-12-21, 12-22 and 12-24). Slide order and wording stay there. The talk is on 2027-01-13. Added with Omri's approval, 2026-12-29.
+
+**Decided (Omri).**
+- **The review is the first pass at the introduction of the first manuscript** (stages 1 and 2). The exact framing of the gap waits for results.
+- **Comparison rule.** Each machine-learning study we cite is tagged by whether it takes observed streamflow as input. We compare skill only with models that do not, because a model that needs observed flow cannot serve ungauged basins.
+- **The four stage-2 versions of 2026-12-09 are confirmed as described there**, including the pair with the same 14-day look-back.
+
+**Open question, not a change of plan.** The talk asks whether basin-average rain limits the skill. Richer rain inputs stay parked (decision 3 of 2026-12-16) until the plan review.
+
+**Strongest argument against recording this now.** The meeting with Efrat on 2026-12-30 may change the stage-2 plan. If so, that gets its own entry.
+
+## 2026-12-23 — Stage-1 messages: three approved, one kept as a working assumption; false-alarm finding parked — record only (added 2026-12-27)
+
+Source: `.scratch_local/holdout_page_20261220/DECISION_LOG_DRAFT_holdout_page.md`, from "Verdicts on the candidate stage-1 messages" on (added with Omri's approval, 2026-12-27: "Add them"). Basis for the Dec 30 stage-1 summary and the IGS abstract. No new model runs; development and held-out tables already produced.
+
+**Messages, in this order (Omri, 2026-12-23).**
+1. "In basins the models never saw, they catch floods about as often as in familiar basins. Alarms are less reliable overall, mostly because of a small number of basins with many false alarms."
+2. "The five models tend to catch the same floods, and largely miss the same ones: about half of the 2026 floods were missed by all five." (Wording changed on 2026-12-28, Omri's own; the numbers are unchanged. It first read "mostly catch and miss the same floods".)
+3. "In 2026, agreement between the five models showed how far to trust an alarm: the more models agreed, the more often the flood was real." WY2026 only; no vote level picked. To be stated with message 2: no vote recovers a flood that all five models missed.
+
+**Working assumption, not a message (Omri).** "A single basin in a single year tells us little; we trust patterns that repeat across years and many basins." It guides how results are considered, presented and interpreted.
+
+**Comparison habits adopted (Omri).** (1) Compare later stages with stage 1 on the same basins and years, in all five years, and report in how many the improvement repeats. (2) Calculate uncertainty by resampling basins and storms, not single floods or hours. (3) Say plainly what the data cannot answer, especially about rare floods. Idea for January, not scheduled: estimate the smallest improvement the design can detect, before stage 2.
+
+**Exploratory and PARKED (Omri), not a tested conclusion.** Comparisons were chosen after seeing the results; details, limits and corrections are in the source draft. 2-year floods, pooled over the five models:
+- The top 12 of 250 unseen basins hold 68 % (own years) and 75 % (WY2026) of the unseen false alarms.
+- False alarms fall as a basin's 2-year flood per km², relative to its 10 most similar development basins, rises (rank correlation −0.40 development, −0.63 unseen). The ratio uses the basin's own flow, so it diagnoses and cannot flag an ungauged basin.
+- Strongly groundwater-fed and snowy basins stand out; the number of dams does not.
+- The IGS abstract is to leave room for adding this to the poster.
+
 ## 2026-12-21 — Held-out reading rebuild v002: frozen per-cycle 30-flood rule, side notes A/B, new gallery rules, hourly ensemble and alarm vote — record only
 
 Source: `.scratch_local/holdout_reading_20261220/DECISION_LOG_DRAFT_rebuild.md` and `REBUILD_NOTES.md` (added with Omri's approval, 2026-12-21). Results in `.scratch_local/holdout_reading_20261220/results_v002/` (71 files + sha256 manifest, verified locally against Moriah). Held-out per-basin data stayed on Moriah (option b).
