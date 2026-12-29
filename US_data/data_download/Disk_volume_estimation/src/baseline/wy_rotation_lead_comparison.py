@@ -573,7 +573,13 @@ def _nse_summary(cycles, leads, index, draws) -> dict[str, Any]:
 
 # ---------------------------------------------------------------------------- short table
 
-_NAMES = {"flood": "Flood pick (main result)", "nse": "NSE pick", PERSISTENCE: "Persistence (reference only)"}
+_NAMES = {"flood": "Flood pick (main result)", "nse": "NSE pick"}
+REFERENCE_LABEL = "Copy of the last measured flow: needs a gauge, not available in ungauged basins"
+REFERENCE_NOTE = ("This is a reference, not a competitor of the models. It repeats the flow measured at the gauge when the "
+                  "forecast is issued (persistence). The only changing inputs of our models are hourly rain and "
+                  "temperature, never measured flow; the rest are fixed basin descriptors. (A few of these, such as "
+                  "base-flow index and mean yearly runoff, are long-term values that rest partly on gauge records.) "
+                  "The number of floods can be slightly lower here, because the copy needs a measured value.")
 _LEVELS = {"q2": "2-year floods", "q5": "5-year floods"}
 
 
@@ -584,43 +590,56 @@ def _pct(e) -> str:
     return f"{100 * e['value']:.0f} %{iv}"
 
 
+def _table(summary: Mapping[str, Any], d: Mapping[str, Any], model: str) -> list[str]:
+    """One row per lead. The alarm in time is the main number (Omri, 2026-12-29), so it comes first."""
+    out = [f"| Lead | Floods | Alarm in time | Of these, more than {EARLY_LIMIT_H} h early | "
+           f"In time and not more than {EARLY_LIMIT_H} h early | Caught (recall), 6 / 3 / 1 h tolerance | "
+           "Alarms that were right (precision), 6 / 3 / 1 h | Start error of caught floods, median (middle half) | "
+           "Peak size error, median | Median NSE |", "|" + "---|" * 10]
+    for lead in summary["leads"]:
+        e = d["models"][model][str(lead)]
+        s = e["scores"]
+        q, z = e["detected_floods_only"]["start_error_h"], e["detected_floods_only"]["peak_size_error"]
+        n = summary["median_nse"]["models"].get(model, {}).get(str(lead))
+
+        def three(k):
+            if s is not None:
+                return " / ".join(_pct(s[f"{k}_{t}h"]) for t in TOLERANCES)
+            c = [e["counts"][f"{t}h"] for t in TOLERANCES]
+            return " / ".join(str(x["hits"]) if k == "recall" else f"{x['hits']} of {x['hits'] + x['false_alarms']}"
+                              for x in c)
+        few = f"only {e['counts'][f'{MAIN_TAU}h']['hits']} caught"
+        out.append("| " + " | ".join([
+            f"{lead} h", f"{e['n_floods']:,}",
+            f"{e['warned_in_time']:,} floods" if s is None else _pct(s["warned_in_time"]),
+            f"{e['in_time_too_early']:,} of {e['warned_in_time']:,}",
+            f"{e['in_time_not_too_early']:,} floods" if s is None else _pct(s["in_time_not_too_early"]),
+            three("recall"), three("precision"),
+            few if q is None else f"{q['p50']:+.0f} h ({q['p25']:+.0f} to {q['p75']:+.0f})",
+            few if z is None else f"{100 * z['p50']:+.0f} %", "-" if n is None else f"{n['value']:.2f}"]) + " |")
+    return [*out, ""]
+
+
 def table_markdown(summary: Mapping[str, Any]) -> str:
-    """One short table per flood level and model, one row per lead."""
+    """One short table per flood level and model; persistence stands apart, after all model tables."""
     wys = ", ".join(str(w) for w in summary["water_years"])
     out = ["# Lead times side by side", "", f"**{summary['note']}**", "",
+           "The main number is the share of floods with an alarm in time.", "",
            f"Test water year {wys}; {summary['n_basins']:,} basins; the same hours and the same floods at every lead. "
            f"Observations: {', '.join(summary['reference'])}.",
+           "In time: the alarm comes at least 1 h before the observed crossing. Early: the predicted crossing is "
+           f"more than {EARLY_LIMIT_H} h before the observed one; the limit is the same at every lead.",
+           "Caught: the flood is paired with an alarm. That alarm can also come after the crossing, so caught does not "
+           "mean warned.",
            "Brackets: 95 % range from resampling basins. The ranges treat basins as independent; one weather event can "
            "flood many basins, so the real uncertainty is probably somewhat larger.",
-           f"With fewer than {SMALL_CELL} floods, or {SMALL_CELL} caught floods, only counts are given.",
-           "In time: the alarm comes at least 1 h before the observed crossing. Early: the predicted crossing is "
-           f"more than {EARLY_LIMIT_H} h before the observed one; the limit is the same at every lead.", ""]
+           f"With fewer than {SMALL_CELL} floods only counts are given; with fewer than {SMALL_CELL} caught floods no "
+           "medians of start error and peak size error.", ""]
     for line, d in summary["flood_levels"].items():
-        for model in MODELS:
-            out += [f"## {_LEVELS[line]} - {_NAMES[model]}", "",
-                    "| Lead | Floods | Caught (recall), 6 / 3 / 1 h tolerance | Alarms that were right (precision), "
-                    f"6 / 3 / 1 h | Alarm in time | Of these, more than {EARLY_LIMIT_H} h early | "
-                    f"In time and not more than {EARLY_LIMIT_H} h early | Start error of caught floods, median (middle half) | "
-                    "Peak size error, median | Median NSE |", "|" + "---|" * 10]
-            for lead in summary["leads"]:
-                e = d["models"][model][str(lead)]
-                s = e["scores"]
-                q, z = e["detected_floods_only"]["start_error_h"], e["detected_floods_only"]["peak_size_error"]
-                n = summary["median_nse"]["models"].get(model, {}).get(str(lead))
-
-                def three(k):
-                    if s is not None:
-                        return " / ".join(_pct(s[f"{k}_{t}h"]) for t in TOLERANCES)
-                    c = [e["counts"][f"{t}h"] for t in TOLERANCES]
-                    return " / ".join(str(x["hits"]) if k == "recall" else f"{x['hits']} of {x['hits'] + x['false_alarms']}"
-                                      for x in c)
-                few = f"only {e['counts'][f'{MAIN_TAU}h']['hits']} caught"
-                out.append("| " + " | ".join([
-                    f"{lead} h", f"{e['n_floods']:,}", three("recall"), three("precision"),
-                    f"{e['warned_in_time']:,} floods" if s is None else _pct(s["warned_in_time"]),
-                    f"{e['in_time_too_early']:,} of {e['warned_in_time']:,}",
-                    f"{e['in_time_not_too_early']:,} floods" if s is None else _pct(s["in_time_not_too_early"]),
-                    few if q is None else f"{q['p50']:+.0f} h ({q['p25']:+.0f} to {q['p75']:+.0f})",
-                    few if z is None else f"{100 * z['p50']:+.0f} %", "-" if n is None else f"{n['value']:.2f}"]) + " |")
-            out.append("")
+        for model in ls.RULES:
+            out += [f"## {_LEVELS[line]} - {_NAMES[model]}", "", *_table(summary, d, model)]
+    out += ["---", "", f"# {REFERENCE_LABEL}", "",
+            REFERENCE_NOTE, ""]
+    for line, d in summary["flood_levels"].items():
+        out += [f"## {_LEVELS[line]} - copy of the last measured flow", "", *_table(summary, d, PERSISTENCE)]
     return "\n".join(out)

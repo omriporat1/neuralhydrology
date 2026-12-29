@@ -1,18 +1,19 @@
 """Simple figures of the lead-time comparison, drawn only from the summary of
-``wy_rotation_lead_comparison``. One set per pick; the flood pick is the main one.
+``wy_rotation_lead_comparison``. One set per pick; the flood pick is the main one. The alarm in time comes first.
+Models only: persistence needs a gauge, so it stands apart, in the table.
 ``stamp`` prints a warning on every figure (used for synthetic data)."""
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
-from .wy_rotation_lead_comparison import EARLY_LIMIT_H, MISSED, PERSISTENCE, TOLERANCES
+from .wy_rotation_lead_comparison import EARLY_LIMIT_H, MISSED, TOLERANCES
 
 INK, INK2, GRID, AXIS = "#191919", "#666666", "#e7e7e7", "#c2c2c2"
 BLUE, LIGHT_BLUE, ORANGE, GRAY = "#257de0", "#a9cdf6", "#f47230", "#c2c2c2"
 TOL_COLOR = {6: "#1757ac", 3: "#338ced", 1: "#84b9f3"}
 LEVEL = {"q2": "2-year floods", "q5": "5-year floods"}
-PICK = {"flood": "model state chosen on floods", "nse": "model state chosen on NSE"}
+PICK = {"flood": "Model state chosen on floods", "nse": "Model state chosen on NSE"}
 
 
 def _plt():
@@ -70,12 +71,14 @@ def figure_caught(s: Mapping[str, Any], path, *, pick: str, line: str, stamp=Non
         _pct_axis(ax, 100)
     axes[1].legend(title="Matching tolerance", frameon=False, fontsize=9, loc="best")
     return _finish(fig, Path(path), f"{LEVEL[line]}: caught floods and right alarms",
-                   f"Bars: 95 % range from resampling basins. {PICK[pick].capitalize()}.\n"
+                   "Caught: paired with an alarm, which can also come after the crossing; caught does not mean warned.\n"
+                   f"Bars: 95 % range from resampling basins. {PICK[pick]}.\n"
                    f"{s['note']}", stamp)
 
 
 def figure_fate(s: Mapping[str, Any], path, *, pick: str, line: str, stamp=None) -> Path:
-    """What happened to every observed flood: alarm in time (split by how early), alarm too late, missed."""
+    """The main figure. What happened to every observed flood: alarm in time (split by how early), alarm too late,
+    missed. The whole share in time is written under each bar."""
     d, leads = s["flood_levels"][line], s["leads"]
     fig, ax = _plt().subplots(figsize=(7.4, 4.8))
     parts = (("in_time_not_too_early", f"in time, at most {EARLY_LIMIT_H} h early", BLUE, "white"),
@@ -92,14 +95,17 @@ def figure_fate(s: Mapping[str, Any], path, *, pick: str, line: str, stamp=None)
                 side = max(left + v / 2, side + 4.0)  # thin parts: labels beside the bar, kept apart
                 ax.text(i + 0.34, side, f"{v:.1f} %", ha="left", va="center", color=INK2, fontsize=8.5)
             left += v
-    ax.set_xticks(range(len(leads)), [f"{x} h" for x in leads])
+    shares = [d["models"][pick][str(x)] for x in leads]
+    ax.set_xticks(range(len(leads)), [
+        f"{x} h\nin time: " + (f"{e['warned_in_time']:,} floods" if d["counts_only"] else
+                               f"{100 * e['warned_in_time'] / max(1, e['n_floods']):.0f} %") for x, e in zip(leads, shares)])
     ax.set_xlabel("Lead time")
     ax.set_ylabel("Share of all observed floods")
     _pct_axis(ax, 100)
     ax.legend(frameon=False, ncols=2, loc="lower center", bbox_to_anchor=(0.5, 1.0), fontsize=9)
     n = d["models"][pick][str(leads[0])]["n_floods"]
     return _finish(fig, Path(path), f"{LEVEL[line]}: was there an alarm in time?",
-                   f"The same {n:,} floods at every lead. {PICK[pick].capitalize()}.\n"
+                   f"The same {n:,} floods at every lead. {PICK[pick]}.\n"
                    "In time: the alarm comes at least 1 hour before the crossing. Early: the predicted crossing is before the "
                    f"observed one.\n{s['note']}", stamp)
 
@@ -134,7 +140,7 @@ def figure_timing(s: Mapping[str, Any], path, *, pick: str, line: str, stamp=Non
                                              for x in bins], rotation=40, ha="right", fontsize=8.5)
     return _finish(fig, Path(path), f"{LEVEL[line]}: how early or late, as a share of all observed floods",
                    "Orange: late, or no warning left. Blue: early, on time, or real warning. Missed floods have no bar; "
-                   f"their number is given in each row. {PICK[pick].capitalize()}.\n{s['note']}", stamp)
+                   f"their number is given in each row. {PICK[pick]}.\n{s['note']}", stamp)
 
 
 def figure_size_nse(s: Mapping[str, Any], path, *, pick: str, line: str, stamp=None) -> Path:
@@ -154,27 +160,26 @@ def figure_size_nse(s: Mapping[str, Any], path, *, pick: str, line: str, stamp=N
     ax.yaxis.set_major_formatter(lambda v, _p: "0 %" if abs(v) < 0.5 else f"{v:+.0f} %")
     ax.set_title("Error in peak size, caught floods only", loc="left", fontsize=11)
     ax = axes[1]
-    for model, color, name in ((pick, BLUE, "model"), (PERSISTENCE, "#8a8a8a", "persistence (reference)")):
-        m = s["median_nse"]["models"].get(model)
-        if m:
-            v = [m[str(x)] for x in leads]
-            ax.errorbar(leads, [x["value"] for x in v],
-                        yerr=[[max(0.0, x["value"] - x["interval"][0]) for x in v],
-                              [max(0.0, x["interval"][1] - x["value"]) for x in v]],
-                        color=color, lw=2, marker="o", ms=6, mec="white", label=name)
+    m = s["median_nse"]["models"].get(pick)
+    if m:
+        v = [m[str(x)] for x in leads]
+        ax.errorbar(leads, [x["value"] for x in v],
+                    yerr=[[max(0.0, x["value"] - x["interval"][0]) for x in v],
+                          [max(0.0, x["interval"][1] - x["value"]) for x in v]],
+                    color=BLUE, lw=2, marker="o", ms=6, mec="white")
     ax.set_ylim(min(0.0, ax.get_ylim()[0]), 1.02)
-    ax.legend(frameon=False, fontsize=9)
     ax.set_title("Median NSE (secondary)", loc="left", fontsize=11)
     for ax in axes:
         ax.set_xticks(leads)
         ax.set_xlabel("Lead time (hours)")
         ax.grid(axis="y", color=GRID, lw=0.8)
     return _finish(fig, Path(path), f"{LEVEL[line]}: peak size, and overall fit",
-                   "Left: median, middle half (thick) and middle 80 % (thin); a missed flood has no peak error. "
-                   f"{PICK[pick].capitalize()}.\n{s['note']}", stamp)
+                   "Left: median, middle half (thick) and middle 80 % (thin); a missed flood has no peak error.\n"
+                   "Right: bars are the 95 % range from resampling basins; they can be hidden by the points. "
+                   f"{PICK[pick]}.\n{s['note']}", stamp)
 
 
-FIGURES = {"caught_floods_right_alarms": figure_caught, "alarm_in_time": figure_fate, "timing_spread": figure_timing,
+FIGURES = {"alarm_in_time": figure_fate, "caught_floods_right_alarms": figure_caught, "timing_spread": figure_timing,
            "peak_size_and_nse": figure_size_nse}
 
 

@@ -385,14 +385,39 @@ def test_too_early_means_more_than_6_h_before_the_crossing_at_every_lead(tables)
         assert e["scores"]["in_time_too_early"]["value"] == pytest.approx(2 / e["n_floods"])
         assert e["warned_in_time"] + e["alarm_not_in_time"] + e["missed"] == e["n_floods"]
         row = [x for x in lc.table_markdown(got).splitlines() if x.startswith(f"| {lead} h")][0].split(" | ")
-        assert row[5] == "2 of 5" and row[6].startswith(f"{100 * 3 / e['n_floods']:.0f} %")
+        assert row[2].startswith(f"{100 * 5 / e['n_floods']:.0f} %") and row[3] == "2 of 5" and row[4].startswith(f"{100 * 3 / e['n_floods']:.0f} %")
 
 
 def test_the_table_has_a_cell_under_every_heading(tables):
     lines = [x for x in lc.table_markdown(lc.summarise([tables], n_boot=20)).splitlines() if x.startswith("|")]
     assert len({x.count("|") for x in lines}) == 1
     head = lines[0].split(" | ")
-    assert head[4:7] == ["Alarm in time", "Of these, more than 6 h early", "In time and not more than 6 h early"]
+    assert head[2:5] == ["Alarm in time", "Of these, more than 6 h early", "In time and not more than 6 h early"]
+    assert head[5].startswith("Caught") and head[6].startswith("Alarms that were right")
+
+
+def test_persistence_stands_apart_from_the_models(tables, tmp_path, monkeypatch):
+    """Its own part after all model tables, in plain words; the same numbers; no line in any figure."""
+    from src.baseline import wy_rotation_lead_figures as lf
+    got = lc.summarise([tables], n_boot=20)
+    text = lc.table_markdown(got)
+    models, reference = text.split("\n# Copy of the last measured flow: ")
+    assert reference.startswith("needs a gauge, not available in ungauged basins")
+    assert "copy of the last" not in models.lower() and "persistence" not in models.lower()
+    assert "Flood pick" not in reference and "NSE pick" not in reference
+    assert text.count("never measured flow") == 1
+    rows = [x.split(" | ") for x in reference.splitlines() if x.startswith("| ") and x[2].isdigit()]
+    assert len(rows) == len(lc.LINES) * len(LEADS)
+    for i, row in enumerate(rows):
+        e = got["flood_levels"][lc.LINES[i // len(LEADS)]]["models"][lc.PERSISTENCE][str(LEADS[i % len(LEADS)])]
+        assert row[3] == f"{e['in_time_too_early']:,} of {e['warned_in_time']:,}" and row[1] == f"{e['n_floods']:,}"
+    # figures: the same picture whatever persistence scores
+    figs = []
+    monkeypatch.setattr(lf, "_finish", lambda fig, *a: figs.append(fig) or fig)
+    lf.figure_size_nse(got, "unused.png", pick="flood", line="q2")
+    assert len(figs[0].axes[1].containers) == 1 and figs[0].axes[1].get_legend() is None
+    lf._plt().close(figs[0])
+    assert list(lf.FIGURES)[:2] == ["alarm_in_time", "caught_floods_right_alarms"]
 
 
 def test_the_alarm_in_time_figure_splits_the_early_alarms(tables, monkeypatch):
@@ -401,10 +426,12 @@ def test_the_alarm_in_time_figure_splits_the_early_alarms(tables, monkeypatch):
     monkeypatch.setattr(lf, "_finish", lambda fig, *a: kept.setdefault("fig", fig))
     got = lc.summarise([_with_start_errors(tables, [-6, -7, -30, 0, -1])], n_boot=20)
     lf.figure_fate(got, "unused.png", pick="flood", line="q2")
+    under = [t.get_text() for t in kept["fig"].axes[0].get_xticklabels()]
     bars = kept["fig"].axes[0].containers
     n = got["flood_levels"]["q2"]["models"]["flood"]["1"]["n_floods"]
     assert [b.get_label() for b in bars if b.get_label()[0] != "_"] == [
         "in time, at most 6 h early", "in time, but more than 6 h early", "alarm too late", "missed"]
+    assert under == [f"{x} h\nin time: {500 / n:.0f} %" for x in LEADS]
     heights = [c.patches[0].get_height() for c in bars]
     for i in range(len(LEADS)):
         assert heights[4 * i:4 * i + 2] == pytest.approx([300 / n, 200 / n]) and sum(heights[4 * i:4 * i + 4]) == pytest.approx(100)
@@ -470,6 +497,41 @@ def test_the_table_says_that_the_ranges_treat_basins_as_independent(tables):
            "basins, so the real uncertainty is probably somewhat larger." in text
 
 
+def _cells_match_the_summary(got, text):
+    """Every share or count stands under its own heading, in every table."""
+    lines, seen = text.splitlines(), 0
+    names = {"flood": "Flood pick (main result)", "nse": "NSE pick", lc.PERSISTENCE: "copy of the last measured flow"}
+    for line, d in got["flood_levels"].items():
+        for model, name in names.items():
+            at = lines.index(f"## {'2' if line == 'q2' else '5'}-year floods - {name}")
+            head = [x.strip() for x in lines[at + 2].strip("|").split("|")]
+            for k, lead in enumerate(got["leads"]):
+                row = dict(zip(head, (x.strip() for x in lines[at + 4 + k].strip("|").split("|"))))
+                e = d["models"][model][str(lead)]
+                c, s = [e["counts"][f"{t}h"] for t in (6, 3, 1)], e["scores"]
+                pick = lambda start: next(v for h, v in row.items() if h.startswith(start))
+                assert row["Lead"] == f"{lead} h" and row["Floods"] == f"{e['n_floods']:,}"
+                assert pick("Of these") == f"{e['in_time_too_early']:,} of {e['warned_in_time']:,}"
+                if s is None:
+                    assert pick("Alarm in time") == f"{e['warned_in_time']:,} floods"
+                    assert pick("In time and not") == f"{e['in_time_not_too_early']:,} floods"
+                    assert pick("Caught") == " / ".join(str(x["hits"]) for x in c)
+                    assert pick("Alarms that were right") == " / ".join(
+                        f"{x['hits']} of {x['hits'] + x['false_alarms']}" for x in c)
+                else:
+                    assert pick("Alarm in time") == lc._pct(s["warned_in_time"])
+                    assert pick("In time and not") == lc._pct(s["in_time_not_too_early"])
+                    assert pick("Caught") == " / ".join(lc._pct(s[f"recall_{t}h"]) for t in (6, 3, 1))
+                    assert pick("Alarms that were right") == " / ".join(lc._pct(s[f"precision_{t}h"]) for t in (6, 3, 1))
+                seen += 1
+    assert seen == 2 * 3 * len(got["leads"])
+
+
+def test_every_value_stands_under_its_own_heading(tables):
+    got = lc.summarise([tables], n_boot=20)
+    _cells_match_the_summary(got, lc.table_markdown(got))
+
+
 def test_few_floods_give_counts_only(tables):
     keep = {r["flood"] for r in tables["floods"] if r["line"] == "q5"}
     few = json.loads(json.dumps(tables))
@@ -478,7 +540,12 @@ def test_few_floods_give_counts_only(tables):
     d = got["flood_levels"]["q5"]
     assert keep and d["counts_only"] and all(e["scores"] is None for m in d["models"].values() for e in m.values())
     assert not got["flood_levels"]["q2"]["counts_only"]
-    assert "floods |" in lc.table_markdown(got)
+    for m in d["models"].values():  # three different counts, so that a wrong column shows
+        for e in m.values():
+            e.update(warned_in_time=7, in_time_too_early=2, in_time_not_too_early=5)
+    text = lc.table_markdown(got)
+    assert "With fewer than 30 floods only counts are given; with fewer than 30 caught floods no medians" in text
+    _cells_match_the_summary(got, text)
 
 
 def test_few_caught_floods_give_counts_and_no_medians(tables, tmp_path):
