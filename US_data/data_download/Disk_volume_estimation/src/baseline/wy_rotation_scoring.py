@@ -44,7 +44,7 @@ from . import nh_raw_space_evaluation as nre
 from . import wy_rotation_tracking as trk
 from .nh_raw_space_evaluation import convert_period_to_raw_space, raw_space_metrics
 from .nh_seed_evaluation import load_period_results, period_results_path, raw_space_metrics_for_run_period
-from .wy_rotation_runs import CAMPAIGN_EPOCHS
+from .wy_rotation_runs import CAMPAIGN_EPOCHS, missing_basin_explained
 from .stage1_v2_12plus12_hydrological_consumer import (
     HIGH_FLOW_QUANTILE,
     MIN_HIGH_FLOW_NSE_SAMPLES,
@@ -574,8 +574,10 @@ def _load_run_inputs(config_dir: Path, population: Sequence[str], budget_epochs:
         raise WyRotationScoringError(f"{evidence_path}: score-blind evidence did not pass")
     missing = list(evidence.get("missing_basins") or [])
     counts = evidence.get("missing_basin_admissible_target_counts") or {}
-    unexplained = sorted(b for b in missing if counts.get(b) != 0)
-    if unexplained:  # G1 (11-17 erratum): missing only with 0 admissible targets, independently counted
+    # Absent in evidence written before the second count existed: then only 0 admissible targets explain a basin.
+    possible = evidence.get("missing_basin_forecast_possible_target_counts") or {}
+    unexplained = sorted(b for b in missing if not missing_basin_explained(counts.get(b), possible.get(b)))
+    if unexplained:  # G1 (11-17 erratum): missing only with 0 admissible targets, or none with a possible forecast
         raise WyRotationScoringError(f"G1: missing basin(s) without a zero admissible-target count: {unexplained}")
     if not set(missing) <= set(population):
         raise WyRotationScoringError("G1: evidence lists missing basins outside the population")

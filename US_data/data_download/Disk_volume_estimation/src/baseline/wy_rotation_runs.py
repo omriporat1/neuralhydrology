@@ -842,8 +842,9 @@ def count_admissible_checkpoint_targets(nh_run_dir, basins, *, sealing, target: 
     checkpoint-year observations are touched; only finiteness is counted.
 
     Deliberately ignores the forcing-gap history rule: a basin that has
-    finite targets but loses every sample to forcing gaps counts > 0 and is
-    therefore NOT explained (fail closed)."""
+    finite targets but loses every sample to forcing gaps counts > 0 here.
+    Whether a forecast was possible at those hours is a separate count,
+    :func:`count_forecast_possible_targets`; both are recorded."""
     import numpy as np
 
     nh_run_dir = Path(nh_run_dir)
@@ -864,8 +865,79 @@ def count_admissible_checkpoint_targets(nh_run_dir, basins, *, sealing, target: 
     return counts
 
 
+def count_forecast_possible_targets(nh_run_dir, basins, *, sealing, target: str, project_root=None,
+                                    period: str = "validation") -> dict[str, int]:
+    """Per basin, the issue times of ``period`` at which NH could have made
+    and compared a forecast: those of :func:`read_admissible_period_targets`
+    (``t`` and ``t + lead`` in the period, readable observation) with a finite
+    ``target`` AND a complete input history, i.e. no hour of the package's
+    ``masks/gap_timestamps.json`` in ``[t - seq_length + 1, t]``
+    (``FlashNHDataset``'s rule, :func:`wy_rotation_scoring.history_valid_mask`).
+
+    Everything comes from the package and the run's own config (``data_dir``,
+    ``seq_length``) and contract (lead, period); the run's results are not
+    read. Raises when the count cannot be made exactly as NH makes it."""
+    import numpy as np
+
+    from .wy_rotation_scoring import history_valid_mask, load_package_gap_timestamps
+
+    nh_run_dir = Path(nh_run_dir)
+    config = yaml.safe_load((nh_run_dir / "config.yml").read_text(encoding="utf-8")) or {}
+    seq_length, last_n = config.get("seq_length"), config.get("predict_last_n")
+    if type(seq_length) is not int or seq_length < 1:
+        raise WyRotationRunsError(f"{nh_run_dir}: config has no positive integer seq_length ({seq_length!r})")
+    if type(last_n) is not int or last_n != 1:
+        raise WyRotationRunsError(f"{nh_run_dir}: predict_last_n is {last_n!r}, not 1; the history rule is per issue "
+                                  "time only for 1")
+    if config.get("data_dir") is None:
+        raise WyRotationRunsError(f"{nh_run_dir}: config has no data_dir")
+    data_dir = Path(str(config["data_dir"]))
+    if not data_dir.is_absolute() and project_root is not None:
+        data_dir = Path(project_root) / data_dir
+    gaps, _ = load_package_gap_timestamps(data_dir)
+    history = history_valid_mask(sealing, gaps, seq_length=seq_length, period=period)
+    if history.info["warm_up_clipped_at_package_start"] and not history.info["package_first_hour_is_gap"]:
+        # NH pads the hours before the package and would use early hours this mask calls invalid (HistoryValidMask).
+        raise WyRotationRunsError("the history rule cannot be reproduced at the package start: its first hour is not "
+                                  "a listed gap hour")
+    counts = {}
+    for basin in sorted(map(str, basins)):
+        path = package_series_path(data_dir, basin)
+        if path is None:
+            raise WyRotationRunsError(f"basin {basin}: expected one NetCDF in {data_dir / 'time_series'}, found []")
+        dates, values = read_admissible_period_targets(path, sealing=sealing, target=target, period=period)
+        counts[basin] = int((np.isfinite(values) & history.at(dates)).sum())
+    return counts
+
+
+def missing_basin_explained(n_targets, n_forecast_possible) -> bool:
+    """The explained-missing rule for one basin absent from the results: no
+    finite target, or finite targets of which none had a possible forecast.
+    A count that is absent, not an integer, negative or contradictory (more
+    possible forecasts than targets) explains nothing."""
+    if type(n_targets) is not int or n_targets < 0:
+        return False
+    if n_targets == 0:  # nothing to forecast; the second count is a subset
+        return n_forecast_possible is None or (type(n_forecast_possible) is int and n_forecast_possible == 0)
+    return type(n_forecast_possible) is int and n_forecast_possible == 0
+
+
+def forecast_possible_counts(missing, target_counts: Mapping[str, int], count: Callable) -> dict[str, int]:
+    """The second count for the ``missing`` basins: 0 where there is no finite
+    target, ``count(basins)`` for the basins that have some (not called
+    without one, so a run whose missing basins have no target needs no gap
+    file). A basin without a first count gets no second one."""
+    out = {b: 0 for b in missing if target_counts.get(b) == 0}
+    with_targets = sorted(b for b in missing if (target_counts.get(b) or 0) > 0)
+    if with_targets:
+        found = count(with_targets)
+        out.update({b: found[b] for b in with_targets})
+    return out
+
+
 def verify_score_blind_run(nh_run_dir, *, cycle: int, epochs, population, target: str = "qobs_mm_per_h_lead06",
-                           project_root=None, missing_basin_counter: Optional[Callable] = None) -> dict[str, Any]:
+                           project_root=None, missing_basin_counter: Optional[Callable] = None,
+                           forecast_possible_counter: Optional[Callable] = None) -> dict[str, Any]:
     """Fail closed unless the run was loaded sealed for ``cycle`` (train and
     validation receipts matching the contract), trained on ``population`` and
     evaluated, for every epoch in ``epochs``, over ``population`` minus an
@@ -878,8 +950,12 @@ def verify_score_blind_run(nh_run_dir, *, cycle: int, epochs, population, target
     from every epoch alike and an independent count
     (``missing_basin_counter``, default
     :func:`count_admissible_checkpoint_targets`) finds 0 admissible
-    finite-target issue times for it. Extra keys always fail. The full
-    missing list and the counts are recorded."""
+    finite-target issue times for it, or finds some and a second count from
+    the input data (``forecast_possible_counter``, default
+    :func:`count_forecast_possible_targets`) finds that at none of them a
+    forecast was possible, because every input window holds a listed gap hour.
+    A second count that is not 0 or cannot be made rejects the run. Extra
+    keys always fail. The full missing list and both counts are recorded."""
     import pandas as pd
 
     nh_run_dir = Path(nh_run_dir)
@@ -951,7 +1027,7 @@ def verify_score_blind_run(nh_run_dir, *, cycle: int, epochs, population, target
     if len(missing_sets) > 1:
         problems.append("the missing basin set differs between epochs: "
                         + "; ".join(f"epoch {e}: {m}" for e, m in sorted(missing_by_epoch.items())))
-    missing_counts = {}
+    missing_counts, possible_counts = {}, {}
     if missing_basins and len(missing_sets) == 1:  # differing sets already fail; nothing to explain
         from .nh_raw_space_evaluation import RawSpaceEvaluationError
 
@@ -963,10 +1039,21 @@ def verify_score_blind_run(nh_run_dir, *, cycle: int, epochs, population, target
             # Fail closed but keep the evidence (the missing list) instead of losing it to the exception.
             problems.append(f"the missing-basin count failed: {exc!r}")
             missing_counts = {}
-        unexplained = sorted(b for b in missing_basins if missing_counts.get(b, -1) != 0)
+        possible_counter = forecast_possible_counter or count_forecast_possible_targets
+        try:
+            possible_counts = forecast_possible_counts(
+                missing_basins, missing_counts, lambda basins: possible_counter(
+                    nh_run_dir, basins, sealing=sealing, target=target, project_root=project_root))
+        except (WyRotationRunsError, RawSpaceEvaluationError, OSError, KeyError, TypeError, ValueError) as exc:
+            # ValueError includes the gap-list, history-rule and scoring errors.
+            problems.append(f"the count of targets with a possible forecast failed: {exc!r}")
+            possible_counts = {}
+        unexplained = sorted(b for b in missing_basins
+                             if not missing_basin_explained(missing_counts.get(b), possible_counts.get(b)))
         if unexplained:
             problems.append(f"{len(unexplained)} missing basin(s) have admissible checkpoint-year targets (or no "
-                            f"count): " + ", ".join(f"{b}={missing_counts.get(b)}" for b in unexplained))
+                            f"count): " + ", ".join(f"{b}={missing_counts.get(b)} (forecast possible: "
+                                                    f"{possible_counts.get(b)})" for b in unexplained))
 
     log = nh_run_dir / "output.log"
     score_lines = 0
@@ -983,6 +1070,7 @@ def verify_score_blind_run(nh_run_dir, *, cycle: int, epochs, population, target
                 "receipts_verified": ["train", "validation"], "per_epoch": per_epoch,
                 "missing_basins": missing_basins,
                 "missing_basin_admissible_target_counts": missing_counts,
+                "missing_basin_forecast_possible_target_counts": possible_counts,
                 "n_basins_evaluated": len(population) - len(missing_basins),
                 "score_lines_in_output_log": score_lines, "problems": problems, "passed": not problems}
     return evidence
