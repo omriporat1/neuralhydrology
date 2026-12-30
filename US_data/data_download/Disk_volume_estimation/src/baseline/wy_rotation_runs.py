@@ -82,11 +82,13 @@ __all__ = [
     "log_epoch_timestamps", "SCORE_LINE_PATTERN",
     "ARM2_CAMPAIGN_ID", "ARM2_STRENGTHS", "ARM2_LOSS_NAME", "ARM2_STRENGTH_CONFIG_KEY", "ARM2_WEIGHT_CAP",
     "ARM2_CHANGED_KEYS", "arm2_run_identity", "arm2_campaign_rows", "derive_arm2_config", "prepare_arm2_campaign",
-    "verify_arm2_campaign_row", "LEAD_PILOT_CAMPAIGN_ID", "admitted_observation_fingerprint", "compare_admitted_observations",
+    "verify_arm2_campaign_row", "LEAD_PILOT_CAMPAIGN_ID", "NO_GAUGE_CAMPAIGN_ID",
+    "admitted_observation_fingerprint", "compare_admitted_observations",
 ]
 
 CAMPAIGN_ID = "flashnh_wy_rotation_baseline_v001"
 LEAD_PILOT_CAMPAIGN_ID = "flashnh_wy_rotation_lead_pilot_v001"  # defined in wy_rotation_lead_pilot.py
+NO_GAUGE_CAMPAIGN_ID = "flashnh_wy_rotation_no_gauge_attributes_v001"  # in wy_rotation_no_gauge_attributes.py
 SEED_A = 967139
 FIDELITY_TAG = "mf12x50000"
 # The frozen P19 config bytes (sha also recorded in its generation manifest).
@@ -302,13 +304,19 @@ def verify_campaign_row(manifest: Mapping[str, Any], index: int) -> dict[str, An
     """Re-verify, at launch time, every frozen byte one run depends on;
     returns the row and its parsed config. An arm-2 manifest
     (:data:`ARM2_CAMPAIGN_ID`) is verified by :func:`verify_arm2_campaign_row`,
-    a lead-pilot manifest by ``wy_rotation_lead_pilot.verify_lead_pilot_row``."""
+    a lead-pilot manifest by ``wy_rotation_lead_pilot.verify_lead_pilot_row``,
+    one without the gauge-based attributes by
+    ``wy_rotation_no_gauge_attributes.verify_no_gauge_row``."""
     if manifest.get("campaign_id") == ARM2_CAMPAIGN_ID:
         return verify_arm2_campaign_row(manifest, index)
     if manifest.get("campaign_id") == LEAD_PILOT_CAMPAIGN_ID:
         from .wy_rotation_lead_pilot import verify_lead_pilot_row  # that module imports this one
 
         return verify_lead_pilot_row(manifest, index)
+    if manifest.get("campaign_id") == NO_GAUGE_CAMPAIGN_ID:
+        from .wy_rotation_no_gauge_attributes import verify_no_gauge_row  # that module imports this one
+
+        return verify_no_gauge_row(manifest, index)
     if (manifest.get("schema_name") != CAMPAIGN_MANIFEST_SCHEMA_NAME or manifest.get("campaign_id") != CAMPAIGN_ID
             or manifest.get("schema_version") != CAMPAIGN_MANIFEST_SCHEMA_VERSION):
         raise WyRotationRunsError("not a wy_rotation campaign manifest (v1)")

@@ -42,6 +42,9 @@ from .wandb_tracking import (
     _reject_credential_like_keys,
 )
 
+# = wy_rotation_runs.NO_GAUGE_CAMPAIGN_ID (a test pins that), so this module stays free of its imports.
+NO_GAUGE_CAMPAIGN_ID = "flashnh_wy_rotation_no_gauge_attributes_v001"
+
 # Metric-key prefixes per stage. Only stage A is open in this build.
 STAGE_PREFIXES = {
     "A": ("train/", "evalrun/", "resource/", "verify/", "status/"),
@@ -177,12 +180,20 @@ def _pilot_lead(config: Mapping[str, Any]) -> Optional[int]:
     return None if match is None or int(match.group(1)) == 6 else int(match.group(1))
 
 
+def _without_gauge_attributes(config: Mapping[str, Any]) -> bool:
+    """A run without the attributes that rest on river gauges (its name starts with that campaign's id,
+    and the launch check ties that name to the shorter attribute list)."""
+    return str(config.get("experiment_name") or "").startswith(NO_GAUGE_CAMPAIGN_ID + "__")
+
+
 def run_layout(*, cycle: int, config: Mapping[str, Any], is_canary: bool) -> dict[str, str]:
     """W&B name / group / job_type of a rotation run (design v2 layout)."""
     arm, _ = _arm(config)
     lead = _pilot_lead(config)
     if lead is not None:
         arm = f"{arm}-lead{lead:02d}"
+    if _without_gauge_attributes(config):
+        arm = f"{arm}-nogauge"
     if is_canary:
         return {"name": f"canary-c{cycle}-{arm}", "group": "canary", "job_type": "canary"}
     return {"name": f"c{cycle}-{arm}", "group": arm, "job_type": "train"}
@@ -223,6 +234,8 @@ def run_config(*, row: Mapping[str, Any], campaign_row: Mapping[str, Any], confi
         "arm": arm,
         "lambda": lam,
         **({} if lead is None else {"lead_hours": lead}),
+        **({"without_gauge_attributes": True, "n_static_attributes": len(config["static_attributes"])}
+           if _without_gauge_attributes(config) else {}),
         "is_canary": bool(row.get("is_canary")),
         "train_wys": list(campaign_row.get("train_wys", [])),
         "checkpoint_wy": campaign_row.get("checkpoint_wy"),
