@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import sys
 import time
@@ -206,6 +207,18 @@ def saved_evaluation(saved: dict, *, run_id: str, epoch: int) -> dict:
     return hits[0]
 
 
+def same_statistics(new, saved) -> bool:
+    """The same numbers: counts, names and empty values exactly, decimals up to
+    computer rounding (KGE changes in its last digits with the processor type)."""
+    if isinstance(new, dict) and isinstance(saved, dict):
+        return new.keys() == saved.keys() and all(same_statistics(new[k], saved[k]) for k in saved)
+    if isinstance(new, list) and isinstance(saved, list):
+        return len(new) == len(saved) and all(map(same_statistics, new, saved))
+    if type(new) is float and type(saved) is float:
+        return new == saved or math.isclose(new, saved, rel_tol=1e-9, abs_tol=1e-12)
+    return type(new) is type(saved) and new == saved
+
+
 def step_compare(args) -> None:
     k, out = args.cycle, args.out_root / f"cycle{args.cycle}" / "comparison"
     if out.exists():
@@ -249,7 +262,7 @@ def step_compare(args) -> None:
         role, saved = summaries[6]["roles"][rule], saved_hours["roles"][f"base_{rule}"]
         if (saved["run_id"], saved["epoch"]) != (summaries[6]["run_id"], role["epoch"]):
             raise SystemExit(f"REFUSE: the saved 6 h {rule} pick is {saved['run_id']} epoch {saved['epoch']}")
-        if role["statistics"] != saved["statistics"]:
+        if not same_statistics(role["statistics"], saved["statistics"]):
             raise SystemExit(f"REFUSE: 6 h {rule} pick: the hour-based scores differ from the saved ones")
         regression[rule] = lc.check_baseline(
             series[(6, rule)], ref, saved_evaluation(saved_events, run_id=saved["run_id"], epoch=saved["epoch"]),

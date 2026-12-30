@@ -673,6 +673,41 @@ def test_compare_refuses_changed_saved_results_or_a_changed_series(cli, tmp_path
     assert not (cli["root"] / "out" / "cycle3" / "comparison").exists()
 
 
+def test_the_same_statistics_may_differ_only_by_computer_rounding():
+    """KGE changes in its last digits with the processor type; nothing else may differ."""
+    saved = {"nse": {"median": 0.306, "count": 2305, "none": None, "name": "flood"}, "list": [0.1, 2]}
+
+    def changed(key, value):
+        return {**saved, "nse": {**saved["nse"], key: value}}
+
+    same = CLI.same_statistics
+    assert same(saved, saved)
+    assert same(changed("median", 0.306 * (1 + 1e-14)), saved)
+    for other in (changed("median", 0.306 * (1 + 1e-6)), changed("median", None), changed("median", float("nan")),
+                  changed("count", 2306), changed("count", 2305.0), changed("none", 0.0), changed("name", "nse"),
+                  changed("extra", 1), {"nse": saved["nse"]}, {**saved, "list": [0.1, 2, 3]}, {**saved, "list": [0.1, 3]}):
+        assert not same(other, saved) and not same(saved, other)
+
+
+@pytest.mark.parametrize("change", ["value", "count"])
+def test_compare_refuses_saved_hour_scores_that_differ_by_more_than_rounding(cli, change):
+    f = cli["root"] / "hours" / "cycle3" / "scores" / "assessment_scores.json"
+    data = f.read_bytes()
+    saved = json.loads(data)
+    nse = saved["roles"]["base_flood"]["statistics"]["metrics"]["nse"]
+    if change == "value":
+        nse["median"] *= 1 + 1e-6
+    else:
+        nse["count"] = 2
+    f.write_text(json.dumps(saved))
+    try:
+        with pytest.raises(SystemExit, match="hour-based scores differ"):
+            CLI.main(_argv(cli, "compare", hour_sha=sc.sha256_file(f)))
+    finally:
+        f.write_bytes(data)
+    assert not (cli["root"] / "out" / "cycle3" / "comparison").exists()
+
+
 def test_compare_and_summary_write_the_table_and_the_figures(cli, tables, monkeypatch):
     assert CLI.main(_argv(cli, "compare")) == 0
     out = cli["root"] / "out"
