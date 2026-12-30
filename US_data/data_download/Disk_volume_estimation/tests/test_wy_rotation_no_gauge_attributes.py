@@ -10,6 +10,7 @@ from __future__ import annotations
 import csv
 import importlib.util
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -342,17 +343,21 @@ def test_the_attribute_check_table_marks_the_nine():
     assert len({r["attribute"] for r in rows}) == len(rows) == 473 and marked == NINE
 
 
+def _key_lookup_block() -> str:
+    text = (ROOT / "scripts" / "run_wy_rotation_no_gauge_attributes.sbatch").read_text(encoding="utf-8")
+    return re.search(r"^for try in 1 2 3; do\n.*?^\[ -n .*?$", text, re.M | re.S).group(0)
+
+
 @pytest.mark.parametrize("works_at_try, tries", [(1, 1), (3, 3), (9, 3)])
 def test_the_wandb_key_is_looked_up_three_times_and_never_printed(works_at_try, tries, tmp_path):
     bash = shutil.which("bash")
     if not bash:
         pytest.skip("no bash")
-    text = (ROOT / "scripts" / "run_wy_rotation_no_gauge_attributes.sbatch").read_text(encoding="utf-8")
-    block = re.search(r"^for try in 1 2 3; do\n.*?^\[ -n .*?$", text, re.M | re.S).group(0)
+    block = _key_lookup_block()
     fakes = f"""set -euo pipefail
 unset WANDB_API_KEY; CANONICAL_PYTHON=lookup
 sleep() {{ echo "sleep $1"; }}
-lookup() {{ echo x >> tries; [ "$(wc -l < tries)" -lt {works_at_try} ] || printf SECRET; }}
+lookup() {{ echo x >> tries; [ "$(wc -l < tries)" -ge {works_at_try} ] || exit 1; printf SECRET; }}
 """
     r = subprocess.run([bash], input=(fakes + block + '\n[ "$WANDB_API_KEY" = SECRET ] && echo KEY_SET\n').encode(),
                        capture_output=True, cwd=tmp_path)
@@ -360,3 +365,25 @@ lookup() {{ echo x >> tries; [ "$(wc -l < tries)" -lt {works_at_try} ] || printf
     assert (tmp_path / "tries").read_text().count("x") == tries and out.count("sleep 20") == tries - 1
     assert "SECRET" not in out
     assert (r.returncode == 0 and "KEY_SET" in out) if works_at_try <= 3 else (r.returncode == 1 and "FATAL" in out)
+
+
+@pytest.mark.parametrize("entry, found", [("machine api.wandb.ai login user password MADEUPKEY", True),
+                                          ("machine api.wandb.ai login user MADEUPKEY", False)])
+def test_a_broken_key_file_does_not_show_the_key(entry, found, tmp_path):
+    """The real lookup on a made-up key file; the error text of a broken one contains the key."""
+    bash = shutil.which("bash")
+    if not bash:
+        pytest.skip("no bash")
+    (tmp_path / ".netrc").write_text(entry + "\n", encoding="utf-8")
+    (tmp_path / ".netrc").chmod(0o600)
+    script = "set -euo pipefail\nunset WANDB_API_KEY\nsleep() { :; }\n" + _key_lookup_block() + \
+             '\n[ "$WANDB_API_KEY" = MADEUPKEY ] && echo KEY_SET\n'
+    r = subprocess.run([bash], input=script.encode(), capture_output=True, cwd=tmp_path,
+                       env={**os.environ, "HOME": str(tmp_path), "USERPROFILE": str(tmp_path),
+                            "CANONICAL_PYTHON": Path(sys.executable).as_posix()})
+    out = (r.stdout + r.stderr).decode()
+    assert "MADEUPKEY" not in out
+    if found:
+        assert r.returncode == 0 and "KEY_SET" in out, out
+    else:
+        assert r.returncode == 1 and out.count("key lookup failed: NetrcParseError") == 3 and "FATAL" in out, out
