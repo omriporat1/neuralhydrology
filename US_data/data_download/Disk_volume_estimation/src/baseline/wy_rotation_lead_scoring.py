@@ -367,14 +367,17 @@ def score_test_year(spec: LeadSpec, *, config_dir, picks_dir, population, out_di
 
     ckpt_facts = sc._read_json(Path(picks_dir) / sc.FACTS_NAME, "checkpoint flood facts")
     epoch_order = list(dict.fromkeys(int(picked["picks"][r]["epoch"]) for r in ("nse", "flood")))
-    # G1: basins without predictions must have no admissible target, counted independently
+    # G1: basins without predictions must have no admissible target, or none with a possible forecast
     keys = set(load_period_results(run_dir, PERIOD, epoch_order[0]))
     if not keys <= set(population):
         raise LeadScoringError("G1: test-year results hold basins outside the development population")
     absent = sorted(set(population) - keys)
     counter = missing_counter or wa.count_admissible_assessment_targets
     counts = counter(run_dir, absent, sealing=sealing, target=spec.target, project_root=project_root) if absent else {}
-    unexplained = sorted(b for b in absent if counts.get(b) != 0)
+    # Second count, from the inputs: at how many of those targets a forecast was possible (0 for a basin without targets).
+    possible = rot.forecast_possible_counts(absent, counts, lambda basins: rot.count_forecast_possible_targets(
+        run_dir, basins, sealing=sealing, target=spec.target, project_root=project_root, period=PERIOD))
+    unexplained = sorted(b for b in absent if not rot.missing_basin_explained(counts.get(b), possible.get(b)))
     if unexplained:
         raise LeadScoringError(f"G1: basin(s) without predictions but with admissible targets: {unexplained[:10]}")
     expected = [b for b in population if b not in set(absent)]
@@ -407,6 +410,7 @@ def score_test_year(spec: LeadSpec, *, config_dir, picks_dir, population, out_di
                             "cycle": spec.cycle, "period": PERIOD, "water_year": awy, "lead_hours": spec.lead_hours,
                             "source_run_id": picked["run_id"], "source_epoch": epoch, "source_results_sha256": before,
                             "missing_explained": absent, "missing_admissible_target_counts": counts,
+                            "missing_forecast_possible_target_counts": possible,
                             "area_excluded": area_excluded, **body}
             sc._write_new(out / wa.ASSESS_FACTS_NAME, facts_record)
         sc.check_series_against_facts(series, facts_record, what=f"epoch {epoch} (test year, {spec.lead_hours} h)")
